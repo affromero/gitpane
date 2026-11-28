@@ -37,13 +37,17 @@ const apiRepo = owner('api','api-service','main',true,[
   group('index','Staged',[file('api-staged','src/routes/users.ts','M')]),
   group('working','Unstaged',[file('api-working','src/services/auth.ts','M')]),
   group('untracked','Untracked',[file('api-new','tests/auth.test.ts','?')])]);
+const submodule = { ...owner('module','submodule','main',true,[
+  group('untracked','Untracked',[file('module-file','local.txt','?')])]), submodule: true };
 const linked = { ...owner('auth','api-auth','feature/oauth',true,[group('working','Unstaged',[file('auth-file','src/oauth.ts','M')])]),
  available:true,behind:2,defaultBranchLag:{branch:'origin/main',short_branch:'main',behind:6} };
 apiRepo.worktrees=[linked];apiRepo.worktreeCount=1;
 const webRepo = owner('web','web-app','feature/dashboard',true,[group('working','Unstaged',[file('web-file','src/dashboard.ts','M')])]);
 const cleanRepo = owner('lib','shared-lib','main',false);
 const repositories=[apiRepo,webRepo,cleanRepo];
-const owners={api:apiRepo,auth:linked,web:webRepo,lib:cleanRepo};
+const owners={api:apiRepo,auth:linked,web:webRepo,lib:cleanRepo,module:submodule};
+let largeChanges = false;
+let parentSummaryCount = 2;
 const nativeTheme={name:'default',values:{'graph-commit-id':'rgb(229, 229, 16)','graph-merge-message':'rgb(130, 130, 130)',
  'graph-head-marker':'rgb(13, 188, 121)','graph-paren':'rgb(229, 229, 16)'},
  lanes:['rgb(205, 49, 49)','rgb(13, 188, 121)','rgb(229, 229, 16)','rgb(36, 114, 200)','rgb(188, 63, 188)','rgb(17, 168, 205)'],
@@ -52,8 +56,18 @@ const win = id => document.getElementById(id).contentWindow;
 const doc = id => document.getElementById(id).contentDocument;
 function snapshot() {
  const selectedOwner=structuredClone(owners[activeOwner]);
+ const repos = structuredClone(repositories);
+ if (largeChanges) {
+   const parent = repos[0];
+   parent.submodules = [submodule];
+   parent.changeCountLowerBound = parentSummaryCount;
+   parent.groups = activeOwner === 'api' ? [group('untracked', 'Untracked',
+     Array.from({ length: 128 }, (_, index) => file('generated-' + index, 'generated/' + index + '.txt', '?')))] : [];
+   parent.changesPage = { state: activeOwner === 'api' ? 'ready' : 'idle', page: 0, next: activeOwner === 'api' };
+   if (activeOwner === 'api') Object.assign(selectedOwner, parent);
+ }
  if(retrying){selectedOwner.groups=[];selectedOwner.changesPage.state='error';selectedOwner.changesPage.error='Temporary status read failed.';}
- return {type:'snapshot',repositories,selectedOwner,selectedOwnerId:activeOwner,selectedKind:activeOwner==='auth'?'worktree':'repo',
+ return {type:'snapshot',repositories:repos,selectedOwner,selectedOwnerId:activeOwner,selectedKind:activeOwner==='auth'?'worktree':'repo',
   selectionEpoch:epoch,separateChanges:true,expandWorktrees:true,errors:[],loading:false};
 }
 function graphSnapshot() {
@@ -141,6 +155,20 @@ window.addEventListener('DOMContentLoaded',()=>{(async()=>{
   for(const id of ['repos','changes','graph'])check('Webview has no outer horizontal overflow: '+id,
    doc(id).documentElement.scrollWidth<=doc(id).documentElement.clientWidth+1);
   row('api').click();await tick();
+  largeChanges = true; update(); await tick();
+  const parentCount = () => row('api').querySelector('.count').textContent;
+  const selectedParentCount = parentCount();
+  if (!row('module')) { row('api').querySelector('.submodule-action').click(); await tick(); }
+  row('module').click(); await tick();
+  check('Submodule selection updates Changes', activeOwner === 'module' &&
+    doc('changes').body.textContent.includes('local.txt'));
+  check('Parent badge stays at the compact status bound when its changes page is released',
+    selectedParentCount === '[2+]' && parentCount() === selectedParentCount);
+  row('api').click(); await tick();
+  check('Reloading the parent page keeps the same badge', parentCount() === selectedParentCount);
+  parentSummaryCount = 3; update(); await tick();
+  check('A fresh status updates the badge and its accessible label',
+    parentCount() === '[3+]' && row('api').parentElement.getAttribute('aria-label').includes('at least 3 changes'));
   document.body.dataset.result=btoa(JSON.stringify({ok:true,checks}));
  }catch(error){document.body.dataset.result=btoa(JSON.stringify({ok:false,checks,error:error.stack||String(error)}));}
 })();});`;

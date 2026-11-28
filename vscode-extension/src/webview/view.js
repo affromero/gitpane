@@ -126,13 +126,22 @@ function fileCount(repo) {
   return paths.size;
 }
 
+function changeCountLowerBound(owner) {
+  return Number.isSafeInteger(owner.changeCountLowerBound) && owner.changeCountLowerBound >= 0
+    ? owner.changeCountLowerBound : 0;
+}
+
+function summaryCountInfo(owner) {
+  const count = changeCountLowerBound(owner);
+  return { count, unknown: !count && !!owner.dirty, partial: count > 0 };
+}
+
 function countInfo(owner, worktree = false) {
   const page = owner.changesPage;
   const loaded = fileCount(owner);
   const state = page?.state || (worktree && owner.external && !owner.statusUnavailable ? 'idle' : undefined);
   const pending = !!state && state !== 'ready';
-  const lower = Number.isSafeInteger(owner.changeCountLowerBound) && owner.changeCountLowerBound >= 0
-    ? owner.changeCountLowerBound : 0;
+  const lower = changeCountLowerBound(owner);
   const paginated = !!page && (page.previous || page.next || page.page > 0);
   const hasDirectory = (owner.groups || []).some(group => group.id !== 'attention' &&
     (group.files || []).some(file => file.directory));
@@ -289,11 +298,11 @@ function worktreeRow(worktree, info) {
   if (worktree.live) add(tail, 'live', '◉', 'Live session');
   addGitStatus(add, tail, worktree);
   if (info.count || info.unknown) {
-    const title = info.unknown ? ({
+    const title = (info.unknown && {
       idle: 'Changes have not been loaded',
       loading: 'Loading worktree changes',
       error: 'Could not load worktree changes',
-    })[info.state] : countText(info);
+    }[info.state]) || countText(info);
     add(tail, 'count', `[${info.unknown ? '?' : `${info.count}${info.partial ? '+' : ''}`}]`, title);
   } else if (!worktree.external && !worktree.changesPage && worktree.fileCount > 0) {
     add(tail, 'count', `[${worktree.fileCount}]`, `${worktree.fileCount} changed ${worktree.fileCount === 1 ? 'file' : 'files'}`);
@@ -496,7 +505,7 @@ function render() {
     owners.add(repo.id);
     reconcilePending(repo);
     const key = `repo:${repo.id}`;
-    const info = countInfo(repo);
+    const info = snapshot.separateChanges ? summaryCountInfo(repo) : countInfo(repo);
     const groups = Array.isArray(repo.groups) ? repo.groups : [];
     const worktrees = !repo.statusUnavailable && Array.isArray(repo.worktrees) ? repo.worktrees : [];
     const stashes = !repo.statusUnavailable && Array.isArray(repo.stashes) ? repo.stashes : [];
@@ -574,7 +583,7 @@ function render() {
       const worktreeKey = `worktree:${worktree.id}`;
       const worktreeDetails = [worktree.name, 'worktree', worktree.branch, worktree.external ? 'outside workspace' : worktree.dirty ? 'has changes' : 'clean'];
       if (worktree.statusUnavailable) worktreeDetails.push(worktree.statusError || 'status unavailable');
-      const worktreeInfo = countInfo(worktree, true);
+      const worktreeInfo = snapshot.separateChanges ? summaryCountInfo(worktree) : countInfo(worktree, true);
       if (worktreeInfo.count || worktreeInfo.unknown) worktreeDetails.push(countText(worktreeInfo));
       else if (!worktree.external && !worktree.changesPage && worktree.fileCount > 0) {
         worktreeDetails.push(`${worktree.fileCount} ${worktree.fileCount === 1 ? 'file' : 'files'}`);
