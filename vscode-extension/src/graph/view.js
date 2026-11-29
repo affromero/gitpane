@@ -12,6 +12,8 @@ const refresh = document.getElementById('refresh');
 const collapse = document.getElementById('collapse');
 const expandAll = document.getElementById('expand-all');
 const commitActions = document.getElementById('commit-actions');
+const commitMessage = document.getElementById('commit-message');
+const commitMessageText = document.getElementById('commit-message-text');
 const filesHeading = document.getElementById('files-heading');
 const filesStatus = document.getElementById('files-status');
 const files = document.getElementById('files');
@@ -205,6 +207,10 @@ function statusClass(status) {
 
 function renderFiles() {
   document.body.classList.toggle('has-commit-detail', !!detail);
+  const message = detail?.oid === selected && !detail?.loading && !detail?.error && typeof detail?.message === 'string'
+    ? detail.message : '';
+  commitMessage.hidden = !message;
+  commitMessageText.textContent = message;
   files.replaceChildren();
   fileSearch.disabled = true;
   const selectedRow = rows.find(row => row.oid === selected);
@@ -256,7 +262,10 @@ function renderFiles() {
 function select(index, focus = true) {
   if (!graphInteractive || !rows[index]) return;
   commitMenu.close();
-  if (selected !== rows[index].oid) fileSearch.value = '';
+  if (selected !== rows[index].oid) {
+    fileSearch.value = '';
+    commitMessage.closest('.details').scrollTop = 0;
+  }
   pendingCommitAction = undefined;
   active = index;
   selected = rows[index].oid;

@@ -136,7 +136,8 @@ test('commit files open native diffs against the first parent and reject stale a
       { oid: mergeOid, parent_oids: [firstParent, 'd'.repeat(40)] }
     ] }; },
     async commitFiles(_repo, oid) {
-      return { repo_identity: 'e'.repeat(64), parent_oid: oid === rootOid ? null : firstParent, files: [
+      return { repo_identity: 'e'.repeat(64), message: oid === rootOid ? 'Initial commit' : 'Merge branch\n\nResolve overlapping edits.',
+        parent_oid: oid === rootOid ? null : firstParent, files: [
         { status: oid === rootOid ? 'A' : 'M', path: 'src/file with spaces.rs' },
         { status: 'M', path: 'vendor/module', is_submodule: true,
           gitlink: { old: { kind: 'gitlink', oid: '1'.repeat(40), mode: 57344 }, new: { kind: 'gitlink', oid: '2'.repeat(40), mode: 57344 } } },
@@ -183,6 +184,7 @@ test('commit files open native diffs against the first parent and reject stale a
     provider.configureView({ refreshInterval: 5000, graphFirstParent: false, graphLabelMaxLength: undefined });
     await receive({ type: 'refresh' });
     await receive({ type: 'selectCommit', oid: rootOid });
+    assert.equal(messages.at(-1).message, 'Initial commit');
     const rootFile = messages.at(-1).files[0];
     await receive({ type: 'openCommitFile', id: rootFile.id });
     assert.equal(commands[0][0], 'vscode.diff');
@@ -190,6 +192,7 @@ test('commit files open native diffs against the first parent and reject stale a
     assert.equal(commands[0][2].ref, rootOid);
 
     await receive({ type: 'selectCommit', oid: mergeOid });
+    assert.equal(messages.at(-1).message, 'Merge branch\n\nResolve overlapping edits.');
     const mergeFile = messages.at(-1).files[0];
     await receive({ type: 'openCommitFile', id: rootFile.id });
     assert.equal(commands.length, 1);
