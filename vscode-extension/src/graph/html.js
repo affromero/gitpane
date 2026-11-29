@@ -33,7 +33,11 @@ function getHtml(webview, extensionUri, sidebar = false) {
   <div id="graph-status" class="message" role="status" aria-live="polite"></div>
   <div id="theme-status" class="message error" role="alert"></div>
   <div id="graph" class="graph" role="listbox" aria-label="Commit graph" tabindex="0"></div>
-  <section class="details" aria-label="Commit files">
+  <section class="details" aria-label="Commit details">
+    <section id="commit-message" aria-labelledby="commit-message-heading" hidden>
+      <h2 id="commit-message-heading">Commit message</h2>
+      <div id="commit-message-text" class="commit-message-text"></div>
+    </section>
     <h2 id="files-heading">Commit files</h2>
     <label class="search-label" for="file-search">Search commit files</label>
     <input id="file-search" type="search" placeholder="Search files" autocomplete="off" spellcheck="false" disabled>

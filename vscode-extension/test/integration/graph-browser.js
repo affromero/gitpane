@@ -177,14 +177,25 @@ const scenario = String.raw`
     check('click selects commit', window.posted.some(message => message.type === 'selectCommit' && message.oid === 'abcdef1234'));
     check('file loading shown', document.getElementById('files-status').textContent.includes('Loading'));
     check('commit actions wait for verified selection', document.getElementById('commit-actions').disabled);
-    window.postMessage({ type: 'commitFiles', oid: '1234567890', files: [{ id: 'stale', path: 'stale.txt', status: 'M' }] }, '*');
+    const messageSection = document.getElementById('commit-message');
+    const messageText = document.getElementById('commit-message-text');
+    window.postMessage({ type: 'commitFiles', oid: '1234567890', message: 'Stale message',
+      files: [{ id: 'stale', path: 'stale.txt', status: 'M' }] }, '*');
     await tick();
-    check('stale commit response ignored', !document.getElementById('files').textContent.includes('stale.txt'));
-    window.postMessage({ type: 'commitFiles', oid: 'abcdef1234', files: [
+    check('stale commit response ignored', messageSection.hidden && !document.getElementById('files').textContent.includes('stale.txt'));
+    const fullMessage = 'Merge changes\n\nKeep the original line breaks.\nRender <img src=x> as text.';
+    window.postMessage({ type: 'commitFiles', oid: 'abcdef1234', message: fullMessage, files: [
       { id: 'safe-id', path: '<img src=x>', status: 'M' }, { id: 'source-id', path: 'src/Server.rs', status: 'A' },
       { id: 'docs-id', path: 'docs/readme.md', status: 'M' }
     ] }, '*');
     await tick();
+    const filesHeading = document.getElementById('files-heading');
+    check('commit details show the full message above the file list and short hash',
+      !messageSection.hidden && messageSection.querySelector('h2').textContent === 'Commit message' &&
+      messageSection.nextElementSibling === filesHeading && filesHeading.textContent === 'Files · abcdef1');
+    check('multiline commit text preserves line breaks and renders markup literally',
+      messageText.textContent === fullMessage && !messageText.querySelector('img') &&
+      getComputedStyle(messageText).whiteSpace === 'pre-wrap');
     check('commit actions are available for a selected commit', !document.getElementById('commit-actions').disabled);
     document.getElementById('commit-actions').click();
     check('commit actions use the selected OID', window.posted.at(-1).type === 'commitMenuRequest' && window.posted.at(-1).id === 'abcdef1234');
@@ -202,6 +213,7 @@ const scenario = String.raw`
     check('keyboard opens commit actions', window.posted.at(-1).type === 'commitMenuRequest' && window.posted.at(-1).id === 'abcdef1234');
     options()[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     check('right click waits for new commit selection', window.posted.at(-1).type === 'selectCommit' && window.posted.at(-1).oid === '1234567890');
+    check('changing selection clears the old commit message', messageSection.hidden && messageText.textContent === '');
     window.postMessage({ type: 'commitFiles', oid: '1234567890', files: [], loading: true }, '*');
     await tick();
     check('commit menu waits for details to finish loading', window.posted.at(-1).type === 'selectCommit');
@@ -368,7 +380,9 @@ function documentFor(theme) {
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-gitpane-test'; script-src 'nonce-gitpane-test'"><style nonce="gitpane-test">:root {${colors}}\n${stylesheet}</style></head>
 <body class="vscode-${theme}"><header class="toolbar"><label class="search-label" for="search">Search commits</label><input id="search" type="search" placeholder="Search commits" autocomplete="off" spellcheck="false"><button id="search-prev" type="button" title="Previous match" aria-label="Previous commit match">↑</button><button id="search-next" type="button" title="Next match" aria-label="Next commit match">↓</button><label class="first-parent"><input id="first-parent" type="checkbox"> First parent</label><button id="filters" type="button" aria-label="Filter commit graph">Filters</button><button id="collapse" type="button" disabled>Collapse branch</button><button id="expand-all" type="button" disabled>Expand all</button><button id="commit-actions" type="button" disabled>Commit actions</button><button id="refresh" type="button" title="Refresh commit graph" aria-label="Refresh commit graph">↻</button></header>
 <div id="search-status" class="search-status" role="status" aria-live="polite"></div><div id="graph-status" class="message" role="status" aria-live="polite"></div><div id="theme-status" role="alert"></div><div id="graph" class="graph" role="listbox" aria-label="Commit graph" tabindex="0"></div>
-<section class="details" aria-label="Commit files"><h2 id="files-heading">Commit files</h2><label class="search-label" for="file-search">Search commit files</label><input id="file-search" type="search" placeholder="Search files" autocomplete="off" spellcheck="false" disabled><div id="files-status" class="message" role="status" aria-live="polite">Select a commit to see its files.</div><ul id="files" class="files" aria-labelledby="files-heading"></ul></section>
+<section class="details" aria-label="Commit details">
+<section id="commit-message" aria-labelledby="commit-message-heading" hidden><h2 id="commit-message-heading">Commit message</h2><div id="commit-message-text" class="commit-message-text"></div></section>
+<h2 id="files-heading">Commit files</h2><label class="search-label" for="file-search">Search commit files</label><input id="file-search" type="search" placeholder="Search files" autocomplete="off" spellcheck="false" disabled><div id="files-status" class="message" role="status" aria-live="polite">Select a commit to see its files.</div><ul id="files" class="files" aria-labelledby="files-heading"></ul></section>
 <script nonce="gitpane-test">window.posted=[];window.savedState={};window.acquireVsCodeApi=()=>({postMessage:m=>window.posted.push(m),getState:()=>window.savedState,setState:s=>window.savedState=s});</script>
 <script nonce="gitpane-test">${themeClient}</script><script nonce="gitpane-test">${fileMenuClient}</script><script nonce="gitpane-test">${comparisonClient}</script><script nonce="gitpane-test">${client}</script><script nonce="gitpane-test">${scenario.replace('SNAPSHOT_BASE64', encodedSnapshot)}</script></body></html>`;
 }

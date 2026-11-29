@@ -583,7 +583,7 @@ class GraphProvider {
           gitlink: file.gitlink, repoIdentity: result.repo_identity, parentOid: result.parent_oid, oid, parent: row.parent_oids?.[0] });
         return { id, path: file.path, status: file.status };
       });
-      this.post({ type: 'commitFiles', oid, files, loading: false });
+      this.post({ type: 'commitFiles', oid, message: result.message, files, loading: false });
     } catch (error) {
       if (generation !== this.detailGeneration || !this.panel) return;
       this.files.clear();

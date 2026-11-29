@@ -225,8 +225,10 @@ function runGraph(mode) {
 <input id="search"><span id="search-status"></span><button id="search-prev"></button><button id="search-next"></button>
 <span id="graph-status"></span><div id="theme-status"></div><input id="first-parent" type="checkbox"><button id="filters"></button>
 <button id="refresh"></button><button id="collapse"></button><button id="expand-all"></button><button id="commit-actions"></button>
-<div id="graph" role="listbox" tabindex="0"></div><h2 id="files-heading"></h2><div id="files-status"></div>
-<ul id="files"></ul><input id="file-search"><script nonce="test">window.acquireVsCodeApi=()=>({postMessage(){},getState(){return {}},setState(){}});</script>
+<div id="graph" role="listbox" tabindex="0"></div>
+<section class="details"><section id="commit-message" hidden><div id="commit-message-text"></div></section>
+<h2 id="files-heading"></h2><div id="files-status"></div><ul id="files"></ul><input id="file-search"></section>
+<script nonce="test">window.acquireVsCodeApi=()=>({postMessage(){},getState(){return {}},setState(){}});</script>
 <script nonce="test">${theme}</script><script nonce="test">${fileMenu}</script><script nonce="test">${graphComparison}</script><script nonce="test">${graphView}</script>
 <script nonce="test">${graphScenario.replaceAll('EXPECT_FORCED', String(forced))}</script></body></html>`;
   const fixture = path.join(temporary, `graph-${mode}.html`);
