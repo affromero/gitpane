@@ -4,6 +4,14 @@ All notable changes to gitpane are documented here.
 
 ## [Unreleased]
 
+## [0.20.3] - 2026-11-29
+
+### Added
+- Read the full commit message above the changed files in the VS Code Git Graph. ([#299](https://github.com/affromero/gitpane/pull/299), closes [#298](https://github.com/affromero/gitpane/issues/298))
+
+### Fixed
+- Keep the repository change count stable in VS Code when selecting a submodule or switching checkouts. ([#297](https://github.com/affromero/gitpane/pull/297), closes [#296](https://github.com/affromero/gitpane/issues/296))
+
 ## [0.20.2] - 2026-11-27
 
 ### Added
