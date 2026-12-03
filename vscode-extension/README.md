@@ -54,6 +54,10 @@ room for another one. Repositories with a configured text converter or Git
 replacement objects may refresh open Git sides during periodic status polling,
 even when their original blob has not changed.
 
+After staging or unstaging a whole file, use **Open Remaining Change** in the
+diff editor toolbar to open the file's new comparison. The action keeps the
+current comparison when the file still has both staged and unstaged changes.
+
 The view includes detected repositories inside the open workspace folders,
 including multi-root workspaces. Linked worktrees inside the workspace appear
 under their repository, with their own changed files and actions. A worktree
