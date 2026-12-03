@@ -47,6 +47,7 @@ pub(super) fn collect_worktree_info(
             Err(_) => "(no branch)".to_string(),
         };
         let (ahead, behind) = compute_ahead_behind(&wt_repo);
+        let (default_branch_lag, base_branch_lag) = worktree_branch_lags(&wt_repo);
         let summary = match collect_change_summary(
             &wt_repo,
             &wt_path,
@@ -74,7 +75,8 @@ pub(super) fn collect_worktree_info(
             branch,
             ahead,
             behind,
-            default_branch_lag: default_branch_lag(&wt_repo),
+            default_branch_lag,
+            base_branch_lag,
             is_dirty: summary.is_dirty,
             file_count: summary.files.len(),
             has_dirty_submodules: summary.has_dirty_submodules,
@@ -140,37 +142,67 @@ pub(super) fn fetch_remote_silent(path: &Path) -> bool {
     result
 }
 
-pub(super) fn default_branch_lag(repo: &Repository) -> Option<DefaultBranchLag> {
-    let head = repo.head().ok()?;
-    if !head.is_branch() {
-        return None;
-    }
-    let (branch, short_branch) = default_branch_names(repo)?;
-    let base = repo
-        .find_reference(&format!("refs/remotes/{branch}"))
-        .ok()?
-        .resolve()
-        .ok()?;
-    let local = repo
-        .find_branch(head.shorthand().ok()?, git2::BranchType::Local)
-        .ok()?;
-    if let Ok(upstream) = local.upstream()
-        && upstream
-            .get()
+pub(super) fn worktree_branch_lags(
+    repo: &Repository,
+) -> (Option<DefaultBranchLag>, Option<Box<DefaultBranchLag>>) {
+    let Ok(head) = repo.head() else {
+        return (None, None);
+    };
+    let Some((name, oid)) = head
+        .shorthand()
+        .ok()
+        .zip(head.target())
+        .filter(|_| head.is_branch())
+    else {
+        return (None, None);
+    };
+    let upstream = repo
+        .find_branch(name, git2::BranchType::Local)
+        .ok()
+        .and_then(|local| local.upstream().ok())
+        .and_then(|upstream| upstream.get().resolve().ok());
+    let default = default_branch_names(repo).and_then(|(branch, short)| {
+        let reference = repo
+            .find_reference(&format!("refs/remotes/{branch}"))
+            .ok()?
             .resolve()
-            .ok()
-            .is_some_and(|upstream| upstream.name_bytes() == base.name_bytes())
-    {
-        return None;
-    }
-    let (_, behind) = repo
-        .graph_ahead_behind(head.target()?, base.target()?)
-        .ok()?;
-    (behind > 0).then_some(DefaultBranchLag {
-        branch,
-        short_branch,
-        behind,
-    })
+            .ok()?;
+        Some((reference, branch, short))
+    });
+    let lag = |target: &git2::Reference<'_>, branch: String, short_branch: String| {
+        if upstream
+            .as_ref()
+            .is_some_and(|upstream| upstream.name_bytes() == target.name_bytes())
+        {
+            return None;
+        }
+        let (_, behind) = repo.graph_ahead_behind(oid, target.target()?).ok()?;
+        (behind > 0).then_some(DefaultBranchLag {
+            branch,
+            short_branch,
+            behind,
+        })
+    };
+    let configured = (|| {
+        let config = repo.config().ok()?;
+        let base = config
+            .get_string(&format!("branch.{name}.gitpaneBase"))
+            .ok()?;
+        base.strip_prefix("refs/remotes/")?;
+        let reference = repo.find_reference(&base).ok()?.resolve().ok()?;
+        let branch = reference.name().ok()?.strip_prefix("refs/remotes/")?;
+        if default
+            .as_ref()
+            .is_some_and(|(target, _, _)| target.name_bytes() == reference.name_bytes())
+        {
+            return None;
+        }
+        lag(&reference, branch.to_owned(), branch.to_owned())
+    })();
+    (
+        default.and_then(|(target, branch, short)| lag(&target, branch, short)),
+        configured.map(Box::new),
+    )
 }
 
 /// Returns (ahead, behind) for HEAD relative to its publishing target.

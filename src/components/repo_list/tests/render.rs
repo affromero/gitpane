@@ -2,7 +2,7 @@ use super::indicator_columns;
 use super::*;
 
 #[test]
-fn worktree_row_keeps_default_branch_lag_visible_beside_the_upstream_count() {
+fn worktree_row_keeps_branch_lag_visible_beside_the_upstream_count() {
     use crate::git::status::DefaultBranchLag;
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -15,6 +15,11 @@ fn worktree_row_keeps_default_branch_lag_visible_beside_the_upstream_count() {
         short_branch: "main".into(),
         behind: 6,
     });
+    worktree.base_branch_lag = Some(Box::new(DefaultBranchLag {
+        branch: "origin/dev".into(),
+        short_branch: "origin/dev".into(),
+        behind: 1,
+    }));
     status.worktree_info.push(worktree);
     list.repos[0].status = Some(status);
     list.rebuild_display_rows();
@@ -25,7 +30,7 @@ fn worktree_row_keeps_default_branch_lag_visible_beside_the_upstream_count() {
         .unwrap();
     let buffer = terminal.backend().buffer();
     let row = (0..35).map(|x| buffer[(x, 2)].symbol()).collect::<String>();
-    assert!(row.contains("↓2 ↓6 main"), "{row}");
+    assert!(row.contains("↓2 ↓6 main ↓1 origin/dev"), "{row}");
 }
 
 #[test]

@@ -40,7 +40,8 @@ const apiRepo = owner('api','api-service','main',true,[
 const submodule = { ...owner('module','submodule','main',true,[
   group('untracked','Untracked',[file('module-file','local.txt','?')])]), submodule: true };
 const linked = { ...owner('auth','api-auth','feature/oauth',true,[group('working','Unstaged',[file('auth-file','src/oauth.ts','M')])]),
- available:true,behind:2,defaultBranchLag:{branch:'origin/main',short_branch:'main',behind:6} };
+ available:true,behind:2,defaultBranchLag:{branch:'origin/main',short_branch:'main',behind:6},
+ baseBranchLag:{branch:'origin/dev',short_branch:'origin/dev',behind:1} };
 apiRepo.worktrees=[linked];apiRepo.worktreeCount=1;
 const webRepo = owner('web','web-app','feature/dashboard',true,[group('working','Unstaged',[file('web-file','src/dashboard.ts','M')])]);
 const cleanRepo = owner('lib','shared-lib','main',false);
@@ -109,9 +110,12 @@ window.addEventListener('DOMContentLoaded',()=>{(async()=>{
   check('Repo list stays free of duplicate file rows',!doc('repos').querySelector('.file-row'));
   const linkedRow=doc('repos').querySelector('[data-key="worktree:auth"]');
   const baseLag=linkedRow.querySelector('[title="6 commits behind origin/main (remote default branch)"]');
-  check('Worktrees distinguish upstream and default branch lag',
+  const configuredLag=linkedRow.querySelector('[title="1 commit behind origin/dev (configured worktree base)"]');
+  check('Worktrees distinguish upstream, default branch, and configured base lag',
     linkedRow.textContent.includes('↓2')&&baseLag?.textContent==='↓6 main'&&
-    linkedRow.getAttribute('aria-label').includes('6 commits behind origin/main'));
+    configuredLag?.textContent==='↓1 origin/dev'&&
+    linkedRow.getAttribute('aria-label').includes('6 commits behind origin/main')&&
+    linkedRow.getAttribute('aria-label').includes('1 commit behind origin/dev'));
   check('Repo search toolbar is reserved for Changes',getComputedStyle(doc('repos').querySelector('.search-toolbar')).display==='none');
   check('Graph uses compact sidebar presentation',doc('graph').body.classList.contains('sidebar'));
   check('Graph accepts its native theme',!doc('graph').getElementById('theme-status').textContent);

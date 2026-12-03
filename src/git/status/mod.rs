@@ -23,7 +23,7 @@ pub(crate) use submodule::{
     regular_submodule_blocker, submodule_candidate_paths, submodule_registrations,
 };
 use worktree::{
-    collect_worktree_info, compute_ahead_behind, default_branch_lag, fetch_remote_silent,
+    collect_worktree_info, compute_ahead_behind, fetch_remote_silent, worktree_branch_lags,
 };
 
 #[derive(Clone, Debug)]
@@ -36,6 +36,7 @@ pub(crate) struct RepoStatus {
     pub ahead: usize,
     pub behind: usize,
     pub default_branch_lag: Option<DefaultBranchLag>,
+    pub base_branch_lag: Option<Box<DefaultBranchLag>>,
     pub is_dirty: bool,
     /// Linked worktrees (excludes the main working tree)
     pub worktree_info: Vec<WorktreeEntry>,
@@ -218,6 +219,7 @@ pub(crate) struct WorktreeEntry {
     pub ahead: usize,
     pub behind: usize,
     pub default_branch_lag: Option<DefaultBranchLag>,
+    pub base_branch_lag: Option<Box<DefaultBranchLag>>,
     pub is_dirty: bool,
     pub file_count: usize,
     pub has_dirty_submodules: bool,
@@ -423,10 +425,10 @@ fn query_status_inner(
 
     // Ahead/behind
     let (ahead, behind) = compute_ahead_behind(&repo);
-    let default_branch_lag = if repo.is_worktree() {
-        default_branch_lag(&repo)
+    let (default_branch_lag, base_branch_lag) = if repo.is_worktree() {
+        worktree_branch_lags(&repo)
     } else {
-        None
+        (None, None)
     };
 
     let ChangeSummary {
@@ -458,6 +460,7 @@ fn query_status_inner(
         ahead,
         behind,
         default_branch_lag,
+        base_branch_lag,
         is_dirty,
         worktree_info,
         has_submodules,

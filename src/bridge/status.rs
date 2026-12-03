@@ -226,6 +226,7 @@ pub(super) fn query(
                 "ahead": worktree.ahead,
                 "behind": worktree.behind,
                 "default_branch_lag": worktree.default_branch_lag,
+                "base_branch_lag": worktree.base_branch_lag,
                 "is_dirty": worktree.is_dirty,
                 "file_count": worktree.file_count,
             }))
@@ -281,6 +282,7 @@ pub(super) fn query(
         "ahead": result.ahead,
         "behind": result.behind,
         "default_branch_lag": result.default_branch_lag,
+        "base_branch_lag": result.base_branch_lag,
         "is_dirty": result.is_dirty,
         "files": files,
         "worktrees": worktrees,

@@ -26,17 +26,22 @@ window.GitpaneGroupHelp = group => ({
 const upstreamHelp = (count, direction) =>
   `${count} ${count === 1 ? 'commit' : 'commits'} ${direction} the configured upstream branch`;
 
-window.GitpaneDefaultBranchLagLabel = lag => lag?.behind > 0
-  ? `${lag.behind} ${lag.behind === 1 ? 'commit' : 'commits'} behind ${lag.branch} (remote default branch)`
+const lagLabel = (lag, target) => lag?.behind > 0
+  ? `${lag.behind} ${lag.behind === 1 ? 'commit' : 'commits'} behind ${lag.branch} (${target})`
   : '';
+
+const branchLags = owner => [
+  [owner.defaultBranchLag, 'remote default branch'],
+  [owner.baseBranchLag, 'configured worktree base'],
+];
+window.GitpaneBranchLagLabels = owner => branchLags(owner).map(([lag, target]) => lagLabel(lag, target));
 
 window.GitpaneAddGitStatus = (add, tail, owner) => {
   if (owner.ahead > 0) add(tail, 'ahead', `↑${owner.ahead}`, upstreamHelp(owner.ahead, 'ahead of'));
   if (owner.behind > 0) add(tail, 'behind', `↓${owner.behind}`, upstreamHelp(owner.behind, 'behind'));
-  const lagLabel = window.GitpaneDefaultBranchLagLabel(owner.defaultBranchLag);
-  if (lagLabel) {
-    const { behind, short_branch, branch } = owner.defaultBranchLag;
-    add(tail, 'behind', `↓${behind} ${short_branch || branch}`, lagLabel);
+  for (const [lag, target] of branchLags(owner)) {
+    const label = lagLabel(lag, target);
+    if (label) add(tail, 'behind', `↓${lag.behind} ${lag.short_branch || lag.branch}`, label);
   }
   if (owner.hasDirtySubmodules) add(tail, 'dirty-submodule', '◈', 'One or more submodules are uninitialized, have local changes, or are checked out at a different commit.');
   if (owner.hasUnpushedSubmodules) add(tail, 'unpushed-submodule', '⇡', window.GitpaneAttentionHelp + '\nSee Submodules needing attention in the change list for details.');
@@ -51,7 +56,7 @@ window.GitpaneRepositoryLabel = (repo, count) => {
     if (repo.worktreeCount > 0) details.push(`${repo.worktreeCount} ${repo.worktreeCount === 1 ? 'worktree' : 'worktrees'}`);
     if (repo.ahead > 0) details.push(`${repo.ahead} ahead`);
     if (repo.behind > 0) details.push(`${repo.behind} behind`);
-    details.push(window.GitpaneDefaultBranchLagLabel(repo.defaultBranchLag));
+    details.push(...window.GitpaneBranchLagLabels(repo));
     if (repo.hasDirtySubmodules) details.push('dirty submodules');
     if (repo.hasUnpushedSubmodules) details.push('submodules need attention');
   }
