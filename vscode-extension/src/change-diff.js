@@ -55,7 +55,7 @@ function changeDiffRenderer({ vscode, provider, tree, backend, links, extensionU
     const right = await resolve(plan.right);
     if (!selectedGuard()) return;
     const imageAddition = node.group === 'untracked' && plan.left.empty &&
-      (right.scheme === 'file' || right.scheme === 'gitpane-blob') && /\.(png|gif)$/i.test(node.record.path);
+      (right.scheme === 'file' || right.scheme === 'gitpane-blob') && /\.(png|gif|jpe?g)$/i.test(node.record.path);
     const left = imageAddition ? vscode.Uri.joinPath(extensionUri, 'media', 'empty.png') : leftSide;
     const title = richDiffTitle(node.change.uri.fsPath, node.group, plan);
     if (!selectedGuard() || !current() || !await dispatch(left, right, title)) return false;

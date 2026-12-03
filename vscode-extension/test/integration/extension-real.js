@@ -535,9 +535,15 @@ async function main() {
   assert.equal(snapshots.at(-1).repositories.find(item => item.id === owner.id).changesPage.page, 0);
   console.log('PASS real snapshot search wraps across pages and opens a native file diff');
 
+  const jpeg = Buffer.from(
+    '/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjExLjEwMAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABgEBAQAAAAAAAAAAAAAAAAAABgcQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAAQABADASIAAhEAAxEA/9oADAMBAAIRAxEAPwCLAE1/f//Z',
+    'base64'
+  );
   for (const [filename, bytes] of [
     ['000-image.PNG', fs.readFileSync(path.join(context.extensionPath, 'media', 'gitpane.png'))],
     ['000-animation.gif', Buffer.from('R0lGODlhAQABAPAAAP8AAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkQBACH5BAAKAAAALAAAAAABAAEAgAAA/wAAAAICRAEAOw==', 'base64')],
+    ['000-photo.jpg', jpeg],
+    ['000-photo.JPEG', jpeg],
   ]) {
     const target = path.join(repoPath, filename);
     fs.writeFileSync(target, bytes);
