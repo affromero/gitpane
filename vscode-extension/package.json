@@ -34,9 +34,12 @@
       { "command": "gitpane.manageWorkspaceRepositories", "title": "Gitpane: Manage Workspace Repositories" },
       { "command": "gitpane.sort", "title": "Gitpane: Sort Repositories", "icon": "$(list-ordered)" },
       { "command": "gitpane.pickTheme", "title": "Gitpane: Choose Theme…", "icon": "$(color-mode)" },
-      { "command": "gitpane.openChange", "title": "Gitpane: Open Change" }
+      { "command": "gitpane.openChange", "title": "Gitpane: Open Change" },
+      { "command": "gitpane.openRemainingChange", "title": "Gitpane: Open Remaining Change", "icon": "$(diff)" }
     ],
     "menus": {
+      "editor/title": [{ "command": "gitpane.openRemainingChange", "when": "gitpane.canOpenRemainingChange", "group": "navigation" }],
+      "commandPalette": [{ "command": "gitpane.openRemainingChange", "when": "gitpane.canOpenRemainingChange" }],
       "view/title": [{ "command": "gitpane.sort", "when": "view == gitpane.repositories", "group": "navigation" },
         { "command": "gitpane.openSettings", "when": "view == gitpane.repositories", "group": "navigation" },
         { "command": "gitpane.pickTheme", "when": "view == gitpane.repositories", "group": "navigation" },

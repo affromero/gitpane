@@ -4,6 +4,7 @@ const vscode = require('vscode');
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { activatedProvider, publishResult } = require('./host');
 
 exports.run = async () => {
@@ -83,6 +84,48 @@ exports.run = async () => {
       assert.equal((await vscode.workspace.openTextDocument(tab.input.modified)).getText(), right);
     });
   }
+
+  await test('open the remaining diff after staging and unstaging without selecting the file again', async () => {
+    const relative = 'working.txt';
+    const file = path.join(fixture, relative);
+    const git = (...args) => execFileSync('git', args, { cwd: fixture });
+    const active = () => vscode.window.tabGroups.activeTabGroup.activeTab;
+    const check = async (group, left, right) => {
+      assert.ok(active()?.label.endsWith(`(${group})`), `unexpected diff tab: ${active()?.label}`);
+      assert.equal((await vscode.workspace.openTextDocument(active().input.original)).getText(), left);
+      assert.equal((await vscode.workspace.openTextDocument(active().input.modified)).getText(), right);
+    };
+    const choose = () => vscode.commands.executeCommand('gitpane.openRemainingChange');
+    const waitForText = (uri, text) => waitFor(() => vscode.workspace.textDocuments.some(
+      document => document.uri.toString() === uri.toString() && document.getText() === text), `missing ${text} in ${uri}`);
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await vscode.commands.executeCommand('gitpane.openChange', nodes.find(node => node.record.path === relative));
+    await check('working', 'original working\n', 'working value\n');
+    try {
+      fs.writeFileSync(file, 'second edit\n');
+      await waitForText(active().input.modified, 'second edit\n');
+      git('add', '--', relative);
+      await waitForText(active().input.original, 'second edit\n');
+      await check('working', 'second edit\n', 'second edit\n');
+      await choose();
+      await check('index', 'original working\n', 'second edit\n');
+
+      fs.writeFileSync(file, 'third edit\n');
+      const staged = active();
+      await choose();
+      assert.equal(active(), staged, 'partially staged changes retain their comparison');
+      git('add', '--', relative);
+      await waitForText(active().input.modified, 'third edit\n');
+      git('restore', '--staged', '--', relative);
+      await waitForText(active().input.modified, 'original working\n');
+      await check('index', 'original working\n', 'original working\n');
+      await choose();
+      await check('working', 'original working\n', 'third edit\n');
+    } finally {
+      git('restore', '--staged', '--', relative);
+      fs.writeFileSync(file, 'working value\n');
+    }
+  });
 
   await test('workspace repository updates after a file is created', async () => {
     assert.ok(tree);
