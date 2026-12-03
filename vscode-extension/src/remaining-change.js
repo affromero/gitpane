@@ -17,23 +17,22 @@ class RemainingChange {
     this.diffs = new Map();
     this.request = 0;
     const tabs = vscode.window.tabGroups;
-    this.subscriptions = [
-      tabs.onDidChangeTabs(event => {
+    this.subscriptions = [vscode.commands.registerCommand('gitpane.openRemainingChange', () => this.open())];
+    if (tabs) {
+      this.subscriptions.push(tabs.onDidChangeTabs(event => {
         for (const tab of event.closed) this.diffs.delete(this.key(tab.input));
         this.updateContext();
-      }),
-      tabs.onDidChangeTabGroups(() => this.updateContext()),
-      vscode.commands.registerCommand('gitpane.openRemainingChange', () => this.open())
-    ];
-    this.updateContext();
+      }), tabs.onDidChangeTabGroups(() => this.updateContext()));
+      this.updateContext();
+    }
   }
 
   key(input) {
-    if (!(input instanceof this.vscode.TabInputTextDiff)) return undefined;
+    if (!input || !(input instanceof this.vscode.TabInputTextDiff)) return undefined;
     return JSON.stringify([input.original.toString(), input.modified.toString()]);
   }
 
-  active() { return this.vscode.window.tabGroups.activeTabGroup.activeTab; }
+  active() { return this.vscode.window.tabGroups?.activeTabGroup.activeTab; }
 
   updateContext() {
     void this.vscode.commands.executeCommand('setContext', 'gitpane.canOpenRemainingChange',
@@ -43,7 +42,7 @@ class RemainingChange {
   remember(left, right, node, current, render) {
     if (node.external || !eligible(node.record)) return;
     const key = JSON.stringify([left.toString(), right.toString()]);
-    const hasTab = this.vscode.window.tabGroups.all.some(group => group.tabs.some(tab => this.key(tab.input) === key));
+    const hasTab = this.vscode.window.tabGroups?.all.some(group => group.tabs.some(tab => this.key(tab.input) === key));
     if (!hasTab) return;
     this.diffs.set(key, { node, current, render });
     this.updateContext();
