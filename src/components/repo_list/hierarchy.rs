@@ -68,17 +68,26 @@ impl RepoList {
                 Style::default().fg(t.dirty_submodule),
             )
         });
-        let base_lag = wt.default_branch_lag.as_ref().map(|lag| {
+        let base_lags = [
+            wt.default_branch_lag.as_ref(),
+            wt.base_branch_lag.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|lag| {
             Span::styled(
                 format!("{} ", super::layout::default_branch_lag_label(lag)),
                 Style::default().fg(t.behind),
             )
-        });
-        let branch_budget = if control.is_some() || base_lag.is_some() {
+        })
+        .collect::<Vec<_>>();
+        let branch_budget = if control.is_some() || !base_lags.is_empty() {
             let prefix_width: usize = spans.iter().map(Span::width).sum();
             let control_width = control.as_ref().map_or(0, |control| control.width() + 1);
-            let status_width = base_lag.as_ref().map_or(0, |lag| {
-                lag.width()
+            let status_width = if base_lags.is_empty() {
+                0
+            } else {
+                base_lags.iter().map(Span::width).sum::<usize>()
                     + if wt.ahead > 0 {
                         format!("↑{} ", wt.ahead).chars().count()
                     } else {
@@ -89,7 +98,7 @@ impl RepoList {
                     } else {
                         0
                     }
-            });
+            };
             usize::from(width).saturating_sub(prefix_width + control_width + status_width + 1)
         } else {
             usize::MAX
@@ -127,9 +136,7 @@ impl RepoList {
                 Style::default().fg(t.behind),
             ));
         }
-        if let Some(lag) = base_lag {
-            spans.push(lag);
-        }
+        spans.extend(base_lags);
         if wt.has_dirty_submodules {
             spans.push(Span::styled(
                 "\u{25c8} ",

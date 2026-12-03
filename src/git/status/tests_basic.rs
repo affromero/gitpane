@@ -135,7 +135,7 @@ fn test_worktree_info_reflects_linked_worktrees() {
 }
 
 #[test]
-fn linked_worktree_reports_default_branch_lag_separately_from_upstream() {
+fn linked_worktree_reports_base_and_default_lag_separately_from_upstream() {
     let (tmp, repo) = init_temp_repo();
     let head = repo.head().unwrap().peel_to_commit().unwrap();
     repo.remote("origin", "unused").unwrap();
@@ -190,9 +190,40 @@ fn linked_worktree_reports_default_branch_lag_separately_from_upstream() {
             &[&head],
         )
         .unwrap();
+    repo.reference(
+        "refs/remotes/origin/development/project",
+        advanced,
+        true,
+        "push",
+    )
+    .unwrap();
+    let mut config = repo.config().unwrap();
+    for (name, base) in [
+        ("topic", "refs/remotes/origin/development/project"),
+        ("untracked", "refs/remotes/origin/main"),
+        ("tracks-main", "refs/remotes/origin/missing"),
+        ("detached", "refs/remotes/origin/development/project"),
+    ] {
+        config
+            .set_str(&format!("branch.{name}.gitpaneBase"), base)
+            .unwrap();
+    }
+
+    let status = query_status(tmp.path(), &cfg).unwrap();
+    let topic = status
+        .worktree_info
+        .iter()
+        .find(|wt| wt.name == "topic")
+        .unwrap();
+    assert_eq!(
+        topic.base_branch_lag.as_deref().map(|lag| lag.behind),
+        Some(1)
+    );
+    assert!(topic.default_branch_lag.is_none());
+    assert_eq!(topic.behind, 0);
+
     repo.reference("refs/remotes/origin/main", advanced, true, "push")
         .unwrap();
-
     let status = query_status(tmp.path(), &cfg).unwrap();
     assert!(status.default_branch_lag.is_none());
     for worktree in status.worktree_info {
@@ -209,6 +240,12 @@ fn linked_worktree_reports_default_branch_lag_separately_from_upstream() {
             assert_eq!(
                 actual.as_ref().map(|lag| (lag.branch.as_str(), lag.behind)),
                 lag
+            );
+        }
+        for actual in [&worktree.base_branch_lag, &pinned.base_branch_lag] {
+            assert_eq!(
+                actual.as_ref().map(|lag| (lag.branch.as_str(), lag.behind)),
+                (worktree.name == "topic").then_some(("origin/development/project", 1))
             );
         }
     }

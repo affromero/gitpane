@@ -78,7 +78,13 @@ pub(super) fn attention_cells(
     if status.behind > 0 {
         cells.push((format!("\u{2193}{}", status.behind), AttentionCell::Behind));
     }
-    if let Some(lag) = &status.default_branch_lag {
+    for lag in [
+        status.default_branch_lag.as_ref(),
+        status.base_branch_lag.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
         cells.push((
             default_branch_lag_label(lag),
             AttentionCell::DefaultBranchLag,
