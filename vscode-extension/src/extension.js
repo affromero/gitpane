@@ -15,10 +15,10 @@ const { RepoTerminalProvider } = require('./repo-terminal-provider');
 const { LauncherProvider } = require('./launcher-provider');
 const { MutationManager } = require('./mutation-manager');
 const { SidebarActions } = require('./sidebar-actions');
-const { RICH_STATUS, isSubmodule, richComparison, richDiffTitle, statusLabel } = require('./model');
+const { RICH_STATUS, isSubmodule, statusLabel } = require('./model');
 const { RepositoryTree } = require('./repository-tree');
 const { ChangePager, scopedFile, validRecord, validatePage } = require('./change-pager');
-const { LinkDocuments, statusRevision } = require('./link-documents');
+const { LinkDocuments } = require('./link-documents');
 const { ThemeController } = require('./theme');
 const { ThemePicker } = require('./theme-picker');
 const { WorktreeDisplay } = require('./worktree-display');
@@ -27,7 +27,8 @@ const { SubmodulePins } = require('./submodule-pins');
 const { HiddenRepositories } = require('./hidden-repositories');
 const { WorkspaceRepositories } = require('./workspace-repositories');
 const { isPointerComparison, openPointerDiff } = require('./submodule-pointer-diff');
-const { createLiveGitSide, createLiveWorkingSide } = require('./git-side-documents');
+const { changeDiffRenderer } = require('./change-diff');
+const { RemainingChange } = require('./remaining-change');
 const { createStashSource, unsupportedStashSource } = require('./stash-source');
 const { StashView } = require('./stash-view');
 const { DEFAULT_REFRESH_INTERVAL, ViewSettings, configureViewProvider } = require('./settings');
@@ -706,6 +707,10 @@ async function activate(context) {
   provider.workspaceRepositories = workspaceRepositories;
   const links = new LinkDocuments(vscode, tree, backend, context.workspaceState);
   provider.links = links;
+  const remainingChange = new RemainingChange(vscode, backend, output);
+  context.subscriptions.push(remainingChange);
+  const renderChange = changeDiffRenderer({ vscode, provider, tree, backend, links,
+    extensionUri: context.extensionUri, remainingChange });
   tree.watchedPathsFor = repo => links.watchedPaths(repo);
   tree.watchTokenFor = (repo, relative) => links.watchTokenFor(repo, relative);
   const graph = new GraphProvider(tree, backend, api, context.extensionUri, theme, links);
@@ -921,59 +926,9 @@ async function activate(context) {
           await submodules.open(node, false, selectedGuard);
           return;
         }
-        const plan = richComparison(node.record);
-        const empty = node.change.uri.with({ scheme: 'gitpane-empty', query: '' });
-        const current = () => {
-          if (node.external) return !!provider.currentChange(node);
-          const repo = tree.git.repositories.find(item => item.rootUri.toString() === node.repo.rootUri.toString());
-          if (!repo || !tree.isCurrentRepository(repo, node.repoToken)) return false;
-          if (!node.parentWorktree) return true;
-          const parent = tree.git.repositories.find(item => item.rootUri.toString() === node.parentWorktree.repoKey);
-          return !!parent && tree.isCurrentRepository(parent, node.parentWorktree.repoToken) &&
-            tree.workspaceWorktrees(parent).some(item => item.path === node.parentWorktree.path) &&
-            tree.worktreeRepository(parent, node.parentWorktree.path)?.rootUri.toString() === repo.rootUri.toString();
-        };
-        const verify = async () => {
-          const result = await backend.verifyChanges(node.repo.rootUri.fsPath, node.record);
-          return validRecord(result?.change) && JSON.stringify(result.change) === JSON.stringify(node.record);
-        };
-        const resolve = async side => {
-          if (side.empty) return empty;
-          if (side.gitPath) {
-            const repoIdentity = node.external ? provider.externalOwners.get(node.ownerId)?.status?.repo_identity :
-              tree.backendStatuses.get(node.repo.rootUri.toString())?.repo_identity;
-            return createLiveGitSide({ vscode, links, backend, repo: node.repo, repoIdentity, repoToken: node.repoToken,
-              side, current, revision: () => tree.contentRevision(node.repo), contextKey: JSON.stringify(node.parentWorktree || null), restore: !node.external && !node.parentWorktree ? { record: node.record, which: side === plan.left ? 'left' : 'right' } : undefined });
-          }
-          if (node.external) {
-            const repoIdentity = provider.externalOwners.get(node.ownerId)?.status?.repo_identity;
-            return createLiveWorkingSide({ vscode, links, backend, repo: node.repo, repoIdentity,
-              repoToken: node.repoToken, side, current });
-          }
-          const target = scopedFile(node.repo.rootUri.fsPath, side.filePath);
-          if (side.filePath) {
-            const stat = fs.lstatSync(target);
-            if (stat.isSymbolicLink()) {
-              const revision = statusRevision(() => tree.backendStatuses.get(node.repo.rootUri.toString()), side.filePath);
-              return links.create(vscode.Uri.file(target), node.repo.rootUri.fsPath, side.filePath,
-                current, verify, revision);
-            }
-            if (!stat.isFile()) throw new Error('The changed file is unavailable.');
-          }
-          const uri = vscode.Uri.file(target);
-          return uri;
-        };
-        const leftSide = await resolve(plan.left);
-        if (!selectedGuard()) return;
-        const right = await resolve(plan.right);
-        if (!selectedGuard()) return;
-        const imageAddition = node.group === 'untracked' && plan.left.empty &&
-          (right.scheme === 'file' || right.scheme === 'gitpane-blob') && /\.(png|gif)$/i.test(node.record.path);
-        const left = imageAddition ? vscode.Uri.joinPath(context.extensionUri, 'media', 'empty.png') : leftSide;
-        const title = richDiffTitle(node.change.uri.fsPath, node.group, plan);
-        if (!await provider.withCurrentChange(node, () => selectedGuard() && vscode.commands.executeCommand('vscode.diff', left, right, title))) {
-          throw new Error('The change is no longer in the workspace.');
-        }
+        if (!await renderChange(node, selectedGuard, (left, right, title) => provider.withCurrentChange(
+          node, () => selectedGuard() && vscode.commands.executeCommand('vscode.diff', left, right, title)
+        )) && selectedGuard()) throw new Error('The change is no longer in the workspace.');
       } catch (error) {
         if (!selectedGuard()) return;
         output.appendLine(`Could not open change: ${error.message}`);
