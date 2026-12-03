@@ -4,6 +4,15 @@ All notable changes to gitpane are documented here.
 
 ## [Unreleased]
 
+## [0.20.4] - 2026-12-03
+
+### Added
+- Show linked worktree lag against a configured remote-tracking branch in the TUI and VS Code. ([#304](https://github.com/affromero/gitpane/pull/304), closes [#302](https://github.com/affromero/gitpane/issues/302))
+
+### Fixed
+- Open the remaining comparison from the VS Code diff toolbar after staging or unstaging a whole file. ([#303](https://github.com/affromero/gitpane/pull/303), closes [#301](https://github.com/affromero/gitpane/issues/301))
+- Open untracked JPG and JPEG files in the VS Code image diff editor. ([#306](https://github.com/affromero/gitpane/pull/306), closes [#305](https://github.com/affromero/gitpane/issues/305))
+
 ## [0.20.3] - 2026-11-29
 
 ### Added
