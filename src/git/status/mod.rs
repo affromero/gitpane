@@ -276,7 +276,7 @@ pub(crate) fn watched_file(
     repo: &git2::Repository,
     path: &Path,
 ) -> Result<Option<FileEntry>, git2::Error> {
-    match repo.status_file(path) {
+    match crate::git::status_file(repo, path) {
         Ok(status) => Ok(change_summary::file_entry(path.to_path_buf(), status)),
         Err(error) if error.code() == git2::ErrorCode::NotFound => Ok(None),
         Err(error) => Err(error),
@@ -318,18 +318,7 @@ pub(crate) fn watched_symlinks(
         options.pathspec(*path);
     }
     let requested: std::collections::HashSet<&Path> = paths.iter().copied().collect();
-    for entry in repo.statuses(Some(&mut options))?.iter() {
-        let Some(path) = entry
-            .index_to_workdir()
-            .and_then(|delta| delta.new_file().path().map(Path::to_path_buf))
-            .or_else(|| {
-                entry
-                    .head_to_index()
-                    .and_then(|delta| delta.new_file().path().map(Path::to_path_buf))
-            })
-        else {
-            return Err(git2::Error::from_str("Git status entry has no path"));
-        };
+    let mut record = |path: PathBuf, status: git2::Status| {
         if ignore_case && let Some(found) = path.to_str() {
             for requested_path in paths {
                 if requested_path
@@ -341,11 +330,59 @@ pub(crate) fn watched_symlinks(
             }
         }
         if requested.contains(path.as_path()) {
-            files.insert(
-                path.clone(),
-                change_summary::file_entry(path, entry.status()),
-            );
+            files.insert(path.clone(), change_summary::file_entry(path, status));
         }
+    };
+    match repo.statuses(Some(&mut options)) {
+        Ok(statuses) => {
+            for entry in statuses.iter() {
+                let Some(path) = entry
+                    .index_to_workdir()
+                    .and_then(|delta| delta.new_file().path().map(Path::to_path_buf))
+                    .or_else(|| {
+                        entry
+                            .head_to_index()
+                            .and_then(|delta| delta.new_file().path().map(Path::to_path_buf))
+                    })
+                else {
+                    return Err(git2::Error::from_str("Git status entry has no path"));
+                };
+                record(path, entry.status());
+            }
+        }
+        Err(error) if crate::git::is_invalid_head_placeholder_error(repo, &error) => {
+            let mut index = repo.index()?;
+            let _ = index.read(false);
+            let unborn_opts = crate::git::UnbornStatusOptions {
+                show: git2::StatusShow::IndexAndWorkdir,
+                exclude_submodules: false,
+                include_untracked: true,
+                recurse_untracked_dirs: true,
+                include_ignored: true,
+                recurse_ignored_dirs: true,
+                include_unmodified: true,
+                disable_pathspec_match: true,
+                pathspecs: paths,
+            };
+            crate::git::for_each_unborn_status::<git2::Error, _>(
+                repo,
+                &index,
+                &unborn_opts,
+                |status, h2i, i2w| {
+                    let Some(path) = i2w
+                        .and_then(|delta| delta.new_file().path().map(Path::to_path_buf))
+                        .or_else(|| {
+                            h2i.and_then(|delta| delta.new_file().path().map(Path::to_path_buf))
+                        })
+                    else {
+                        return Err(git2::Error::from_str("Git status entry has no path"));
+                    };
+                    record(path, status);
+                    Ok(())
+                },
+            )?;
+        }
+        Err(error) => return Err(error),
     }
     let fallback = if ignore_case {
         paths

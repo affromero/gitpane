@@ -4,12 +4,18 @@ pub(crate) mod file_ops;
 pub(crate) mod github;
 pub(crate) mod graph;
 pub(crate) mod graph_render;
+pub(crate) mod head;
 pub(crate) mod process;
 pub(crate) mod repo_sort;
 pub(crate) mod scanner;
 pub(crate) mod stash;
 pub(crate) mod status;
 pub(crate) mod worktree_ops;
+
+pub(crate) use head::{
+    INVALID_HEAD_PLACEHOLDER, UnbornStatusOptions, for_each_unborn_status,
+    is_invalid_head_placeholder_error, is_unborn_head_error, resolve_head, status_file,
+};
 
 use std::io;
 use std::sync::OnceLock;

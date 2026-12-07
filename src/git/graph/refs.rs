@@ -278,10 +278,8 @@ fn collect_worktree_branches(
         let head = match wt_repo.head() {
             Ok(head) => head,
             Err(error)
-                if matches!(
-                    error.code(),
-                    git2::ErrorCode::UnbornBranch | git2::ErrorCode::NotFound
-                ) =>
+                if error.code() == git2::ErrorCode::NotFound
+                    || crate::git::is_unborn_head_error(&wt_repo, &error) =>
             {
                 continue;
             }

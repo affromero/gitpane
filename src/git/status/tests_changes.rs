@@ -398,3 +398,95 @@ fn staged_rename_displays_its_current_path() {
     assert_eq!(status.files[0].path, Path::new("new"));
     assert_eq!(status.files[0].status, FileStatus::Renamed);
 }
+
+#[test]
+fn placeholder_head_collects_summary_and_changes_including_ignore_dirty_submodules() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let repo = Repository::init(tmp.path()).unwrap();
+    std::fs::write(tmp.path().join("staged.txt"), "staged\n").unwrap();
+    std::fs::write(tmp.path().join("untracked.txt"), "new\n").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("staged.txt")).unwrap();
+    let make_gitlink = |path: &[u8]| git2::IndexEntry {
+        ctime: git2::IndexTime::new(0, 0),
+        mtime: git2::IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode: 0o160000,
+        uid: 0,
+        gid: 0,
+        file_size: 0,
+        id: git2::Oid::from_str("1111111111111111111111111111111111111111").unwrap(),
+        flags: 0,
+        flags_extended: 0,
+        path: path.to_vec(),
+    };
+    index.add(&make_gitlink(b"pure-sub")).unwrap();
+    index.add(&make_gitlink(b"replaced-sub")).unwrap();
+    index.write().unwrap();
+    std::fs::write(tmp.path().join("replaced-sub"), "now a regular file\n").unwrap();
+    std::fs::write(repo.path().join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+
+    let default_cfg = SubmoduleConfig::default();
+    let default_status = query_status(tmp.path(), &default_cfg).unwrap();
+    assert_eq!(default_status.branch, "(no branch)");
+    assert!(default_status.head_oid.is_none());
+    assert!(
+        default_status
+            .files
+            .iter()
+            .any(|f| f.path == Path::new("pure-sub"))
+    );
+
+    let default_changes = collect_changes(&repo, &default_cfg, 100).unwrap();
+    assert!(
+        default_changes
+            .iter()
+            .any(|c| c.matches("staged.txt", "index"))
+    );
+    assert!(
+        default_changes
+            .iter()
+            .any(|c| c.matches("untracked.txt", "untracked"))
+    );
+    assert!(
+        default_changes
+            .iter()
+            .any(|c| c.matches("pure-sub", "index"))
+    );
+
+    let ignored_cfg = SubmoduleConfig {
+        ignore_dirty: true,
+        warn_unpushed: false,
+    };
+    let ignored_status = query_status(tmp.path(), &ignored_cfg).unwrap();
+    assert!(
+        !ignored_status
+            .files
+            .iter()
+            .any(|f| f.path == Path::new("pure-sub"))
+    );
+    assert!(
+        ignored_status
+            .files
+            .iter()
+            .any(|f| f.path == Path::new("replaced-sub"))
+    );
+
+    let ignored_changes = collect_changes(&repo, &ignored_cfg, 100).unwrap();
+    assert!(
+        !ignored_changes
+            .iter()
+            .any(|c| c.matches("pure-sub", "index"))
+    );
+    assert!(
+        ignored_changes
+            .iter()
+            .any(|c| c.matches("replaced-sub", "index"))
+    );
+    assert!(
+        ignored_changes
+            .iter()
+            .any(|c| c.matches("replaced-sub", "working"))
+    );
+}

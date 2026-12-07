@@ -497,15 +497,14 @@ pub(super) fn plan(
             .unwrap_or("detached")
             .as_bytes(),
     );
-    match repo.head() {
-        Ok(head) => {
+    match crate::git::resolve_head(&repo).map_err(error)? {
+        Some(head) => {
             let oid = head.target().ok_or_else(|| error("HEAD has no commit"))?;
             update(&mut hash, oid.as_bytes());
         }
-        Err(err) if err.code() == git2::ErrorCode::UnbornBranch => update(&mut hash, b"unborn"),
-        Err(err) => return Err(error(err)),
+        None => update(&mut hash, b"unborn"),
     }
-    let status = repo.status_file(selected).map_err(error)?;
+    let status = crate::git::status_file(&repo, selected).map_err(error)?;
     update(&mut hash, &status.bits().to_be_bytes());
     let index = repo.index().map_err(error)?;
     for path in paths {
@@ -713,5 +712,23 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn placeholder_head_produces_distinct_file_identity_token() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        fs::write(dir.path().join("file"), "staged\n").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("file")).unwrap();
+        index.write().unwrap();
+
+        fs::write(repo.path().join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+        let placeholder = identity(dir.path(), "file", FileOperation::Discard);
+        assert!(!placeholder.is_empty());
+
+        fs::write(repo.path().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let unborn_main = identity(dir.path(), "file", FileOperation::Discard);
+        assert_ne!(placeholder, unborn_main);
     }
 }
