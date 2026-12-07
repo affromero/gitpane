@@ -326,7 +326,7 @@ class SubmoduleProvider {
             const current = await this.backend.verifyChanges(child.rootUri.fsPath, record);
             return JSON.stringify(current?.change) === JSON.stringify(record);
           };
-          const revision = statusRevision(() => this.tree.backendStatuses?.get(childKey), side.filePath,
+          const revision = statusRevision(() => this.tree.backendStatuses?.get(child.rootUri.toString()), side.filePath,
             () => child.state?.HEAD?.commit);
           return this.linkDocuments.create(sideUri, child.rootUri.fsPath, side.filePath, currentLink, verify, revision);
         };

@@ -128,7 +128,7 @@ class StashView {
       this.isCurrent(id, stash.oid) && this.files.get(id)?.oid === stash.oid;
     let contents;
     try {
-      contents = validateStashContent(await provider.stash.readFile({
+      contents = validateStashContent(await this.source.readFile({
         repo: stash.repo.rootUri.fsPath, identity: stash.identity, oid: stash.oid, file }));
     } catch (error) { throw new Error(stashErrorMessage(error)); }
     if (!current()) throw new Error('The selected stash is no longer available. Refresh and try again.');
