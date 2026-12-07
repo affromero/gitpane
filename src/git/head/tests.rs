@@ -198,11 +198,19 @@ fn unborn_paired_status_excludes_pure_gitlinks_but_keeps_typechange() {
     assert_eq!(included[0].0, Path::new("sub"));
     assert!(included[0].1.is_index_new());
 
-    // Replacing the gitlink with a regular file is a typechange and stays visible.
+    // Replacing the gitlink with a regular file is a typechange and stays visible,
+    // including when core.filemode is false (Windows default) where libgit2 emits
+    // raw mode 0o100000 for the replacement file.
     fs::write(root.join("sub"), "regular file\n").unwrap();
-    let typechanged = collect(true);
-    assert_eq!(typechanged.len(), 1);
-    assert_eq!(typechanged[0].0, Path::new("sub"));
-    assert!(typechanged[0].1.is_index_new());
-    assert!(typechanged[0].1.is_wt_typechange());
+    for filemode in [true, false] {
+        repo.config()
+            .unwrap()
+            .set_bool("core.filemode", filemode)
+            .unwrap();
+        let typechanged = collect(true);
+        assert_eq!(typechanged.len(), 1);
+        assert_eq!(typechanged[0].0, Path::new("sub"));
+        assert!(typechanged[0].1.is_index_new());
+        assert!(typechanged[0].1.is_wt_typechange());
+    }
 }

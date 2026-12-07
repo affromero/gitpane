@@ -459,34 +459,40 @@ fn placeholder_head_collects_summary_and_changes_including_ignore_dirty_submodul
         ignore_dirty: true,
         warn_unpushed: false,
     };
-    let ignored_status = query_status(tmp.path(), &ignored_cfg).unwrap();
-    assert!(
-        !ignored_status
-            .files
-            .iter()
-            .any(|f| f.path == Path::new("pure-sub"))
-    );
-    assert!(
-        ignored_status
-            .files
-            .iter()
-            .any(|f| f.path == Path::new("replaced-sub"))
-    );
+    for filemode in [true, false] {
+        repo.config()
+            .unwrap()
+            .set_bool("core.filemode", filemode)
+            .unwrap();
+        let ignored_status = query_status(tmp.path(), &ignored_cfg).unwrap();
+        assert!(
+            !ignored_status
+                .files
+                .iter()
+                .any(|f| f.path == Path::new("pure-sub"))
+        );
+        assert!(
+            ignored_status
+                .files
+                .iter()
+                .any(|f| f.path == Path::new("replaced-sub"))
+        );
 
-    let ignored_changes = collect_changes(&repo, &ignored_cfg, 100).unwrap();
-    assert!(
-        !ignored_changes
-            .iter()
-            .any(|c| c.matches("pure-sub", "index"))
-    );
-    assert!(
-        ignored_changes
-            .iter()
-            .any(|c| c.matches("replaced-sub", "index"))
-    );
-    assert!(
-        ignored_changes
-            .iter()
-            .any(|c| c.matches("replaced-sub", "working"))
-    );
+        let ignored_changes = collect_changes(&repo, &ignored_cfg, 100).unwrap();
+        assert!(
+            !ignored_changes
+                .iter()
+                .any(|c| c.matches("pure-sub", "index"))
+        );
+        assert!(
+            ignored_changes
+                .iter()
+                .any(|c| c.matches("replaced-sub", "index"))
+        );
+        assert!(
+            ignored_changes
+                .iter()
+                .any(|c| c.matches("replaced-sub", "working"))
+        );
+    }
 }

@@ -82,8 +82,22 @@ pub(crate) fn workdir_delta_status(delta: &DiffDelta<'_>) -> Status {
 }
 
 fn delta_is_pure_gitlink(delta: &DiffDelta<'_>) -> bool {
-    (delta.status() == git2::Delta::Added || delta.old_file().mode() == FileMode::Commit)
-        && (delta.status() == git2::Delta::Deleted || delta.new_file().mode() == FileMode::Commit)
+    match delta.status() {
+        // A typechange cannot have FileMode::Commit on both sides, and under
+        // core.filemode = false (Windows default) libgit2 emits raw mode
+        // 0o100000 for a regular file replacing a gitlink, which panics in
+        // git2::DiffFile::mode().
+        git2::Delta::Typechange
+        | git2::Delta::Untracked
+        | git2::Delta::Ignored
+        | git2::Delta::Unreadable => false,
+        git2::Delta::Added | git2::Delta::Copied => delta.new_file().mode() == FileMode::Commit,
+        git2::Delta::Deleted => delta.old_file().mode() == FileMode::Commit,
+        _ => {
+            delta.old_file().mode() == FileMode::Commit
+                && delta.new_file().mode() == FileMode::Commit
+        }
+    }
 }
 
 fn repo_ignore_case(repo: &Repository) -> Result<bool, Error> {
