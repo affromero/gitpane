@@ -14,7 +14,7 @@ fn lane_color_from(theme: &GraphTheme, idx: usize) -> Color {
 }
 
 pub(crate) fn render_graph_prefix(row: &GraphRow, theme: &GraphTheme) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
+    let mut spans = Vec::with_capacity(row.lanes.len() * 2);
 
     for (col, segment) in row.lanes.iter().enumerate() {
         let color = match segment {
@@ -45,7 +45,7 @@ pub(crate) fn render_graph_prefix(row: &GraphRow, theme: &GraphTheme) -> Vec<Spa
             LaneSegment::LeftTee => "┤",
         };
 
-        spans.push(Span::styled(ch.to_string(), style));
+        spans.push(Span::styled(ch, style));
 
         let h_span = row
             .horizontal_spans
@@ -53,7 +53,7 @@ pub(crate) fn render_graph_prefix(row: &GraphRow, theme: &GraphTheme) -> Vec<Spa
             .find(|s| s.0 <= col && col < s.1);
         if let Some(s) = h_span {
             spans.push(Span::styled(
-                "─".to_string(),
+                "─",
                 Style::default().fg(lane_color_from(theme, s.2)),
             ));
         } else {
@@ -74,11 +74,12 @@ pub(crate) fn render_branch_labels(
     }
 
     let paren_style = Style::default().fg(theme.paren);
-    let mut spans = vec![Span::styled("(".to_string(), paren_style)];
+    let mut spans = Vec::with_capacity(labels.len() * 3 + 2);
+    spans.push(Span::styled("(", paren_style));
 
     for (i, label) in labels.iter().enumerate() {
         if i > 0 {
-            spans.push(Span::styled(", ".to_string(), paren_style));
+            spans.push(Span::styled(", ", paren_style));
         }
 
         let (prefix, color) = if label.is_stash {
@@ -96,7 +97,7 @@ pub(crate) fn render_branch_labels(
         };
 
         if !prefix.is_empty() {
-            spans.push(Span::styled(prefix.to_string(), Style::default().fg(color)));
+            spans.push(Span::styled(prefix, Style::default().fg(color)));
         }
 
         let name = match label.name.char_indices().nth(max_len) {
@@ -107,7 +108,7 @@ pub(crate) fn render_branch_labels(
         spans.push(Span::styled(name, Style::default().fg(color)));
     }
 
-    spans.push(Span::styled(") ".to_string(), paren_style));
+    spans.push(Span::styled(") ", paren_style));
     spans
 }
 
@@ -224,45 +225,56 @@ pub(crate) fn truncate_line(spans: &mut Vec<Span<'static>>, max_width: usize) {
         return;
     }
 
-    let total: usize = spans.iter().map(|s| s.content.chars().count()).sum();
-    if total <= max_width {
-        return;
-    }
-
     let mut used = 0;
-    let mut cut_idx = spans.len();
-    let mut remaining = 0;
-
+    let mut cut = None;
     for (i, span) in spans.iter().enumerate() {
         let w = span.content.chars().count();
         if used + w > max_width {
-            cut_idx = i;
-            remaining = max_width - used;
+            cut = Some((i, max_width - used));
             break;
         }
         used += w;
     }
+    let Some((cut_idx, remaining)) = cut else {
+        return;
+    };
 
     spans.truncate(cut_idx + 1);
 
     if let Some(last) = spans.last_mut() {
         if remaining > 2 {
-            let content: String = last.content.chars().take(remaining - 2).collect();
-            *last = Span::styled(format!("{}..", content), last.style);
-        } else if remaining >= 1 {
-            let dots: String = ".".repeat(remaining);
-            *last = Span::styled(dots, last.style);
+            let cut_byte = last
+                .content
+                .char_indices()
+                .nth(remaining - 2)
+                .map_or(last.content.len(), |(idx, _)| idx);
+            let mut out = String::with_capacity(cut_byte + 2);
+            out.push_str(&last.content[..cut_byte]);
+            out.push_str("..");
+            *last = Span::styled(out, last.style);
+        } else if remaining == 2 {
+            *last = Span::styled("..", last.style);
+        } else if remaining == 1 {
+            *last = Span::styled(".", last.style);
         } else {
             // No room in this span — back up one
             spans.pop();
             if let Some(prev) = spans.last_mut() {
-                let content = prev.content.to_string();
-                let n = content.chars().count();
+                let n = prev.content.chars().count();
                 if n >= 2 {
-                    let truncated: String = content.chars().take(n - 2).collect();
-                    *prev = Span::styled(format!("{}..", truncated), prev.style);
+                    let cut_byte = prev
+                        .content
+                        .char_indices()
+                        .nth(n - 2)
+                        .map_or(prev.content.len(), |(idx, _)| idx);
+                    let mut out = String::with_capacity(cut_byte + 2);
+                    out.push_str(&prev.content[..cut_byte]);
+                    out.push_str("..");
+                    *prev = Span::styled(out, prev.style);
+                } else if n == 1 {
+                    *prev = Span::styled(".", prev.style);
                 } else {
-                    *prev = Span::styled(".".repeat(n), prev.style);
+                    *prev = Span::styled("", prev.style);
                 }
             }
         }

@@ -3,8 +3,10 @@ use git2::{Repository, Status, StatusOptions, SubmoduleStatus};
 use std::path::{Path, PathBuf};
 
 use super::submodule::{
-    diff_submodule_ignore, observe_child, regular_submodule_blocker, submodule_head_and_warn,
-    submodule_registrations, working_submodule_modified,
+    SubmoduleRegistration, diff_submodule_ignore, less_restrictive_ignore, mask_submodule_status,
+    observe_child_with_canonical, open_verified_submodule_repo, regular_submodule_blocker,
+    submodule_head_and_warn, submodule_registrations_with_index, validate_relative_submodule_path,
+    working_submodule_modified,
 };
 use super::{FileEntry, FileStatus, SubmoduleInfo, SubmoduleState, SubmoduleWarn};
 
@@ -87,41 +89,38 @@ pub(super) struct SubmoduleObservation {
 
 pub(super) fn collect_submodule_observations(
     repo: &Repository,
+    index: &git2::Index,
     path: &Path,
     sub_cfg: &SubmoduleConfig,
     strict: bool,
+    preloaded: Option<&[SubmoduleRegistration]>,
+    has_gitmodules: bool,
 ) -> color_eyre::Result<Vec<SubmoduleObservation>> {
     let mut submodules = Vec::new();
-    let display_details = path.join(".gitmodules").is_file();
+    let display_details = has_gitmodules;
     if !sub_cfg.ignore_dirty || sub_cfg.warn_unpushed {
         let diff_ignore = diff_submodule_ignore(repo)?;
-        let subs = match submodule_registrations(repo) {
-            Ok(subs) => subs,
-            Err(error) if strict => return Err(error.into()),
-            Err(_) => Vec::new(),
+        let owned_subs;
+        let subs: &[SubmoduleRegistration] = match preloaded {
+            Some(subs) => subs,
+            None => {
+                owned_subs = match submodule_registrations_with_index(repo, index) {
+                    Ok(subs) => subs,
+                    Err(error) if strict => return Err(error.into()),
+                    Err(_) => Vec::new(),
+                };
+                &owned_subs
+            }
         };
-        for sub in &subs {
+        for sub in subs {
             let name = match std::str::from_utf8(&sub.name) {
                 Ok(name) => name.to_string(),
                 Err(error) if strict => return Err(error.into()),
                 Err(_) => String::new(),
             };
-            let sub_path = sub.path.clone();
-            if !sub_path
-                .components()
-                .any(|part| matches!(part, std::path::Component::Normal(_)))
-                || sub_path.components().any(|part| {
-                    !matches!(
-                        part,
-                        std::path::Component::Normal(_) | std::path::Component::CurDir
-                    )
-                })
-            {
-                return Err(color_eyre::eyre::eyre!(
-                    "Submodule path must remain inside its parent"
-                ));
-            }
-            let child_path = path.join(&sub_path);
+            let sub_path = &sub.path;
+            validate_relative_submodule_path(sub_path)?;
+            let child_path = path.join(sub_path);
             let replaced_link = child_path
                 .symlink_metadata()
                 .is_ok_and(|entry| entry.file_type().is_symlink());
@@ -130,11 +129,11 @@ pub(super) fn collect_submodule_observations(
             let uninitialized = if replaced_link {
                 true
             } else if strict {
-                match path.join(&sub_path).join(".git").symlink_metadata() {
+                match child_path.join(".git").symlink_metadata() {
                     Ok(_) => false,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
                     Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => {
-                        if regular_submodule_blocker(&path.join(&sub_path))?.is_some() {
+                        if regular_submodule_blocker(&child_path)?.is_some() {
                             true
                         } else {
                             return Err(error.into());
@@ -159,21 +158,8 @@ pub(super) fn collect_submodule_observations(
             {
                 None
             } else {
-                let open = || -> color_eyre::Result<Repository> {
-                    child_path.join(".git").symlink_metadata()?;
-                    let inner = Repository::open(&child_path)?;
-                    let workdir = inner
-                        .workdir()
-                        .ok_or_else(|| color_eyre::eyre::eyre!("Submodule has no working tree"))?;
-                    if workdir.canonicalize()? != child_path.canonicalize()? {
-                        return Err(color_eyre::eyre::eyre!(
-                            "Submodule path does not identify its own repository"
-                        ));
-                    }
-                    Ok(inner)
-                };
-                match open() {
-                    Ok(inner) => Some(inner),
+                match open_verified_submodule_repo(&child_path) {
+                    Ok(opened) => Some(opened),
                     Err(error) if strict => return Err(error),
                     Err(error) => {
                         missing_checkout =
@@ -193,22 +179,35 @@ pub(super) fn collect_submodule_observations(
             } else {
                 ignore
             };
-            let observation = inner
+            let needs_diff_view = !sub_cfg.ignore_dirty
+                && diff_ignore != git2::SubmoduleIgnore::Unspecified
+                && diff_ignore != inspect;
+            let observe_level = if needs_diff_view {
+                less_restrictive_ignore(inspect, diff_ignore)
+            } else {
+                inspect
+            };
+            let raw_observation = inner
                 .as_ref()
-                .map(|inner| observe_child(inner, sub.index_oid, inspect))
+                .map(|(inner, canonical)| {
+                    observe_child_with_canonical(
+                        inner,
+                        canonical.clone(),
+                        sub.index_oid,
+                        observe_level,
+                    )
+                })
                 .transpose()?;
             let status = if !sub_cfg.ignore_dirty || (strict && sub_cfg.warn_unpushed) {
                 if replaced_link && ignore == git2::SubmoduleIgnore::All {
                     Some(SubmoduleStatus::empty())
                 } else if uninitialized {
                     Some(SubmoduleStatus::WD_UNINITIALIZED)
-                } else if let Some(observation) = &observation {
-                    Some(observation.status)
+                } else if let Some(observation) = &raw_observation {
+                    Some(mask_submodule_status(observation.status, inspect))
                 } else if ignore == git2::SubmoduleIgnore::All {
                     Some(SubmoduleStatus::empty())
-                } else if path.join(&sub_path).is_dir()
-                    && !path.join(&sub_path).join(".git").exists()
-                {
+                } else if child_path.is_dir() && !child_path.join(".git").exists() {
                     Some(SubmoduleStatus::WD_UNINITIALIZED)
                 } else {
                     Some(SubmoduleStatus::WD_DELETED)
@@ -241,7 +240,7 @@ pub(super) fn collect_submodule_observations(
                 || status.is_some_and(|status| status.is_wd_uninitialized());
             let (head, warn) = if !is_uninit
                 && (state.is_some() || sub_cfg.warn_unpushed)
-                && let Some(inner) = &inner
+                && let Some((inner, _)) = &inner
             {
                 submodule_head_and_warn(
                     repo,
@@ -257,45 +256,44 @@ pub(super) fn collect_submodule_observations(
             let has_dirty_signal = state.is_some();
             let has_warn_signal = !warn.is_clean();
 
-            let head_oid = sub.head_oid.map(|id| id.to_string());
-            let workdir_oid = observation
-                .as_ref()
-                .and_then(|observation| observation.head_oid)
-                .map(|id| id.to_string());
-
-            let working_status = if !sub_cfg.ignore_dirty
-                && diff_ignore != git2::SubmoduleIgnore::Unspecified
-                && diff_ignore != inspect
-            {
-                inner
+            let working_status = if needs_diff_view {
+                raw_observation
                     .as_ref()
-                    .map(|inner| observe_child(inner, sub.index_oid, diff_ignore))
-                    .transpose()?
-                    .map(|observed| observed.status)
+                    .map(|observed| mask_submodule_status(observed.status, diff_ignore))
                     .unwrap_or(SubmoduleStatus::empty())
             } else {
                 status.unwrap_or(SubmoduleStatus::empty())
             };
 
-            let info = SubmoduleInfo {
-                name,
-                path: sub_path.clone(),
-                state,
-                head,
-                head_oid,
-                workdir_oid,
-                warn,
+            let (details, listing) = if display_details {
+                let head_oid = sub.head_oid.map(|id| id.to_string());
+                let workdir_oid = raw_observation
+                    .as_ref()
+                    .and_then(|observation| observation.head_oid)
+                    .map(|id| id.to_string());
+                let mut listing = SubmoduleInfo {
+                    name,
+                    path: sub_path.clone(),
+                    state,
+                    head,
+                    head_oid,
+                    workdir_oid,
+                    warn,
+                };
+                let details = (has_dirty_signal || has_warn_signal).then(|| listing.clone());
+                if listing.state.is_none() && (replaced_link || is_uninit || missing_checkout) {
+                    listing.state = Some(SubmoduleState::Uninitialized);
+                }
+                (details, Some(listing))
+            } else {
+                (None, None)
             };
-            let mut listing = info.clone();
-            if listing.state.is_none() && (replaced_link || is_uninit || missing_checkout) {
-                listing.state = Some(SubmoduleState::Uninitialized);
-            }
             submodules.push(SubmoduleObservation {
                 path: sub_path.clone(),
                 in_index: sub.index_oid.is_some(),
                 status: working_status,
-                details: (display_details && (has_dirty_signal || has_warn_signal)).then_some(info),
-                listing: display_details.then_some(listing),
+                details,
+                listing,
             });
         }
     }
@@ -391,7 +389,10 @@ pub(super) fn collect_change_summary(
             *flags.entry(path).or_insert(Status::empty()) |= working_status(&delta);
         }
     }
-    let observations = collect_submodule_observations(repo, path, sub_cfg, strict)?;
+    // Detect submodules once by checking for .gitmodules
+    let has_submodules = path.join(".gitmodules").is_file();
+    let observations =
+        collect_submodule_observations(repo, &index, path, sub_cfg, strict, None, has_submodules)?;
     if !sub_cfg.ignore_dirty {
         for module in &observations {
             if module.in_index && working_submodule_modified(module.status) {
@@ -415,43 +416,50 @@ pub(super) fn collect_change_summary(
     let is_dirty = !files.is_empty();
     let mut file_count_lower_bound = files.len();
 
-    // Detect submodules by checking for .gitmodules
-    let has_submodules = path.join(".gitmodules").is_file();
-
-    let checkout_submodules = observations
-        .iter()
-        .filter_map(|module| module.listing.clone())
-        .collect();
-    let submodules: Vec<_> = observations
-        .into_iter()
-        .filter_map(|module| module.details)
-        .collect();
+    let mut checkout_submodules = Vec::new();
+    let mut submodules = Vec::new();
+    for module in observations {
+        if let Some(listing) = module.listing {
+            checkout_submodules.push(listing);
+        }
+        if let Some(details) = module.details {
+            submodules.push(details);
+        }
+    }
     let mut has_dirty_submodules = false;
     let mut has_unpushed_submodules = false;
-    for module in &submodules {
-        let has_dirty_signal = module.state.is_some();
-        has_dirty_submodules |= has_dirty_signal;
-        has_unpushed_submodules |= !module.warn.is_clean();
+    if !submodules.is_empty() {
+        let file_index: std::collections::HashMap<PathBuf, usize> = files
+            .iter()
+            .enumerate()
+            .map(|(i, file)| (file.path.clone(), i))
+            .collect();
+        for module in &submodules {
+            let has_dirty_signal = module.state.is_some();
+            has_dirty_submodules |= has_dirty_signal;
+            has_unpushed_submodules |= !module.warn.is_clean();
 
-        if let Some(file_entry) = files.iter_mut().find(|file| file.path == module.path) {
-            file_entry.is_submodule = true;
-            file_entry.submodule_state = module.state.clone();
-            file_entry.submodule_warn = module.warn;
-            file_entry.submodule_head = module.head.clone();
-        } else {
-            files.push(FileEntry {
-                path: module.path.clone(),
-                status: FileStatus::Modified,
-                staged: false,
-                unstaged: true,
-                is_submodule: true,
-                submodule_state: module.state.clone(),
-                submodule_warn: module.warn,
-                submodule_head: module.head.clone(),
-                recorded_commits: None,
-            });
-            if has_dirty_signal {
-                file_count_lower_bound += 1;
+            if let Some(&idx) = file_index.get(&module.path) {
+                let file_entry = &mut files[idx];
+                file_entry.is_submodule = true;
+                file_entry.submodule_state = module.state.clone();
+                file_entry.submodule_warn = module.warn;
+                file_entry.submodule_head = module.head.clone();
+            } else {
+                files.push(FileEntry {
+                    path: module.path.clone(),
+                    status: FileStatus::Modified,
+                    staged: false,
+                    unstaged: true,
+                    is_submodule: true,
+                    submodule_state: module.state.clone(),
+                    submodule_warn: module.warn,
+                    submodule_head: module.head.clone(),
+                    recorded_commits: None,
+                });
+                if has_dirty_signal {
+                    file_count_lower_bound += 1;
+                }
             }
         }
     }

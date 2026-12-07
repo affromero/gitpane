@@ -78,6 +78,14 @@ pub(crate) fn list_commit_files_detailed(
     list_commit_files_inner(path, oid_str, true)
 }
 
+fn tree_diff_options() -> DiffOptions {
+    let mut options = DiffOptions::new();
+    options
+        .include_typechange(true)
+        .include_typechange_trees(true);
+    options
+}
+
 fn list_commit_files_inner(
     path: &Path,
     oid_str: &str,
@@ -98,12 +106,11 @@ fn list_commit_files_inner(
     let parent_oid = parent.as_ref().map(git2::Commit::id);
     let parent_tree = parent.as_ref().map(git2::Commit::tree).transpose()?;
 
-    let mut options = DiffOptions::new();
-    if detect_renames {
-        options
-            .include_typechange(true)
-            .include_typechange_trees(true);
-    }
+    let mut options = if detect_renames {
+        tree_diff_options()
+    } else {
+        DiffOptions::new()
+    };
     let mut diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut options))?;
     if detect_renames {
         diff.find_similar(Some(git2::DiffFindOptions::new().renames(true)))?;
@@ -195,7 +202,9 @@ pub(crate) fn list_review_files(
     let merge_base = repo.merge_base(base.id(), head.id())?;
     let base_tree = repo.find_commit(merge_base)?.tree()?;
     let head_tree = head.tree()?;
-    let mut diff = repo.diff_tree_to_tree(Some(&base_tree), Some(&head_tree), None)?;
+    let mut options = tree_diff_options();
+    let mut diff =
+        repo.diff_tree_to_tree(Some(&base_tree), Some(&head_tree), Some(&mut options))?;
     diff.find_similar(Some(git2::DiffFindOptions::new().renames(true)))?;
     Ok((
         base_ref,
@@ -215,10 +224,20 @@ pub(crate) fn list_revision_files(
         return Ok(Vec::new());
     }
     let repo = Repository::open(path)?;
+    list_revision_files_with_repo(&repo, base, head)
+}
+
+pub(crate) fn list_revision_files_with_repo(
+    repo: &Repository,
+    base: Option<Oid>,
+    head: Option<Oid>,
+) -> color_eyre::Result<Vec<CommitFile>> {
+    if base.is_none() && head.is_none() {
+        return Ok(Vec::new());
+    }
     let base_tree = base.map(|oid| repo.find_commit(oid)?.tree()).transpose()?;
     let head_tree = head.map(|oid| repo.find_commit(oid)?.tree()).transpose()?;
-    let mut options = DiffOptions::new();
-    options.include_typechange(true);
+    let mut options = tree_diff_options();
     let mut diff =
         repo.diff_tree_to_tree(base_tree.as_ref(), head_tree.as_ref(), Some(&mut options))?;
     diff.find_similar(Some(git2::DiffFindOptions::new().renames(true)))?;
@@ -261,26 +280,60 @@ pub(crate) fn batch_diff_stats(
     oids: &[Oid],
 ) -> color_eyre::Result<Vec<(Oid, DiffStat)>> {
     let repo = Repository::open(path)?;
+    Ok(batch_diff_stats_with_repo(&repo, oids, || false))
+}
+
+/// Compute diff stats on an already-open repository, caching adjacent parent
+/// trees and supporting early cancellation when the caller has moved on.
+pub(crate) fn batch_diff_stats_with_repo(
+    repo: &Repository,
+    oids: &[Oid],
+    should_cancel: impl Fn() -> bool,
+) -> Vec<(Oid, DiffStat)> {
     let mut results = Vec::with_capacity(oids.len());
+    let mut cached_tree: Option<(Oid, git2::Tree<'_>)> = None;
+    let mut opts = DiffOptions::new();
+    opts.context_lines(0)
+        .interhunk_lines(0)
+        .ignore_submodules(true);
     for &oid in oids {
+        if should_cancel() {
+            break;
+        }
         let Ok(commit) = repo.find_commit(oid) else {
             continue;
         };
-        let Ok(tree) = commit.tree() else {
-            continue;
+        let tree = if let Some((cached_oid, tree)) = cached_tree.take()
+            && cached_oid == oid
+        {
+            tree
+        } else {
+            let Ok(tree) = commit.tree() else {
+                continue;
+            };
+            tree
         };
-        let parent_tree = if commit.parent_count() == 0 {
+        let parent_entry = if commit.parent_count() == 0 {
             None
         } else {
             let Ok(parent) = commit.parent(0) else {
                 continue;
             };
+            let parent_oid = parent.id();
             let Ok(pt) = parent.tree() else {
                 continue;
             };
-            Some(pt)
+            Some((parent_oid, pt))
         };
-        let Ok(diff) = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None) else {
+        let diff_result = repo.diff_tree_to_tree(
+            parent_entry.as_ref().map(|(_, pt)| pt),
+            Some(&tree),
+            Some(&mut opts),
+        );
+        if let Some((parent_oid, pt)) = parent_entry {
+            cached_tree = Some((parent_oid, pt));
+        }
+        let Ok(diff) = diff_result else {
             continue;
         };
         let Ok(stats) = diff.stats() else {
@@ -294,7 +347,7 @@ pub(crate) fn batch_diff_stats(
             },
         ));
     }
-    Ok(results)
+    results
 }
 
 pub(super) fn diff_to_string(diff: &Diff<'_>, output: &mut String) -> color_eyre::Result<()> {

@@ -167,13 +167,26 @@ impl GraphBuilder {
         branch_filter: &BranchFilter,
         allow_worktree: &dyn Fn(&Path) -> bool,
     ) -> color_eyre::Result<String> {
+        fn update_bytes(hasher: &mut Sha256, bytes: &[u8]) {
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        }
+        fn update_opt_bytes(hasher: &mut Sha256, opt: Option<&[u8]>) {
+            match opt {
+                Some(bytes) => {
+                    hasher.update([1]);
+                    update_bytes(hasher, bytes);
+                }
+                None => hasher.update([0]),
+            }
+        }
+
         let mut repo = Repository::open(path)?;
         let head = repo.find_reference("HEAD")?;
         let symbolic = head.symbolic_target_bytes().map(|value| value.to_vec());
-        let direct = head.target().map(|oid| oid.to_string());
-        drop(head);
-        let resolved = match repo.head() {
-            Ok(head) => head.target().map(|oid| oid.to_string()),
+        let direct = head.target();
+        let resolved = match head.resolve() {
+            Ok(resolved) => resolved.target(),
             Err(error)
                 if matches!(
                     error.code(),
@@ -184,45 +197,74 @@ impl GraphBuilder {
             }
             Err(error) => return Err(error.into()),
         };
+        drop(head);
+
         let mut refs = resolve_refs(&repo, branch_filter, Some(allow_worktree), true)?;
         merge_stash_labels(&mut repo, &mut refs, true)?;
-        let mut entries = Vec::new();
+        let mut entries: Vec<(Oid, String, String, u8)> = Vec::new();
         for (oid, labels) in refs {
             for label in labels {
-                entries.push((
-                    oid.to_string(),
-                    label.name,
-                    label.catalog_name,
-                    label.is_head,
-                    label.is_remote,
-                    label.is_worktree,
-                    label.is_tag,
-                    label.is_stash,
-                ));
+                let flags = u8::from(label.is_head)
+                    | (u8::from(label.is_remote) << 1)
+                    | (u8::from(label.is_worktree) << 2)
+                    | (u8::from(label.is_tag) << 3)
+                    | (u8::from(label.is_stash) << 4);
+                entries.push((oid, label.name, label.catalog_name, flags));
             }
         }
-        entries.sort();
+        entries.sort_unstable();
         let shallow = match std::fs::read(repo.commondir().join("shallow")) {
             Ok(boundary) => boundary,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(error.into()),
         };
-        let input =
-            serde_json::to_vec(&(branch_filter, symbolic, direct, resolved, entries, shallow))?;
-        Ok(crate::hash::hex(Sha256::digest(input).as_ref()))
+
+        let mut hasher = Sha256::new();
+        let filter_tag: u8 = match branch_filter {
+            BranchFilter::All => 0,
+            BranchFilter::Local => 1,
+            BranchFilter::Remote => 2,
+            BranchFilter::None => 3,
+        };
+        hasher.update([filter_tag]);
+        update_opt_bytes(&mut hasher, symbolic.as_deref());
+        update_opt_bytes(&mut hasher, direct.as_ref().map(Oid::as_bytes));
+        update_opt_bytes(&mut hasher, resolved.as_ref().map(Oid::as_bytes));
+        hasher.update((entries.len() as u64).to_le_bytes());
+        for (oid, name, catalog_name, flags) in &entries {
+            hasher.update(oid.as_bytes());
+            update_bytes(&mut hasher, name.as_bytes());
+            update_bytes(&mut hasher, catalog_name.as_bytes());
+            hasher.update([*flags]);
+        }
+        update_bytes(&mut hasher, &shallow);
+        Ok(crate::hash::hex(hasher.finalize().as_ref()))
     }
 
+    #[cfg(test)]
     pub fn build(self, path: &Path, options: &GraphOptions) -> color_eyre::Result<Vec<GraphRow>> {
+        self.build_inner(path, options, None)
+            .map(|(_, _, rows)| rows)
+    }
+
+    /// Build a graph and return the open repository plus available branch names
+    /// derived from the same ref scan so callers can reuse both for diff stats.
+    pub fn build_with_repo_and_branches(
+        self,
+        path: &Path,
+        options: &GraphOptions,
+    ) -> color_eyre::Result<(Repository, Vec<String>, Vec<GraphRow>)> {
         self.build_inner(path, options, None)
     }
 
-    /// Build a graph without opening linked worktrees outside the caller's scope.
-    pub fn build_scoped(
+    /// Build a graph without opening linked worktrees outside the caller's scope,
+    /// returning the open repository and branch catalog from the same ref scan.
+    pub fn build_scoped_with_repo_and_branches(
         self,
         path: &Path,
         options: &GraphOptions,
         allow_worktree: &dyn Fn(&Path) -> bool,
-    ) -> color_eyre::Result<Vec<GraphRow>> {
+    ) -> color_eyre::Result<(Repository, Vec<String>, Vec<GraphRow>)> {
         self.build_inner(path, options, Some(allow_worktree))
     }
 
@@ -231,9 +273,17 @@ impl GraphBuilder {
         path: &Path,
         options: &GraphOptions,
         allow_worktree: Option<&dyn Fn(&Path) -> bool>,
-    ) -> color_eyre::Result<Vec<GraphRow>> {
+    ) -> color_eyre::Result<(Repository, Vec<String>, Vec<GraphRow>)> {
         let mut repo = Repository::open(path)?;
         let mut ref_map = resolve_refs(&repo, &options.branch_filter, allow_worktree, false)?;
+        let branch_names: Vec<String> = ref_map
+            .values()
+            .flat_map(|labels| labels.iter())
+            .filter(|label| !label.is_tag && !label.is_stash)
+            .map(|label| label.catalog_name.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         merge_stash_labels(&mut repo, &mut ref_map, false)?;
 
         // A branch selection is the graph's root set. Keep this separate from
@@ -254,7 +304,7 @@ impl GraphBuilder {
                 .collect::<HashSet<_>>()
         });
         if selected_branch_oids.as_ref().is_some_and(HashSet::is_empty) {
-            return Ok(Vec::new());
+            return Ok((repo, branch_names, Vec::new()));
         }
 
         for labels in ref_map.values_mut() {
@@ -303,7 +353,14 @@ impl GraphBuilder {
             let labels = ref_map.remove(&oid).unwrap_or_default();
             let (commit_col, lanes, horizontal_spans) = self.process_commit(oid, &parent_oids);
 
-            let short_id = oid.to_string()[..7].to_string();
+            let bytes = oid.as_bytes();
+            let short_id = format!(
+                "{:02x}{:02x}{:02x}{:x}",
+                bytes[0],
+                bytes[1],
+                bytes[2],
+                bytes[3] >> 4
+            );
             let message = commit.summary().ok().flatten().unwrap_or("").to_string();
             let author = commit.author().name().unwrap_or("").to_string();
             let time = commit.time().seconds();
@@ -336,34 +393,19 @@ impl GraphBuilder {
             });
         }
 
-        Ok(rows)
+        Ok((repo, branch_names, rows))
     }
 
     /// Branch names available to the filter picker, independent of the active
     /// graph filters. A filtered walk must not make deselected branches vanish
     /// from the picker.
+    #[cfg(test)]
     pub fn branch_names(
         path: &Path,
         branch_filter: &BranchFilter,
     ) -> color_eyre::Result<Vec<String>> {
-        Self::branch_names_inner(path, branch_filter, None)
-    }
-
-    pub(crate) fn branch_names_scoped(
-        path: &Path,
-        branch_filter: &BranchFilter,
-        allow_worktree: &dyn Fn(&Path) -> bool,
-    ) -> color_eyre::Result<Vec<String>> {
-        Self::branch_names_inner(path, branch_filter, Some(allow_worktree))
-    }
-
-    fn branch_names_inner(
-        path: &Path,
-        branch_filter: &BranchFilter,
-        allow_worktree: Option<&dyn Fn(&Path) -> bool>,
-    ) -> color_eyre::Result<Vec<String>> {
         let repo = Repository::open(path)?;
-        let refs = resolve_refs(&repo, branch_filter, allow_worktree, false)?;
+        let refs = resolve_refs(&repo, branch_filter, None, false)?;
         let names = refs
             .values()
             .flat_map(|labels| labels.iter())
@@ -438,14 +480,21 @@ impl GraphBuilder {
                 self.active_lanes[commit_col] = Some(first_parent);
             }
 
-            // Additional parents fork into new lanes
+            // Additional parents fork into new lanes (or connect horizontally
+            // to an existing lane already expecting that parent).
             for &parent_oid in &parent_oids[1..] {
                 let existing = self
                     .active_lanes
                     .iter()
                     .position(|lane| *lane == Some(parent_oid));
 
-                if existing.is_none() {
+                if let Some(existing_col) = existing {
+                    if existing_col > commit_col {
+                        spans.push((commit_col, existing_col, lane_color(existing_col)));
+                    } else if existing_col < commit_col {
+                        spans.push((existing_col, commit_col, lane_color(existing_col)));
+                    }
+                } else {
                     let new_col = self.find_free_lane();
                     if new_col < self.active_lanes.len() {
                         self.active_lanes[new_col] = Some(parent_oid);

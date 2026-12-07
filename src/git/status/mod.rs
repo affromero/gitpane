@@ -16,9 +16,7 @@ pub(crate) use changes::{ChangeError, collect_changes};
 pub(crate) use submodule::{
     regular_submodule_blocker, submodule_candidate_paths, submodule_registrations,
 };
-use worktree::{
-    collect_worktree_info, compute_ahead_behind, fetch_remote_silent, worktree_branch_lags,
-};
+use worktree::{HeadSyncInfo, collect_head_sync_info, collect_worktree_info, fetch_remote_silent};
 
 #[derive(Clone, Debug)]
 pub(crate) struct RepoStatus {
@@ -107,13 +105,12 @@ fn graph_refs_fingerprint(repo: &Repository) -> RefsFingerprint {
                 mix(&mut fp.remote, name, oid);
             }
         } else if name.starts_with("refs/tags/") {
-            // Peel annotated tags to the commit the graph labels, falling back
-            // to the raw target for lightweight tags.
+            // Hash the tag ref's target directly (object OID for annotated tags,
+            // commit OID for lightweight tags) without loading tag objects: any
+            // added, deleted, or moved tag changes the fingerprint.
             let oid = reference
-                .peel_to_commit()
-                .ok()
-                .map(|commit| commit.id())
-                .or_else(|| reference.target());
+                .target()
+                .or_else(|| reference.resolve().ok().and_then(|r| r.target()));
             if let Some(oid) = oid {
                 mix(&mut fp.tags, name, oid);
             }
@@ -246,7 +243,7 @@ pub(crate) fn query_status(
     path: &Path,
     sub_cfg: &SubmoduleConfig,
 ) -> color_eyre::Result<RepoStatus> {
-    query_status_inner(path, false, sub_cfg, None, true)
+    query_status_inner(path, false, sub_cfg, None, true, true)
 }
 
 /// Query local status while limiting which linked worktrees may be inspected.
@@ -262,6 +259,7 @@ pub(crate) fn query_status_scoped(
         sub_cfg,
         Some(allow_worktree),
         include_worktrees,
+        false,
     )
 }
 
@@ -300,6 +298,19 @@ pub(crate) fn watched_symlinks(
         Err(error) => return Err(error),
     };
     let mut case_matches = std::collections::HashMap::<&Path, usize>::new();
+    let lower_index: std::collections::HashMap<String, Vec<&Path>> = if ignore_case {
+        let mut map = std::collections::HashMap::<String, Vec<&Path>>::with_capacity(paths.len());
+        for &requested_path in paths {
+            if let Some(wanted) = requested_path.to_str() {
+                map.entry(wanted.to_ascii_lowercase())
+                    .or_default()
+                    .push(requested_path);
+            }
+        }
+        map
+    } else {
+        std::collections::HashMap::new()
+    };
     let mut options = git2::StatusOptions::new();
     options
         .include_ignored(true)
@@ -315,29 +326,28 @@ pub(crate) fn watched_symlinks(
     for entry in repo.statuses(Some(&mut options))?.iter() {
         let Some(path) = entry
             .index_to_workdir()
-            .and_then(|delta| delta.new_file().path().map(Path::to_path_buf))
+            .and_then(|delta| delta.new_file().path())
             .or_else(|| {
                 entry
                     .head_to_index()
-                    .and_then(|delta| delta.new_file().path().map(Path::to_path_buf))
+                    .and_then(|delta| delta.new_file().path())
             })
         else {
             return Err(git2::Error::from_str("Git status entry has no path"));
         };
-        if ignore_case && let Some(found) = path.to_str() {
-            for requested_path in paths {
-                if requested_path
-                    .to_str()
-                    .is_some_and(|wanted| wanted.eq_ignore_ascii_case(found))
-                {
-                    *case_matches.entry(requested_path).or_default() += 1;
-                }
+        if ignore_case
+            && let Some(found) = path.to_str()
+            && let Some(matches) = lower_index.get(&found.to_ascii_lowercase())
+        {
+            for &requested_path in matches {
+                *case_matches.entry(requested_path).or_default() += 1;
             }
         }
-        if requested.contains(path.as_path()) {
+        if requested.contains(path) {
+            let owned = path.to_path_buf();
             files.insert(
-                path.clone(),
-                change_summary::file_entry(path, entry.status()),
+                owned.clone(),
+                change_summary::file_entry(owned, entry.status()),
             );
         }
     }
@@ -375,7 +385,7 @@ pub(crate) fn query_status_with_fetch(
     // Keep untracked directories compact, matching local-poll and
     // watcher-triggered queries. Otherwise a fetch refresh expands every file
     // only for the next local refresh to collapse it again.
-    query_status_inner(path, true, sub_cfg, None, true)
+    query_status_inner(path, true, sub_cfg, None, true, true)
 }
 
 fn query_status_inner(
@@ -384,6 +394,7 @@ fn query_status_inner(
     sub_cfg: &SubmoduleConfig,
     allow_worktree: Option<&dyn Fn(&Path) -> bool>,
     include_worktrees: bool,
+    compute_refs_fingerprint: bool,
 ) -> color_eyre::Result<RepoStatus> {
     let mut repo = Repository::open(path)?;
 
@@ -398,32 +409,23 @@ fn query_status_inner(
         true
     });
 
-    // Branch name and current HEAD oid
-    let (branch, head_oid) = match repo.head() {
-        Ok(reference) => {
-            let oid = reference
-                .target()
-                .or_else(|| reference.peel_to_commit().ok().map(|commit| commit.id()))
-                .map(|oid| oid.to_string());
-            (reference.shorthand().unwrap_or("HEAD").to_string(), oid)
-        }
-        Err(_) => ("(no branch)".to_string(), None),
-    };
-
-    // Only fetch remote-tracking refs when explicitly requested
+    // Only fetch remote-tracking refs when explicitly requested (before
+    // computing ahead/behind so fetched remote tips are reflected).
     let fetch_failed = if fetch {
         !fetch_remote_silent(path)
     } else {
         false
     };
 
-    // Ahead/behind
-    let (ahead, behind) = compute_ahead_behind(&repo);
-    let (default_branch_lag, base_branch_lag) = if repo.is_worktree() {
-        worktree_branch_lags(&repo)
-    } else {
-        (None, None)
-    };
+    // Single pass for branch name, HEAD oid, ahead/behind, and worktree lags.
+    let HeadSyncInfo {
+        branch,
+        head_oid,
+        ahead,
+        behind,
+        default_branch_lag,
+        base_branch_lag,
+    } = collect_head_sync_info(&repo, repo.is_worktree(), None);
 
     let ChangeSummary {
         files,
@@ -444,7 +446,11 @@ fn query_status_inner(
     };
 
     // Snapshot rendered ref tips (post-fetch, so moved remotes are reflected).
-    let refs = graph_refs_fingerprint(&repo);
+    let refs = if compute_refs_fingerprint {
+        graph_refs_fingerprint(&repo)
+    } else {
+        RefsFingerprint::default()
+    };
 
     Ok(RepoStatus {
         branch,

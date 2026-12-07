@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::config::GraphConfig;
-use crate::git::commit_files::batch_diff_stats;
+use crate::git::commit_files::{batch_diff_stats_with_repo, list_revision_files_with_repo};
 use crate::git::graph::{
     GraphBuilder, GraphFilters, GraphOptions, GraphRefFilters, LaneSegment, MAX_COMMITS,
     compute_branch_segments, project_branch_collapses,
@@ -168,7 +168,7 @@ pub(super) fn compare_revisions(
     } else {
         from
     };
-    let files = crate::git::commit_files::list_revision_files(&path, Some(base), Some(to))
+    let files = list_revision_files_with_repo(&repo, Some(base), Some(to))
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
     if scope.repository(&input.repo)? != path || RepositoryIdentity::read(&path)? != identity {
         return Err(BridgeError::new(
@@ -295,18 +295,16 @@ pub(super) fn query(
     };
     let failure = RefCell::new(None);
     let allow_worktree = |path: &Path| allow_worktree(scope, &failure, path);
-    let branches = GraphBuilder::branch_names_scoped(repo, &options.branch_filter, &allow_worktree);
-    let rows = GraphBuilder::new().build_scoped(repo, &options, &allow_worktree);
+    let built =
+        GraphBuilder::new().build_scoped_with_repo_and_branches(repo, &options, &allow_worktree);
     if let Some(error) = failure.into_inner() {
         return Err(error);
     }
-    let branches =
-        branches.map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
-    let rows = rows.map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
+    let (git_repo, branches, rows) =
+        built.map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
     let oids: Vec<_> = rows.iter().map(|row| row.oid).collect();
     let stats: HashMap<_, _> = if options.show_stats && !defer_stats {
-        batch_diff_stats(repo, &oids)
-            .map_err(|error| BridgeError::new("repository_error", error.to_string()))?
+        batch_diff_stats_with_repo(&git_repo, &oids, || false)
             .into_iter()
             .collect()
     } else {

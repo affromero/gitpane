@@ -360,9 +360,10 @@ pub(crate) fn collect_changes(
     let mut index = repo.index()?;
     index.read(false)?;
     let baseline = current_head(repo)?;
-    let submodules: HashSet<_> = super::submodule::submodule_registrations(repo)?
-        .into_iter()
-        .map(|module| module.path)
+    let registrations = super::submodule::submodule_registrations_with_index(repo, &index)?;
+    let submodules: HashSet<_> = registrations
+        .iter()
+        .map(|module| module.path.clone())
         .collect();
     let mut records = Vec::new();
     collect_conflicts(&index, &mut records, max_records, &submodules)?;
@@ -431,8 +432,17 @@ pub(crate) fn collect_changes(
         let workdir = repo.workdir().ok_or_else(|| {
             ChangeError::Repository("Repository has no working directory.".to_owned())
         })?;
-        let modules = collect_submodule_observations(repo, workdir, sub_cfg, true)
-            .map_err(|error| ChangeError::Repository(error.to_string()))?;
+        let has_gitmodules = workdir.join(".gitmodules").is_file();
+        let modules = collect_submodule_observations(
+            repo,
+            &index,
+            workdir,
+            sub_cfg,
+            true,
+            Some(&registrations),
+            has_gitmodules,
+        )
+        .map_err(|error| ChangeError::Repository(error.to_string()))?;
         let mut working_paths: HashSet<_> = records
             .iter()
             .filter(|record| matches!(record.group, "working" | "untracked" | "merge"))
