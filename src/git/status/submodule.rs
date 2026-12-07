@@ -737,23 +737,15 @@ fn remote_reaches(inner: &Repository, recorded: git2::Oid) -> bool {
     false
 }
 
-/// Resolve the submodule's default-branch tip: `origin/HEAD`'s symbolic target
-/// first, then `origin/main`, then `origin/master`. `None` when none resolve —
-/// common in submodule clones, where `origin/HEAD` is often absent.
+/// Resolve the submodule's default-branch tip using the preferred remote
+/// (`origin` when present, else the first remote alphabetically). `None` when
+/// no default ref resolves.
 fn default_branch_tip(inner: &Repository) -> Option<git2::Oid> {
-    if let Ok(head_ref) = inner.find_reference("refs/remotes/origin/HEAD")
-        && let Ok(Some(target_name)) = head_ref.symbolic_target()
-        && let Ok(target_ref) = inner.find_reference(target_name)
-        && let Some(oid) = target_ref.target()
-    {
-        return Some(oid);
-    }
-    for name in ["refs/remotes/origin/main", "refs/remotes/origin/master"] {
-        if let Ok(r) = inner.find_reference(name)
-            && let Some(oid) = r.target()
-        {
-            return Some(oid);
-        }
-    }
-    None
+    let (branch, _) = super::default_branch_names(inner)?;
+    inner
+        .find_reference(&format!("refs/remotes/{branch}"))
+        .ok()?
+        .resolve()
+        .ok()?
+        .target()
 }

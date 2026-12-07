@@ -99,12 +99,9 @@ pub(crate) fn render_branch_labels(
             spans.push(Span::styled(prefix.to_string(), Style::default().fg(color)));
         }
 
-        let name = if label.name.len() > max_len {
-            let mut truncated = label.name[..max_len].to_string();
-            truncated.push('\u{2026}'); // …
-            truncated
-        } else {
-            label.name.clone()
+        let name = match label.name.char_indices().nth(max_len) {
+            Some((idx, _)) => format!("{}\u{2026}", &label.name[..idx]),
+            None => label.name.clone(),
         };
 
         spans.push(Span::styled(name, Style::default().fg(color)));
@@ -741,5 +738,22 @@ mod tests {
         let text: String = tail.iter().map(|s| s.content.as_ref()).collect();
         assert!(text.contains("0s ago"), "got: {text}");
         assert!(!text.contains("+3"), "got: {text}");
+    }
+
+    #[test]
+    fn test_render_branch_labels_truncates_multibyte_utf8_on_char_boundary() {
+        let theme = GraphTheme::default();
+        let label = BranchLabel {
+            name: "feature/日本語の長いブランチ名テスト".to_string(),
+            catalog_name: "feature/日本語の長いブランチ名テスト".to_string(),
+            is_head: false,
+            is_remote: false,
+            is_worktree: false,
+            is_tag: false,
+            is_stash: false,
+        };
+        let spans = render_branch_labels(&[label], 10, &theme);
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "(feature/日本\u{2026}) ");
     }
 }

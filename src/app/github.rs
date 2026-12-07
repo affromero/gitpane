@@ -242,9 +242,38 @@ impl App {
         let Some(generation) = entry.begin_request(filter, force, now) else {
             return;
         };
+        struct GithubRequestGuard {
+            repo_id: RepoId,
+            generation: u64,
+            tx: UnboundedSender<Action>,
+            completed: bool,
+        }
+        impl GithubRequestGuard {
+            fn complete(mut self) {
+                self.completed = true;
+            }
+        }
+        impl Drop for GithubRequestGuard {
+            fn drop(&mut self) {
+                if !self.completed {
+                    let _ = self.tx.send(Action::GitHubFetched {
+                        repo_id: self.repo_id.clone(),
+                        generation: self.generation,
+                        result: Err("GitHub fetch aborted".to_string()),
+                    });
+                }
+            }
+        }
         let tx = self.action_tx.clone();
+        let guard = GithubRequestGuard {
+            repo_id: id.clone(),
+            generation,
+            tx: tx.clone(),
+            completed: false,
+        };
         tokio::task::spawn_blocking(move || {
             let result = github::fetch(&owner, &repo, filter.gh_state());
+            guard.complete();
             let _ = tx.send(Action::GitHubFetched {
                 repo_id: id,
                 generation,

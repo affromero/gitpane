@@ -2,7 +2,7 @@ use color_eyre::Result;
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -41,6 +41,7 @@ mod commit;
 mod config_sync;
 mod fetch_diagnostics;
 mod github;
+mod guards;
 mod input;
 mod launch;
 mod render;
@@ -51,30 +52,8 @@ mod stash;
 mod tests;
 pub(crate) mod workflow;
 
-#[derive(Default)]
-struct WatcherSlot {
-    requested: u64,
-    current: Option<(u64, RepoWatcher)>,
-    build: Arc<Mutex<()>>,
-}
-
-impl WatcherSlot {
-    fn request(&mut self) -> u64 {
-        self.requested = self
-            .requested
-            .checked_add(1)
-            .expect("watcher generation exhausted");
-        self.requested
-    }
-
-    fn install(&mut self, generation: u64, watcher: RepoWatcher) -> bool {
-        if generation != self.requested {
-            return false;
-        }
-        self.current = Some((generation, watcher));
-        true
-    }
-}
+pub(crate) use guards::mutating_git_ops;
+use guards::{GitOpGuard, MUTATING_GIT_OPS, StatusGuard, WatcherSlot, base64_encode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FocusPanel {
@@ -115,88 +94,6 @@ impl From<crate::config::RepoSort> for SortOrder {
             crate::config::RepoSort::Alphabetical => Self::Alphabetical,
             crate::config::RepoSort::Reverse => Self::ReverseAlphabetical,
             crate::config::RepoSort::Dirty => Self::DirtyFirst,
-        }
-    }
-}
-
-/// RAII guard that sends `StatusQueryDone` if the spawned task exits
-/// without sending a completion message (e.g., on panic). The guard's
-/// `Drop` uses `UnboundedSender::send` which is non-blocking, so it
-/// is safe to call from a synchronous `Drop`.
-struct StatusGuard {
-    id: RepoId,
-    tx: UnboundedSender<Action>,
-    completed: bool,
-}
-
-impl StatusGuard {
-    fn new(id: RepoId, tx: UnboundedSender<Action>) -> Self {
-        Self {
-            id,
-            tx,
-            completed: false,
-        }
-    }
-
-    /// Mark the guard as completed so `Drop` won't send cleanup.
-    /// Consumes self to prevent accidental reuse.
-    fn complete(mut self) {
-        self.completed = true;
-    }
-}
-
-impl Drop for StatusGuard {
-    fn drop(&mut self) {
-        if !self.completed {
-            let _ = self.tx.send(Action::StatusQueryDone(self.id.clone()));
-        }
-    }
-}
-
-/// RAII guard for git operations (push/pull/submodule) that set `git_op = true`.
-/// If the spawned task panics without sending `GitOpComplete` or `RefreshRepo`,
-/// the guard sends `RefreshRepo` to trigger a status query that clears `git_op`.
-struct GitOpGuard {
-    id: RepoId,
-    tx: UnboundedSender<Action>,
-    completed: bool,
-}
-
-/// In-flight mutating git operations (pull/push/submodule/custom ops)
-/// across the whole process — one count per live [`GitOpGuard`]. Quit waits
-/// for this to reach zero: exiting would close the children's piped
-/// stdout/stderr and SIGPIPE a `git pull` mid-merge (see `main.rs`).
-/// Read-only status queries are not counted here; their in-flight `git fetch`
-/// groups are instead killed on shutdown (see `kill_in_flight_git_ops`).
-static MUTATING_GIT_OPS: AtomicUsize = AtomicUsize::new(0);
-
-/// Number of in-flight mutating git operations. `main` consults this on the
-/// panic path to give running git children a bounded window before shutdown
-/// closes their pipes.
-pub(crate) fn mutating_git_ops() -> usize {
-    MUTATING_GIT_OPS.load(Ordering::SeqCst)
-}
-
-impl GitOpGuard {
-    fn new(id: RepoId, tx: UnboundedSender<Action>) -> Self {
-        MUTATING_GIT_OPS.fetch_add(1, Ordering::SeqCst);
-        Self {
-            id,
-            tx,
-            completed: false,
-        }
-    }
-
-    fn complete(mut self) {
-        self.completed = true;
-    }
-}
-
-impl Drop for GitOpGuard {
-    fn drop(&mut self) {
-        MUTATING_GIT_OPS.fetch_sub(1, Ordering::SeqCst);
-        if !self.completed {
-            let _ = self.tx.send(Action::RefreshRepo(self.id.clone()));
         }
     }
 }
@@ -280,7 +177,9 @@ pub(crate) struct App {
     poll_semaphore: Arc<tokio::sync::Semaphore>,
     /// Repos with an in-flight status query (prevents duplicate spawns)
     pending_status: HashSet<RepoId>,
-    /// Repos that changed while a status query was in-flight (re-queued on completion)
+    /// In-flight mutating git operations per repo (pull, push, commit, worktree, file ops)
+    active_git_ops: HashMap<RepoId, usize>,
+    /// Repos that changed while a status query or mutating op was in-flight (re-queued on completion)
     dirty_repos: HashSet<RepoId>,
     /// Last time a status query finished per repo.
     last_refresh: HashMap<RepoId, Instant>,
@@ -477,6 +376,7 @@ impl App {
             fetch_diagnostics: None,
             poll_semaphore,
             pending_status: HashSet::new(),
+            active_git_ops: HashMap::new(),
             dirty_repos: HashSet::new(),
             last_refresh: HashMap::new(),
             refresh_scheduled: HashSet::new(),
@@ -696,8 +596,42 @@ impl App {
         self.theme_picker.set_theme(theme.clone());
         self.picker.set_theme(theme);
     }
+    fn has_active_git_op(&self, id: &RepoId) -> bool {
+        self.active_git_ops.get(id).copied().unwrap_or(0) > 0
+    }
+
+    fn begin_git_op(&mut self, id: &RepoId) -> GitOpGuard {
+        *self.active_git_ops.entry(id.clone()).or_insert(0) += 1;
+        if let Some(idx) = self.repo_list.resolve_index(id) {
+            self.repo_list.repos[idx].git_op = true;
+        }
+        GitOpGuard::new(id.clone(), self.action_tx.clone())
+    }
+
+    fn finish_git_op(&mut self, id: &RepoId) {
+        let still_active = match self.active_git_ops.get_mut(id) {
+            Some(count) if *count > 1 => {
+                *count -= 1;
+                true
+            }
+            Some(_) => {
+                self.active_git_ops.remove(id);
+                false
+            }
+            None => false,
+        };
+        if !still_active {
+            if let Some(idx) = self.repo_list.resolve_index(id) {
+                self.repo_list.repos[idx].git_op = false;
+            }
+            if self.dirty_repos.remove(id) {
+                self.schedule_refresh(id);
+            }
+        }
+    }
+
     fn schedule_refresh(&mut self, id: &RepoId) {
-        if self.pending_status.contains(id) {
+        if self.has_active_git_op(id) || self.pending_status.contains(id) {
             self.dirty_repos.insert(id.clone());
             tracing::debug!("skipping repo {}: already in-flight (marked dirty)", id);
             return;
@@ -954,29 +888,4 @@ impl App {
         }
         Ok(())
     }
-}
-
-/// Simple base64 encoder for OSC 52 clipboard
-fn base64_encode(data: &[u8]) -> String {
-    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::new();
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        result.push(CHARS[(n >> 18 & 0x3f) as usize] as char);
-        result.push(CHARS[(n >> 12 & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            result.push(CHARS[(n >> 6 & 0x3f) as usize] as char);
-        } else {
-            result.push('=');
-        }
-        if chunk.len() > 2 {
-            result.push(CHARS[(n & 0x3f) as usize] as char);
-        } else {
-            result.push('=');
-        }
-    }
-    result
 }

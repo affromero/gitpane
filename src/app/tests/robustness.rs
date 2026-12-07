@@ -285,3 +285,48 @@ fn a_press_ends_a_grab_whose_release_went_to_another_panel() {
         counter_for(&frame, 60)
     );
 }
+
+#[tokio::test]
+async fn watcher_refresh_does_not_clear_active_mutating_git_op() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("alpha");
+    git2::Repository::init(&repo_dir).unwrap();
+    let repo_path = repo_dir.canonicalize().unwrap();
+    let config = Config {
+        root_dirs: vec![tmp.path().to_path_buf()],
+        write_target_override: Some(tmp.path().join("config.toml")),
+        ..Config::default()
+    };
+    let mut app = App::new(config).unwrap();
+    let id = RepoId(repo_path.clone());
+    let guard = app.begin_git_op(&id);
+    assert!(app.repo_list.repos[0].git_op);
+
+    // A watcher refresh while a mutating op is running must be deferred rather
+    // than spawning a competing status query.
+    app.schedule_refresh(&id);
+    assert!(!app.pending_status.contains(&id));
+    assert!(app.dirty_repos.contains(&id));
+
+    // Even if an earlier status query lands mid-op, git_op stays true.
+    let status = crate::git::status::query_status(&repo_path, &app.config.submodules).unwrap();
+    app.handle_action_rest(Action::RepoStatusUpdated {
+        id: id.clone(),
+        status,
+    })
+    .unwrap();
+    assert!(app.repo_list.repos[0].git_op);
+
+    // Dropping the guard emits GitOpFinished, clearing git_op and replaying dirty_repos.
+    guard.complete();
+    let actions = drain_actions(&mut app);
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, Action::GitOpFinished(finished) if finished == &id))
+    );
+    app.handle_action_rest(Action::GitOpFinished(id.clone()))
+        .unwrap();
+    assert!(!app.has_active_git_op(&id));
+    assert!(!app.repo_list.repos[0].git_op);
+}

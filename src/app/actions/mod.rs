@@ -144,23 +144,34 @@ impl App {
             Action::StatusQueryDone(ref id) => {
                 self.pending_status.remove(id);
                 self.last_refresh.insert(id.clone(), Instant::now());
-                // Clear git_op so the repo isn't permanently skipped
-                // by future polls after a failed status query.
+                // Clear git_op unless a mutating git operation is still running
+                // so a failed refresh does not strand the spinner.
+                let mutating = self.has_active_git_op(id);
                 if let Some(idx) = self.repo_list.resolve_index(id) {
-                    self.repo_list.repos[idx].git_op = false;
+                    self.repo_list.repos[idx].git_op = mutating;
                 }
-                if self.dirty_repos.remove(id) {
+                if !mutating && self.dirty_repos.remove(id) {
                     self.schedule_refresh(id);
                 }
             }
             Action::RefreshAll => {
                 // User-initiated refresh: fetch from remote + show spinner
                 let sub_cfg = self.config.submodules.clone();
+                let mut to_spawn = Vec::new();
                 for entry in self.repo_list.repos.iter_mut() {
-                    entry.git_op = true;
                     let repo_id = RepoId(entry.path.clone());
+                    if entry.git_op
+                        || self.active_git_ops.get(&repo_id).copied().unwrap_or(0) > 0
+                        || self.pending_status.contains(&repo_id)
+                    {
+                        self.dirty_repos.insert(repo_id);
+                        continue;
+                    }
+                    entry.git_op = true;
                     self.pending_status.insert(repo_id.clone());
-                    let path = entry.path.clone();
+                    to_spawn.push((repo_id, entry.path.clone()));
+                }
+                for (repo_id, path) in to_spawn {
                     let tx = self.action_tx.clone();
                     let sem = self.poll_semaphore.clone();
                     let sub_cfg = sub_cfg.clone();

@@ -190,6 +190,8 @@ pub(crate) enum Action {
         id: RepoId,
         message: String,
     },
+    /// Emitted when a mutating git operation's guard drops (success, error, or panic).
+    GitOpFinished(RepoId),
     ShowDiff(RepoId, std::path::PathBuf),
     DiffLoaded {
         generation: u64,

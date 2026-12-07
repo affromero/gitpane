@@ -68,12 +68,9 @@ impl App {
             return;
         };
         self.commit_box.set_committing();
-        if let Some(idx) = self.repo_list.resolve_index(&id) {
-            self.repo_list.repos[idx].git_op = true;
-        }
         let tx = self.action_tx.clone();
         // Created before scheduling so a quit in between still waits for it.
-        let guard = GitOpGuard::new(id.clone(), tx.clone());
+        let guard = self.begin_git_op(&id);
         tokio::task::spawn_blocking(move || {
             let result = crate::git::commit::commit(&dir, &message, stage_all);
             guard.complete();

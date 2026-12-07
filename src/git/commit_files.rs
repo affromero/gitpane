@@ -272,7 +272,13 @@ pub(crate) fn batch_diff_stats(
         let parent_tree = if commit.parent_count() == 0 {
             None
         } else {
-            Some(commit.parent(0)?.tree()?)
+            let Ok(parent) = commit.parent(0) else {
+                continue;
+            };
+            let Ok(pt) = parent.tree() else {
+                continue;
+            };
+            Some(pt)
         };
         let Ok(diff) = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None) else {
             continue;
@@ -570,6 +576,37 @@ mod tests {
         let stats = batch_diff_stats(tmp.path(), &[oid]).unwrap();
         assert_eq!(stats.len(), 1);
         assert_eq!(stats[0].0, oid);
+        assert_eq!(stats[0].1.additions, 1);
+        assert_eq!(stats[0].1.deletions, 0);
+    }
+
+    #[test]
+    fn test_batch_diff_stats_skips_missing_shallow_parent_instead_of_aborting() {
+        let (tmp, repo, first_oid) = create_repo_with_file("file.txt", "line1\n");
+        let first_oid = Oid::from_str(&first_oid).unwrap();
+        let sig = Signature::now("Test", "test@test.com").unwrap();
+        let commit_line = |content: &str, msg: &str, parent_oid: Oid| -> Oid {
+            fs::write(tmp.path().join("file.txt"), content).unwrap();
+            let mut index = repo.index().unwrap();
+            index.add_path(Path::new("file.txt")).unwrap();
+            index.write().unwrap();
+            let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+            let parent = repo.find_commit(parent_oid).unwrap();
+            repo.commit(Some("HEAD"), &sig, &sig, msg, &tree, &[&parent])
+                .unwrap()
+        };
+        let oid2 = commit_line("line1\nline2\n", "Second", first_oid);
+        let oid3 = commit_line("line1\nline2\nline3\n", "Third", oid2);
+
+        // Simulate a shallow boundary by removing the loose object for first_oid
+        // while keeping oid2 and oid3 intact.
+        let hex = first_oid.to_string();
+        let loose = repo.path().join("objects").join(&hex[..2]).join(&hex[2..]);
+        fs::remove_file(&loose).unwrap();
+
+        let stats = batch_diff_stats(tmp.path(), &[oid3, oid2]).unwrap();
+        assert_eq!(stats.len(), 1);
+        assert_eq!(stats[0].0, oid3);
         assert_eq!(stats[0].1.additions, 1);
         assert_eq!(stats[0].1.deletions, 0);
     }

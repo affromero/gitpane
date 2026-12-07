@@ -127,7 +127,10 @@ impl GraphContextMenu {
             self.hide();
             return Ok(None);
         }
-        let index = mouse.row.saturating_sub(self.rendered_area.y + 1) as usize;
+        if mouse.row <= self.rendered_area.y || mouse.row + 1 >= self.rendered_area.bottom() {
+            return Ok(None);
+        }
+        let index = usize::from(mouse.row - (self.rendered_area.y + 1)) + self.state.offset();
         if let Some((_, action)) = self.items.get(index).cloned() {
             self.hide();
             return Ok(Some(action));
@@ -198,6 +201,42 @@ mod tests {
             })
             .unwrap();
 
+        assert!(matches!(action, Some(Action::CopyText(hash)) if hash == "0123456789abcdef"));
+    }
+
+    #[test]
+    fn mouse_click_ignores_borders_and_respects_scroll_offset() {
+        let mut menu = GraphContextMenu::new(Arc::new(Theme::default()));
+        menu.show(
+            "0123456789abcdef".to_string(),
+            "0123456".to_string(),
+            "subject".to_string(),
+            false,
+            false,
+        );
+        menu.rendered_area = Rect::new(0, 4, 40, 6);
+        *menu.state.offset_mut() = 1;
+
+        let border = menu
+            .handle_mouse_event(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 1,
+                row: 4,
+                modifiers: KeyModifiers::NONE,
+            })
+            .unwrap();
+        assert!(border.is_none());
+        assert!(menu.visible);
+
+        // First inner row (row 5) + offset 1 selects item 1 (Copy full hash).
+        let action = menu
+            .handle_mouse_event(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 1,
+                row: 5,
+                modifiers: KeyModifiers::NONE,
+            })
+            .unwrap();
         assert!(matches!(action, Some(Action::CopyText(hash)) if hash == "0123456789abcdef"));
     }
 }

@@ -78,7 +78,7 @@ pub(super) fn collect_worktree_info(
             default_branch_lag,
             base_branch_lag,
             is_dirty: summary.is_dirty,
-            file_count: summary.files.len(),
+            file_count: summary.file_count_lower_bound,
             has_dirty_submodules: summary.has_dirty_submodules,
             has_unpushed_submodules: summary.has_unpushed_submodules,
             checkout_submodules: summary.checkout_submodules,

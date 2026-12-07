@@ -372,7 +372,10 @@ impl GraphFilterPicker {
             self.hide();
             return Ok(None);
         }
-        let index = mouse.row.saturating_sub(self.rendered_area.y + 1) as usize;
+        if mouse.row <= self.rendered_area.y || mouse.row + 1 >= self.rendered_area.bottom() {
+            return Ok(None);
+        }
+        let index = usize::from(mouse.row - (self.rendered_area.y + 1)) + self.state.offset();
         if self.category.is_none() {
             if index >= 5 {
                 return Ok(None);
@@ -763,5 +766,54 @@ mod search_tests {
             .handle_key_event(KeyEvent::from(KeyCode::Esc))
             .unwrap();
         assert!(picker.category.is_none());
+    }
+
+    #[test]
+    fn mouse_click_ignores_borders_and_respects_scroll_offset() {
+        use crossterm::event::KeyModifiers;
+        let mut picker = new_picker();
+        let branches: Vec<String> = (0..10).map(|i| format!("b{i}")).collect();
+        picker.show(GraphFilters::default(), branches, Vec::new(), false);
+        picker
+            .handle_key_event(KeyEvent::from(KeyCode::Enter))
+            .unwrap();
+        picker.rendered_area = Rect::new(0, 5, 30, 6);
+        *picker.state.offset_mut() = 5;
+
+        // Top border click must not activate row 0.
+        let top = picker
+            .handle_mouse_event(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 2,
+                row: 5,
+                modifiers: KeyModifiers::NONE,
+            })
+            .unwrap();
+        assert!(top.is_none());
+
+        // Bottom border click must not activate any row.
+        let bottom = picker
+            .handle_mouse_event(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 2,
+                row: 10,
+                modifiers: KeyModifiers::NONE,
+            })
+            .unwrap();
+        assert!(bottom.is_none());
+
+        // First inner row (y=6) with offset=5 hits index 5 ("b2", after 3 action rows).
+        let action = picker
+            .handle_mouse_event(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 2,
+                row: 6,
+                modifiers: KeyModifiers::NONE,
+            })
+            .unwrap();
+        let Some(Action::SetGraphFilters(filters)) = action else {
+            panic!("expected filter update");
+        };
+        assert!(!filters.branches.unwrap().contains("b2"));
     }
 }

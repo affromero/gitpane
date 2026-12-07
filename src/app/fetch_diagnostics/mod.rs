@@ -73,8 +73,10 @@ impl App {
         }
         self.pending_status.insert(id.clone());
         let tx = self.action_tx.clone();
+        let guard = StatusGuard::new(id.clone(), tx.clone());
         tokio::task::spawn_blocking(move || {
             let outcome = fetch_one(&id.0);
+            guard.complete();
             let _ = tx.send(Action::FetchDiagnosticsLoaded(id, outcome));
         });
     }

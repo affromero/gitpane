@@ -34,19 +34,16 @@ impl App {
         });
     }
 
-    fn spawn_prepared_git_op(
+    pub(super) fn spawn_prepared_git_op(
         &mut self,
         exec_path: std::path::PathBuf,
         refresh_id: RepoId,
         prepare: impl FnOnce(&std::path::Path) -> Result<Vec<String>> + Send + 'static,
     ) {
-        if let Some(idx) = self.repo_list.resolve_index(&refresh_id) {
-            self.repo_list.repos[idx].git_op = true;
-        }
         let tx = self.action_tx.clone();
         // Created before scheduling so a quit between scheduling and closure
         // start still counts this op as in flight.
-        let guard = GitOpGuard::new(refresh_id.clone(), tx.clone());
+        let guard = self.begin_git_op(&refresh_id);
         tokio::task::spawn_blocking(move || {
             let args = match prepare(&exec_path) {
                 Ok(args) => args,
