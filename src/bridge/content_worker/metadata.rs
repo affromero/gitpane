@@ -601,7 +601,12 @@ impl CatFile {
             return Err(self.classify_failure(failure(error)));
         }
         self.total = self.total.saturating_add(record.len());
-        if self.total > OUTPUT_LIMIT || record.last() != Some(&0) {
+        if self.total > OUTPUT_LIMIT {
+            return Err(ModeError::Other(failure(
+                "Truncated or oversized Git object output.",
+            )));
+        }
+        if record.last() != Some(&0) {
             return Err(self.classify_failure(failure("Truncated or oversized Git object output.")));
         }
         record.pop();

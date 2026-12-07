@@ -8,12 +8,25 @@ const MAX_STDOUT: usize = 256 * 1024;
 const MAX_STDERR: usize = 16 * 1024;
 
 pub(super) fn run(args: &[&str]) -> Result<Vec<u8>, String> {
-    let mut command = Command::new("gh");
-    command.args(args);
-    capture(&mut command, TIMEOUT)
+    run_with_limit(args, MAX_STDOUT)
 }
 
+pub(super) fn run_with_limit(args: &[&str], max_stdout: usize) -> Result<Vec<u8>, String> {
+    let mut command = Command::new("gh");
+    command.args(args);
+    capture_with_limit(&mut command, TIMEOUT, max_stdout)
+}
+
+#[cfg(all(test, unix))]
 fn capture(command: &mut Command, timeout: Duration) -> Result<Vec<u8>, String> {
+    capture_with_limit(command, timeout, MAX_STDOUT)
+}
+
+fn capture_with_limit(
+    command: &mut Command,
+    timeout: Duration,
+    max_stdout: usize,
+) -> Result<Vec<u8>, String> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -36,7 +49,7 @@ fn capture(command: &mut Command, timeout: Duration) -> Result<Vec<u8>, String> 
         (
             0,
             Box::new(child.stdout.take().expect("piped stdout")) as Box<dyn Read + Send>,
-            MAX_STDOUT,
+            max_stdout,
         ),
         (
             1,
@@ -61,7 +74,7 @@ fn capture(command: &mut Command, timeout: Duration) -> Result<Vec<u8>, String> 
     let result = 'wait: loop {
         while let Ok((index, result)) = receiver.try_recv() {
             match result {
-                Ok(bytes) if bytes.len() <= if index == 0 { MAX_STDOUT } else { MAX_STDERR } => {
+                Ok(bytes) if bytes.len() <= if index == 0 { max_stdout } else { MAX_STDERR } => {
                     outputs[index] = Some(bytes)
                 }
                 Ok(_) => break 'wait Err("gh output exceeded the size limit".to_owned()),
@@ -101,7 +114,7 @@ fn capture(command: &mut Command, timeout: Duration) -> Result<Vec<u8>, String> 
             match receiver.recv_timeout(remaining.min(Duration::from_millis(20))) {
                 Ok((index, result)) => match result {
                     Ok(bytes)
-                        if bytes.len() <= if index == 0 { MAX_STDOUT } else { MAX_STDERR } =>
+                        if bytes.len() <= if index == 0 { max_stdout } else { MAX_STDERR } =>
                     {
                         outputs[index] = Some(bytes);
                     }
@@ -109,7 +122,9 @@ fn capture(command: &mut Command, timeout: Duration) -> Result<Vec<u8>, String> 
                     Err(error) => break 'wait Err(format!("could not read gh output: {error}")),
                 },
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    break 'wait Err("gh output reader terminated unexpectedly".to_owned());
+                }
             }
         } else {
             std::thread::sleep(remaining.min(Duration::from_millis(5)));

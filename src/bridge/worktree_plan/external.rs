@@ -389,6 +389,7 @@ pub(in crate::bridge) fn validate(scope: &Scope, input: Selection) -> Result<Val
         || !has_registration(&rechecked_repo, &input.path)?
         || input.path.canonicalize().ok().as_ref() != Some(&target)
         || DirectoryIdentity::read(&target)? != worktree_identity
+        || RepositoryIdentity::read(&target)? != target_identity
     {
         return Err(stale());
     }

@@ -288,6 +288,7 @@ fn a_press_ends_a_grab_whose_release_went_to_another_panel() {
 
 #[tokio::test]
 async fn watcher_refresh_does_not_clear_active_mutating_git_op() {
+    let _count = GIT_OP_COUNT.lock().await;
     let tmp = tempfile::TempDir::new().unwrap();
     let repo_dir = tmp.path().join("alpha");
     git2::Repository::init(&repo_dir).unwrap();

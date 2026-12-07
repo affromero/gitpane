@@ -11,15 +11,40 @@ function sameArray(first, second) {
 }
 
 class ComparisonService {
-  constructor(backend) {
+  constructor(backend, options = {}) {
     this.backend = backend;
+    this.idleTimeoutMs = options.idleTimeoutMs ?? 15000;
     this.generation = 0;
     this.client = undefined;
     this.clientScope = undefined;
     this.inFlight = false;
+    this.idleTimer = undefined;
+    this.backendSubscription = backend?.onDidChange?.(state => {
+      if (state?.status === 'disposed' || (!this.inFlight && state?.status === 'initializing')) {
+        this.dropClient();
+      }
+    });
+  }
+
+  clearIdleTimer() {
+    if (this.idleTimer !== undefined) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
+  }
+
+  scheduleIdleDrop(client) {
+    this.clearIdleTimer();
+    if (!this.idleTimeoutMs || this.idleTimeoutMs <= 0) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined;
+      if (!this.inFlight && this.client === client) this.dropClient();
+    }, this.idleTimeoutMs);
+    this.idleTimer.unref?.();
   }
 
   dropClient() {
+    this.clearIdleTimer();
     this.client?.dispose({ immediate: true });
     this.client = undefined;
     this.clientScope = undefined;
@@ -44,6 +69,7 @@ class ComparisonService {
       throw new BridgeError('invalid_request', 'Unsupported revision comparison request.');
     }
     const generation = ++this.generation;
+    this.clearIdleTimer();
     if (this.inFlight) {
       this.inFlight = false;
       this.dropClient();
@@ -63,7 +89,13 @@ class ComparisonService {
       this.dropClient();
       client = this.backend.createClient(snapshot.executable, {
         onStderr: chunk => this.backend.output?.append(chunk),
-        onFailure: () => { if (this.client === client) { this.client = undefined; this.clientScope = undefined; } },
+        onFailure: () => {
+          if (this.client === client) {
+            this.clearIdleTimer();
+            this.client = undefined;
+            this.clientScope = undefined;
+          }
+        },
         timeoutMs: 30000
       });
       this.client = client;
@@ -98,15 +130,22 @@ class ComparisonService {
       if (generation === this.generation) this.inFlight = false;
       if (!keepAlive) {
         if (this.client === client) {
+          this.clearIdleTimer();
           this.client = undefined;
           this.clientScope = undefined;
         }
         await client.shutdown({ immediate: true });
+      } else if (this.client === client && !this.inFlight) {
+        this.scheduleIdleDrop(client);
       }
     }
   }
 
-  dispose() { this.cancel(); }
+  dispose() {
+    this.backendSubscription?.dispose();
+    this.backendSubscription = undefined;
+    this.cancel();
+  }
 }
 
 module.exports = { ComparisonService };

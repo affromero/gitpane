@@ -432,7 +432,7 @@ impl Snapshots {
         scope.validate_status_submodules_opened(&repo, &repository, |_, _| Ok(()))?;
         let identity = RepositoryIdentity::read_opened(&repo, &repository)?;
         let changes = collect_changes(&repository, sub_cfg, MAX_RECORDS).map_err(change_error)?;
-        let (rechecked_path, rechecked_repo) = scope.repository_open(&repo)?;
+        let (rechecked_path, rechecked_repo) = scope.repository_open(&input.repo)?;
         if rechecked_path != repo
             || RepositoryIdentity::read_opened(&repo, &rechecked_repo)? != identity
         {

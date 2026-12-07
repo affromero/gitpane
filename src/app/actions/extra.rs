@@ -20,6 +20,7 @@ impl App {
                 ref worktree_path,
                 ref name,
                 ref status,
+                check_graph,
             } => {
                 // Only apply if this worktree is still selected
                 if self
@@ -27,13 +28,14 @@ impl App {
                     .as_ref()
                     .is_some_and(|aw| aw.path == *worktree_path && aw.repo_id == *repo_id)
                 {
-                    let graph_changed = graph_status_changed(
-                        self.active_worktree
-                            .as_ref()
-                            .and_then(|aw| aw.last_status.as_ref()),
-                        status,
-                        self.git_graph.graph_options.branch_filter,
-                    );
+                    let graph_changed = check_graph
+                        && graph_status_changed(
+                            self.active_worktree
+                                .as_ref()
+                                .and_then(|aw| aw.last_status.as_ref()),
+                            status,
+                            self.git_graph.graph_options.branch_filter,
+                        );
                     if let Some(active) = self.active_worktree.as_mut() {
                         active.refresh_in_flight = false;
                         active.submodules.clone_from(&status.submodules);

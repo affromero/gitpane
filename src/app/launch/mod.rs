@@ -769,6 +769,7 @@ impl App {
                             worktree_path: path,
                             name: display_name,
                             status: Box::new(s),
+                            check_graph: false,
                         });
                     }
                     Err(e) => {
@@ -819,6 +820,7 @@ impl App {
                             worktree_path: path,
                             name: display_name,
                             status: Box::new(s),
+                            check_graph: true,
                         });
                     }
                     Err(e) => {

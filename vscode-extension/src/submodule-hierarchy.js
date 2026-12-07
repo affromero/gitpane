@@ -57,9 +57,10 @@ class SubmoduleHierarchy {
     }
     const results = new Array(candidates.length);
     let next = 0;
+    let aborted = false;
     let error;
     const worker = async () => {
-      while (next < candidates.length && generation === this.generation && !tree.disposed) {
+      while (!aborted && next < candidates.length && generation === this.generation && !tree.disposed) {
         const index = next++;
         const { parent, parentIdentity, relative, child } = candidates[index];
         const parentToken = tree.repositoryToken(parent.repo);
@@ -75,7 +76,7 @@ class SubmoduleHierarchy {
         try {
           const result = await tree.backend.validateSubmodulePin(parent.identity.path, [{ path: relative,
             parent_identity: parentIdentity, child_identity: child.status.repo_identity }]);
-          if (generation !== this.generation || !unchanged()) continue;
+          if (aborted || generation !== this.generation || !unchanged()) { aborted = true; return; }
           const roots = result?.repos;
           const actualParent = Array.isArray(roots) && roots.length === 2 && tree.directoryIdentity(roots[0]);
           const actualChild = Array.isArray(roots) && roots.length === 2 && tree.directoryIdentity(roots[1]);
@@ -86,7 +87,7 @@ class SubmoduleHierarchy {
           }
           results[index] = { childKey: child.key, edge: { parent: parent.key, current } };
         } catch (failure) {
-          if (generation !== this.generation || !unchanged()) continue;
+          if (aborted || generation !== this.generation || !unchanged()) { aborted = true; return; }
           if (!['stale_target', 'outside_workspace', 'invalid_request'].includes(failure.code)) {
             error = `Could not verify submodule hierarchy: ${failure.message}`;
           }
@@ -94,7 +95,7 @@ class SubmoduleHierarchy {
       }
     };
     await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, worker));
-    if (generation !== this.generation || tree.disposed) return;
+    if (aborted || generation !== this.generation || tree.disposed) return;
     const edges = new Map();
     for (const item of results) {
       if (item && !edges.has(item.childKey)) edges.set(item.childKey, item.edge);

@@ -68,10 +68,13 @@ function captureGitEnvironment(api) {
       !git.env || typeof git.env !== 'object' || Array.isArray(git.env)) {
     throw new BridgeError('unsupported_git', 'VS Code did not provide the Git executable and environment.');
   }
+  const isAbsolute = path.isAbsolute(git.path);
+  const cwd = isAbsolute ? undefined : process.cwd();
   if (lastGitEnvironment && lastGitEnvironment.rawPath === git.path &&
+      lastGitEnvironment.cwd === cwd &&
       matchesEnv(lastGitEnvironment.processEnv, process.env) &&
       matchesEnv(lastGitEnvironment.gitEnv, git.env) &&
-      (path.isAbsolute(git.path) || executableStillAvailable(lastGitEnvironment.result.executable))) {
+      (isAbsolute || executableStillAvailable(lastGitEnvironment.result.executable))) {
     return lastGitEnvironment.result;
   }
   const merged = { ...process.env, ...git.env }, env = {};
@@ -85,6 +88,7 @@ function captureGitEnvironment(api) {
   const result = { executable, env, key };
   lastGitEnvironment = {
     rawPath: git.path,
+    cwd,
     processEnv: snapshotEnv(process.env),
     gitEnv: snapshotEnv(git.env),
     result

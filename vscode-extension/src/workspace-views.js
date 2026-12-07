@@ -192,43 +192,35 @@ class WorkspaceViews {
         const { submodules: _s, worktrees: _w, stashes: _st, incompleteSubmodules: _i, incompleteSubmodulesOmitted: _io, ...rest } = owner;
         return rest;
       };
-      const themeSignature = snapshot.theme ? JSON.stringify(snapshot.theme) : snapshot.themeClear ? 'clear' : '';
-      const withThemeDelta = (surface, payload) => {
-        if (themeSignature && this.lastTheme[surface] === themeSignature) {
-          const { theme: _t, themeClear: _tc, ...rest } = payload;
-          return rest;
-        }
-        return payload;
+      const { theme, themeClear, ...snapshotWithoutTheme } = snapshot;
+      const themeSignature = theme ? JSON.stringify(theme) : themeClear ? 'clear' : '';
+      const common = { ...snapshotWithoutTheme, selectedOwnerId: this.selectedId, selectionEpoch: this.selectionEpoch };
+      const postIfChanged = (surface, view, basePayload) => {
+        const dedupeKey = `${themeSignature}\0${JSON.stringify(basePayload)}`;
+        if (dedupeKey === this.lastPayload[surface]) return;
+        const payload = themeSignature && this.lastTheme[surface] === themeSignature
+          ? basePayload
+          : { ...basePayload, ...(theme !== undefined ? { theme } : {}), ...(themeClear !== undefined ? { themeClear } : {}) };
+        this.lastPayload[surface] = dedupeKey;
+        this.lastTheme[surface] = themeSignature;
+        view?.webview.postMessage(payload);
       };
-      const common = { ...snapshot, selectedOwnerId: this.selectedId, selectionEpoch: this.selectionEpoch };
       if (this.provider.ready && this.provider.view?.visible !== false) {
         const separateChanges = this.changes?.view.visible === true;
-        const reposPayload = withThemeDelta('repositories', {
+        postIfChanged('repositories', this.provider.view, {
           ...common,
           repositories: separateChanges ? common.repositories.map(stripGroups) : common.repositories,
           separateChanges
         });
-        const serialized = JSON.stringify(reposPayload);
-        if (serialized !== this.lastPayload.repositories) {
-          this.lastPayload.repositories = serialized;
-          this.lastTheme.repositories = themeSignature;
-          this.provider.view?.webview.postMessage(reposPayload);
-        }
       }
       if (this.changes?.ready && this.changes.view.visible !== false) {
         this.changes.view.title = ownerLabel ? `Changes: ${ownerLabel}` : 'Changes';
-        const changesPayload = withThemeDelta('changes', {
+        postIfChanged('changes', this.changes.view, {
           ...common,
           repositories: [],
           selectedOwner: trimSelectedOwner(selected?.owner),
           selectedKind: selected?.kind
         });
-        const serialized = JSON.stringify(changesPayload);
-        if (serialized !== this.lastPayload.changes) {
-          this.lastPayload.changes = serialized;
-          this.lastTheme.changes = themeSignature;
-          this.changes.view.webview.postMessage(changesPayload);
-        }
       }
       const blocked = !selected || selected.owner.available === false || selected.owner.statusUnavailable;
       const graphOwner = `${this.selectionEpoch}:${blocked}`;

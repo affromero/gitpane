@@ -207,9 +207,12 @@ fn fetch_list(owner: &str, repo: &str, is_pr: bool, state: &str) -> Result<Vec<G
         "number,title,state,author,updatedAt,url"
     };
     let repo_arg = format!("{owner}/{repo}");
-    let output = process::run(&[
-        sub, "list", "-R", &repo_arg, "--state", state, "--limit", "50", "--json", fields,
-    ])?;
+    let output = process::run_with_limit(
+        &[
+            sub, "list", "-R", &repo_arg, "--state", state, "--limit", "50", "--json", fields,
+        ],
+        1024 * 1024,
+    )?;
     let raw: Vec<RawItem> = serde_json::from_slice(&output).map_err(|e| e.to_string())?;
     Ok(raw.into_iter().map(RawItem::into_item).collect())
 }
@@ -235,14 +238,14 @@ pub(crate) fn fetch_detail_partial(
     let (view_output, diff_result) = if is_pr {
         std::thread::scope(|scope| {
             let diff_handle = scope.spawn(|| pr_diff(url));
-            let view = process::run(&view_args);
+            let view = process::run_with_limit(&view_args, 1024 * 1024);
             let diff = diff_handle
                 .join()
                 .unwrap_or_else(|_| Err("gh request failed".to_owned()));
             (view, Some(diff))
         })
     } else {
-        (process::run(&view_args), None)
+        (process::run_with_limit(&view_args, 1024 * 1024), None)
     };
     let output = view_output?;
     let raw: RawDetail = serde_json::from_slice(&output).map_err(|e| e.to_string())?;
@@ -260,7 +263,7 @@ pub(crate) fn fetch_detail_partial(
 
 /// Fetch the optional unified diff for a PR (`gh pr diff <url>`).
 fn pr_diff(url: &str) -> Result<Option<String>, String> {
-    let output = process::run(&["pr", "diff", url])?;
+    let output = process::run_with_limit(&["pr", "diff", url], 4 * 1024 * 1024)?;
     let text = String::from_utf8_lossy(&output).to_string();
     if text.trim().is_empty() {
         Ok(None)

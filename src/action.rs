@@ -29,6 +29,10 @@ pub(crate) enum Action {
         worktree_path: std::path::PathBuf,
         name: String,
         status: Box<RepoStatus>,
+        /// Whether to diff this snapshot against the previous status and reload
+        /// the commit graph on changes. False for the initial activation load,
+        /// which already started `git_graph.load_repo` in parallel.
+        check_graph: bool,
     },
     /// Releases the active-worktree refresh latch on error or task panic.
     WorktreeRefreshDone(std::path::PathBuf),

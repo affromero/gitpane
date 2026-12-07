@@ -672,7 +672,6 @@ class BackendManager {
 
   cancelSessionLiveness() {
     this.livenessEpoch++;
-    this.livenessClient?.dispose({ immediate: true });
   }
 
   async sessionLiveness(repos) {
