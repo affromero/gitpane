@@ -1,3 +1,7 @@
+mod detail_review;
+mod regression;
+mod scroll_indicator;
+
 use super::*;
 use crate::components::Component;
 use crate::config::BranchFilter;

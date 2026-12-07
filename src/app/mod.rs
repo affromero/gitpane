@@ -37,7 +37,6 @@ use crate::tui::Tui;
 use crate::watcher::RepoWatcher;
 
 mod actions;
-mod actions_extra;
 mod commit;
 mod config_sync;
 mod fetch_diagnostics;

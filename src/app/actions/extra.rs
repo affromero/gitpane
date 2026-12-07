@@ -1,4 +1,4 @@
-use super::*;
+use super::super::*;
 
 /// How long the graph's file highlight must sit still before its diff is read.
 /// Walking the file list is a per-row `Repository::open` plus a tree-to-tree
@@ -6,7 +6,7 @@ use super::*;
 const COMMIT_DIFF_DEBOUNCE: Duration = Duration::from_millis(200);
 
 impl App {
-    pub(super) fn handle_action_rest(&mut self, action: Action) -> Result<()> {
+    pub(in crate::app) fn handle_action_rest(&mut self, action: Action) -> Result<()> {
         if self.file_list.is_stash() && action.is_workspace_file_action() {
             self.action_tx.send(Action::Error(
                 "Stash preview is read-only; return to the working tree to change files"

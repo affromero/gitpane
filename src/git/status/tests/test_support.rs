@@ -2,7 +2,7 @@ use git2::Repository;
 use std::{fs, path::Path};
 use tempfile::TempDir;
 
-pub(super) fn commit_index(repo: &Repository, message: &str) -> git2::Oid {
+pub(in crate::git::status) fn commit_index(repo: &Repository, message: &str) -> git2::Oid {
     let sig = git2::Signature::now("Test", "test@test.com").unwrap();
     let mut index = repo.index().unwrap();
     index.write().unwrap();
@@ -15,7 +15,7 @@ pub(super) fn commit_index(repo: &Repository, message: &str) -> git2::Oid {
         .unwrap()
 }
 
-pub(super) fn init_temp_repo() -> (TempDir, Repository) {
+pub(in crate::git::status) fn init_temp_repo() -> (TempDir, Repository) {
     let tmp = TempDir::new().unwrap();
     let repo = Repository::init(tmp.path()).unwrap();
 
@@ -26,7 +26,7 @@ pub(super) fn init_temp_repo() -> (TempDir, Repository) {
 }
 
 /// Helper: creates a temp repo with a submodule, returns (parent_tmp, sub_source_tmp, sub_repo)
-pub(super) fn init_repo_with_submodule() -> (TempDir, TempDir, Repository) {
+pub(in crate::git::status) fn init_repo_with_submodule() -> (TempDir, TempDir, Repository) {
     let (tmp, repo) = init_temp_repo();
 
     let sub_source = TempDir::new().unwrap();
@@ -58,7 +58,7 @@ pub(super) fn init_repo_with_submodule() -> (TempDir, TempDir, Repository) {
     (tmp, sub_source, sub_repo)
 }
 
-pub(super) fn stage_submodule_pointer(parent_path: &Path, sub_dirname: &str) {
+pub(in crate::git::status) fn stage_submodule_pointer(parent_path: &Path, sub_dirname: &str) {
     let repo = Repository::open(parent_path).unwrap();
     let mut submodule = repo.find_submodule(sub_dirname).unwrap();
     submodule.reload(true).unwrap();
@@ -68,7 +68,10 @@ pub(super) fn stage_submodule_pointer(parent_path: &Path, sub_dirname: &str) {
 /// Adds a new commit on top of the submodule's current HEAD without pushing.
 /// Updates HEAD (works whether HEAD is detached or on a branch).
 /// Returns the new commit oid.
-pub(super) fn add_unpushed_commit_in_sub(parent_path: &Path, sub_dirname: &str) -> git2::Oid {
+pub(in crate::git::status) fn add_unpushed_commit_in_sub(
+    parent_path: &Path,
+    sub_dirname: &str,
+) -> git2::Oid {
     let sub_repo = Repository::open(parent_path.join(sub_dirname)).unwrap();
     let sig = git2::Signature::now("Test", "test@test.com").unwrap();
     let head_commit = sub_repo.head().unwrap().peel_to_commit().unwrap();
@@ -96,7 +99,11 @@ pub(super) fn add_unpushed_commit_in_sub(parent_path: &Path, sub_dirname: &str) 
         .unwrap()
 }
 
-pub(super) fn add_commit_on_head(repo: &Repository, file: &str, contents: &str) -> git2::Oid {
+pub(in crate::git::status) fn add_commit_on_head(
+    repo: &Repository,
+    file: &str,
+    contents: &str,
+) -> git2::Oid {
     let workdir = repo.workdir().unwrap().to_path_buf();
     fs::write(workdir.join(file), contents).unwrap();
     let mut index = repo.index().unwrap();

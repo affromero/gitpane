@@ -1,5 +1,5 @@
+use super::super::*;
 use super::test_support::*;
-use super::*;
 use git2::Repository;
 use std::{fs, path::Path};
 
@@ -225,7 +225,8 @@ fn direct_child_observations_match_git_submodule_ignore_modes() {
             SubmoduleIgnore::All,
         ] {
             let expected = parent.submodule_status("my-sub", ignore).unwrap();
-            let observed = super::submodule::observe_child(&child, Some(recorded), ignore).unwrap();
+            let observed =
+                super::super::submodule::observe_child(&child, Some(recorded), ignore).unwrap();
             assert_eq!(
                 observed.status & mask,
                 expected & mask,

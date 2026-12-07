@@ -18,14 +18,8 @@ use cache::{
 };
 
 mod component;
-#[cfg(test)]
-mod detail_review_tests;
 mod file_search;
-#[cfg(test)]
-mod regression_tests;
 mod render;
-#[cfg(test)]
-mod scroll_indicator_tests;
 mod search;
 #[cfg(test)]
 mod tests;

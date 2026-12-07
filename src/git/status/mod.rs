@@ -6,15 +6,9 @@ mod change_summary;
 mod changes;
 mod submodule;
 #[cfg(test)]
-mod test_support;
+mod tests;
 #[cfg(test)]
-mod tests_basic;
-#[cfg(test)]
-mod tests_changes;
-#[cfg(test)]
-mod tests_refs;
-#[cfg(test)]
-mod tests_submodule;
+use tests::test_support;
 mod worktree;
 
 use change_summary::{ChangeSummary, collect_change_summary};

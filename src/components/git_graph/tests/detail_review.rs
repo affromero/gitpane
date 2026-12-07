@@ -14,8 +14,8 @@
 //!   3. A long commit message auto-sized the message pane until the file list was
 //!      left with a single row, hiding files.
 
-use super::tests::{MOCK_OID, mock_row};
-use super::*;
+use super::super::*;
+use super::{MOCK_OID, mock_row};
 use crate::components::Component;
 use crate::components::scroll_pane::{ScrollLayout, bordered_inner};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
