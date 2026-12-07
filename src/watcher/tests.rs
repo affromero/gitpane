@@ -391,7 +391,7 @@ fn walk_excludes_symlink_subtree_on_real_fs() {
     // `/`. We just need walkdir to encounter a symlinked dir.
     symlink(root, root.join("dosdevices").join("z:")).unwrap();
 
-    let ex: HashSet<String> = HashSet::new();
+    let ex: Arc<HashSet<String>> = Arc::new(HashSet::new());
     let visited = watch_dirs(root, &ex);
     assert!(visited.contains(&root.to_path_buf()));
     assert!(visited.contains(&root.join("src")));
@@ -430,7 +430,7 @@ fn watch_dirs_respects_gitignore() {
     std::fs::create_dir(root.join("src")).unwrap();
     std::fs::create_dir_all(root.join("data").join("huge")).unwrap();
 
-    let dirs = watch_dirs(root, &HashSet::new());
+    let dirs = watch_dirs(root, &Arc::new(HashSet::new()));
     let has_component = |needle: &str| {
         dirs.iter()
             .any(|d| d.components().any(|c| c.as_os_str() == needle))
@@ -452,4 +452,78 @@ fn watch_dirs_respects_gitignore() {
         !has_component(".git"),
         ".git must be excluded from the working-tree walk: {dirs:?}"
     );
+}
+
+#[test]
+fn router_routes_nested_pinned_repo_and_worktree_metadata_regardless_of_order() {
+    let parent = s("/Code/parent");
+    let nested = s("/Code/parent/libs/child");
+    let repos = vec![parent.clone(), nested.clone()];
+    let roots = vec![s("/Code")];
+
+    assert_eq!(
+        classify(
+            &s("/Code/parent/libs/child/src/lib.rs"),
+            &repos,
+            &roots,
+            &exclude(&[]),
+        ),
+        Classification::Repo(nested.clone())
+    );
+
+    let (_tmp, main, linked) = linked_repos();
+    let main_path = main.workdir().unwrap().to_path_buf();
+    let linked_path = linked.workdir().unwrap().to_path_buf();
+    let metadata = vec![
+        RepoMetadata::resolve(&main_path).unwrap(),
+        RepoMetadata::resolve(&linked_path).unwrap(),
+    ];
+    let router = WatchRouter::new(
+        &metadata,
+        &[
+            parent.clone(),
+            nested.clone(),
+            main_path.clone(),
+            linked_path.clone(),
+        ],
+        &roots,
+        Arc::new(exclude(&["target"])),
+    );
+
+    let mut affected = HashSet::new();
+    let mut roots_changed = false;
+    router.route(
+        &s("/Code/parent/libs/child/src/lib.rs"),
+        &mut affected,
+        &mut roots_changed,
+    );
+    assert_eq!(affected, HashSet::from([nested]));
+    assert!(!roots_changed);
+
+    affected.clear();
+    router.route(
+        &linked.path().join("HEAD"),
+        &mut affected,
+        &mut roots_changed,
+    );
+    assert_eq!(affected, HashSet::from([linked_path.clone()]));
+
+    affected.clear();
+    router.route(
+        &main.commondir().join("refs/heads/main"),
+        &mut affected,
+        &mut roots_changed,
+    );
+    assert_eq!(affected, HashSet::from([main_path, linked_path]));
+
+    affected.clear();
+    router.route(
+        &main.commondir().join("objects/ab/cd"),
+        &mut affected,
+        &mut roots_changed,
+    );
+    assert!(affected.is_empty());
+
+    router.route(&s("/Code/brand-new"), &mut affected, &mut roots_changed);
+    assert!(roots_changed);
 }

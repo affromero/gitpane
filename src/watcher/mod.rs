@@ -1,7 +1,7 @@
 use ignore::WalkBuilder;
 use notify::{Config, PathOp, RecommendedWatcher};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, NoCache, new_debouncer_opt};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,8 +46,148 @@ fn is_private_metadata(relative: &Path) -> bool {
     ) || is_shared_metadata(relative)
 }
 
+/// Pre-indexed path router for filesystem events. Normalizes every repo,
+/// metadata directory, and root once at watcher construction so per-event
+/// routing walks `changed_path.ancestors()` in O(path depth) with zero
+/// per-event `HashSet` allocations and always attributes nested pinned repos
+/// to the deepest matching checkout.
+struct WatchRouter {
+    git_dirs: HashMap<PathBuf, Vec<PathBuf>>,
+    common_dirs: HashMap<PathBuf, Vec<PathBuf>>,
+    repo_paths: HashMap<PathBuf, PathBuf>,
+    root_dirs: HashSet<PathBuf>,
+    exclude_set: Arc<HashSet<String>>,
+}
+
+impl WatchRouter {
+    fn new(
+        metadata: &[RepoMetadata],
+        repo_paths: &[PathBuf],
+        root_dirs: &[PathBuf],
+        exclude_set: Arc<HashSet<String>>,
+    ) -> Self {
+        let mut git_dirs: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+        let mut common_dirs: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+        for repo in metadata {
+            git_dirs
+                .entry(crate::repo_id::boundary_path(&repo.git_dir).into_owned())
+                .or_default()
+                .push(repo.owner.clone());
+            common_dirs
+                .entry(crate::repo_id::boundary_path(&repo.common_dir).into_owned())
+                .or_default()
+                .push(repo.owner.clone());
+        }
+        let repo_map = repo_paths
+            .iter()
+            .map(|p| (crate::repo_id::boundary_path(p).into_owned(), p.clone()))
+            .collect();
+        let root_set = root_dirs
+            .iter()
+            .map(|r| crate::repo_id::boundary_path(r).into_owned())
+            .collect();
+        Self {
+            git_dirs,
+            common_dirs,
+            repo_paths: repo_map,
+            root_dirs: root_set,
+            exclude_set,
+        }
+    }
+
+    fn route(
+        &self,
+        changed_path: &Path,
+        affected_repos: &mut HashSet<PathBuf>,
+        roots_changed: &mut bool,
+    ) {
+        let changed = crate::repo_id::boundary_path(changed_path);
+
+        // A linked worktree's metadata can live beneath another tracked repo.
+        // Resolve metadata ownership before lexical routing, checking every
+        // ancestor so a worktree git_dir nested inside a shared common_dir
+        // evaluates both private and shared metadata rules.
+        let mut inside_metadata = false;
+        for ancestor in changed.ancestors() {
+            if let Some(owners) = self.git_dirs.get(ancestor) {
+                inside_metadata = true;
+                if let Ok(relative) = changed.strip_prefix(ancestor)
+                    && is_private_metadata(relative)
+                {
+                    affected_repos.extend(owners.iter().cloned());
+                }
+            }
+            if let Some(owners) = self.common_dirs.get(ancestor) {
+                inside_metadata = true;
+                if let Ok(relative) = changed.strip_prefix(ancestor)
+                    && is_shared_metadata(relative)
+                {
+                    affected_repos.extend(owners.iter().cloned());
+                }
+            }
+        }
+        if inside_metadata {
+            return;
+        }
+
+        if is_excluded_or_noisy_git(changed.as_ref(), &self.exclude_set) {
+            return;
+        }
+
+        // Bottom-up ancestor lookup matches the deepest tracked repo first, so
+        // nested pinned submodules/repos route to themselves instead of their
+        // parent regardless of `repo_paths` ordering.
+        for ancestor in changed.ancestors() {
+            if let Some(repo) = self.repo_paths.get(ancestor) {
+                affected_repos.insert(repo.clone());
+                return;
+            }
+        }
+
+        if let Some(parent) = changed.parent()
+            && self.root_dirs.contains(parent)
+        {
+            *roots_changed = true;
+        }
+    }
+}
+
+fn is_excluded_or_noisy_git(changed_path: &Path, exclude_set: &HashSet<String>) -> bool {
+    // Skip events from excluded directories (node_modules, target, etc.).
+    if changed_path
+        .components()
+        .any(|c| exclude_set.contains(c.as_os_str().to_string_lossy().as_ref()))
+    {
+        return true;
+    }
+
+    // Allow key .git/ files that change on commit/pull/checkout, but skip
+    // noisy internals that cause feedback loops with git2.
+    if changed_path.components().any(|c| c.as_os_str() == ".git") {
+        let name = changed_path
+            .file_name()
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default();
+        let is_meaningful = name == "HEAD"
+            || name == "index"
+            || name == "MERGE_HEAD"
+            || name == "REBASE_HEAD"
+            || name == "COMMIT_EDITMSG"
+            || name == "packed-refs"
+            || changed_path
+                .components()
+                .zip(changed_path.components().skip(1))
+                .any(|(a, b)| a.as_os_str() == ".git" && b.as_os_str() == "refs");
+        if !is_meaningful {
+            return true;
+        }
+    }
+    false
+}
+
 /// `Some` claims the event even when the owner set is empty: object/log noise
 /// inside a real git directory must not fall through as a working-tree edit.
+#[cfg(test)]
 fn metadata_owners(changed: &Path, metadata: &[RepoMetadata]) -> Option<HashSet<PathBuf>> {
     let changed = crate::repo_id::boundary_path(changed);
     let mut inside_metadata = false;
@@ -71,6 +211,7 @@ fn metadata_owners(changed: &Path, metadata: &[RepoMetadata]) -> Option<HashSet<
 }
 
 /// How a single filesystem event is attributed.
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 enum Classification {
     /// The change happened inside this known repo; emit `RepoChanged`.
@@ -84,6 +225,7 @@ enum Classification {
 
 /// Pure routing logic, extracted so it can be unit-tested without a real
 /// filesystem watcher.
+#[cfg(test)]
 fn classify(
     changed_path: &Path,
     repo_paths: &[PathBuf],
@@ -91,41 +233,24 @@ fn classify(
     exclude_set: &HashSet<String>,
 ) -> Classification {
     let changed_path = crate::repo_id::boundary_path(changed_path);
-    // Skip events from excluded directories (node_modules, target, etc.).
-    if changed_path
-        .components()
-        .any(|c| exclude_set.contains(c.as_os_str().to_string_lossy().as_ref()))
-    {
+    if is_excluded_or_noisy_git(changed_path.as_ref(), exclude_set) {
         return Classification::Ignore;
     }
 
-    // Allow key .git/ files that change on commit/pull/checkout, but skip
-    // noisy internals that cause feedback loops with git2.
-    if changed_path.components().any(|c| c.as_os_str() == ".git") {
-        let name = changed_path
-            .file_name()
-            .map(|n| n.to_string_lossy())
-            .unwrap_or_default();
-        let is_meaningful = name == "HEAD"
-            || name == "index"
-            || name == "MERGE_HEAD"
-            || name == "REBASE_HEAD"
-            || name == "COMMIT_EDITMSG"
-            || name == "packed-refs"
-            || changed_path
-                .components()
-                .zip(changed_path.components().skip(1))
-                .any(|(a, b)| a.as_os_str() == ".git" && b.as_os_str() == "refs");
-        if !is_meaningful {
-            return Classification::Ignore;
+    // Inside a known repo? Prefer the deepest match so nested pinned repos win
+    // over their enclosing parent regardless of slice order.
+    let mut best_repo: Option<(&PathBuf, usize)> = None;
+    for repo_path in repo_paths {
+        let boundary = crate::repo_id::boundary_path(repo_path);
+        if changed_path.starts_with(boundary.as_ref()) {
+            let depth = boundary.components().count();
+            if best_repo.is_none_or(|(_, best)| depth > best) {
+                best_repo = Some((repo_path, depth));
+            }
         }
     }
-
-    // Inside a known repo? Route the change to it.
-    for repo_path in repo_paths {
-        if changed_path.starts_with(crate::repo_id::boundary_path(repo_path)) {
-            return Classification::Repo(repo_path.clone());
-        }
+    if let Some((repo_path, _)) = best_repo {
+        return Classification::Repo(repo_path.clone());
     }
 
     // Otherwise, treat as a root-level event only when the change is a direct
@@ -180,10 +305,10 @@ fn should_keep_walk_entry(
 /// vendored / data / virtualenv trees (an ML checkout can hold >1M ignored
 /// files), which blocks startup. Changes inside ignored directories never
 /// affect `git status`, so watching them is pure waste.
-fn watch_dirs(root: &Path, exclude_set: &HashSet<String>) -> Vec<PathBuf> {
-    // `ignore`'s filter_entry closure is `Send + Sync + 'static`, so it cannot
-    // borrow `exclude_set`; share an owned copy in.
-    let predicate_excludes = Arc::new(exclude_set.clone());
+fn watch_dirs(root: &Path, exclude_set: &Arc<HashSet<String>>) -> Vec<PathBuf> {
+    // `ignore`'s filter_entry closure is `Send + Sync + 'static`, so share the
+    // caller's Arc instead of cloning the whole HashSet per repo.
+    let predicate_excludes = Arc::clone(exclude_set);
     WalkBuilder::new(root)
         .hidden(false) // keep .github / .vscode etc.; .git is pruned by the predicate
         .git_ignore(true)
@@ -286,7 +411,9 @@ fn watcher_nofile_target(
 #[cfg(target_os = "macos")]
 fn reserve_fsevents_budget(paths: usize) {
     static LIMIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = LIMIT_LOCK.lock().unwrap();
+    let _guard = LIMIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
     // SAFETY: getrlimit writes a valid rlimit on success.
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } != 0 {
@@ -340,36 +467,21 @@ impl RepoWatcher {
         let (bridge_tx, mut bridge_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<PathBuf>>();
 
         // Spawn tokio task to route changed paths to repo paths or root dirs.
-        let repos_for_routing = owned_repo_paths.clone();
-        let roots_for_routing = owned_root_dirs.clone();
-        let exclude_set: HashSet<String> = watch_exclude_dirs.iter().cloned().collect();
-        let exclude_set_for_routing = exclude_set.clone();
+        let exclude_set: Arc<HashSet<String>> =
+            Arc::new(watch_exclude_dirs.iter().cloned().collect());
+        let router = WatchRouter::new(
+            &metadata,
+            &owned_repo_paths,
+            &owned_root_dirs,
+            Arc::clone(&exclude_set),
+        );
         tokio::spawn(async move {
             while let Some(changed_paths) = bridge_rx.recv().await {
                 let mut affected_repos: HashSet<PathBuf> = HashSet::new();
                 let mut roots_changed = false;
 
                 for changed_path in &changed_paths {
-                    // A linked worktree's metadata can live beneath another
-                    // tracked repo. Resolve ownership before lexical routing.
-                    if let Some(owners) = metadata_owners(changed_path, &metadata) {
-                        affected_repos.extend(owners);
-                        continue;
-                    }
-                    match classify(
-                        changed_path,
-                        &repos_for_routing,
-                        &roots_for_routing,
-                        &exclude_set_for_routing,
-                    ) {
-                        Classification::Repo(repo) => {
-                            affected_repos.insert(repo);
-                        }
-                        Classification::RootDir => {
-                            roots_changed = true;
-                        }
-                        Classification::Ignore => {}
-                    }
+                    router.route(changed_path, &mut affected_repos, &mut roots_changed);
                 }
 
                 for path in affected_repos {
@@ -387,12 +499,17 @@ impl RepoWatcher {
 
         let mut debouncer = new_debouncer_opt::<_, RecommendedWatcher, NoCache>(
             config,
-            move |result: DebounceEventResult| {
-                if let Ok(events) = result {
+            move |result: DebounceEventResult| match result {
+                Ok(events) => {
                     let paths: Vec<PathBuf> =
                         events.into_iter().flat_map(|e| e.event.paths).collect();
                     if !paths.is_empty() {
                         let _ = bridge_tx.send(paths);
+                    }
+                }
+                Err(errors) => {
+                    for error in errors {
+                        tracing::warn!("filesystem watcher error: {error}");
                     }
                 }
             },
@@ -426,12 +543,14 @@ impl RepoWatcher {
                 dirs.extend(watch_dirs(path, &exclude_set));
             }
         }
-        let mut seen = HashSet::new();
-        let ops: Vec<_> = dirs
-            .into_iter()
-            .filter(|path| seen.insert(path.clone()))
-            .map(PathOp::watch_non_recursive)
-            .collect();
+        let mut seen = HashSet::with_capacity(dirs.len());
+        let mut ops = Vec::with_capacity(dirs.len());
+        for path in dirs {
+            if !seen.contains(&path) {
+                seen.insert(path.clone());
+                ops.push(PathOp::watch_non_recursive(path));
+            }
+        }
         #[cfg(target_os = "macos")]
         reserve_fsevents_budget(ops.len());
         install_watches(&mut debouncer, ops, &roots)?;

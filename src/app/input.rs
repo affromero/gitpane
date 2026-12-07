@@ -294,10 +294,7 @@ impl App {
                     FocusPanel::GitHub => self.github_panel.selected_url(),
                 };
                 if let Some(text) = text {
-                    use std::io::Write;
-                    let encoded = base64_encode(text.as_bytes());
-                    let _ = write!(std::io::stdout(), "\x1b]52;c;{}\x1b\\", encoded);
-                    let _ = std::io::stdout().flush();
+                    emit_osc52_copy(&text);
                 }
             }
             _ => {

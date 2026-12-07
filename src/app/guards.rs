@@ -174,3 +174,12 @@ pub(super) fn base64_encode(data: &[u8]) -> String {
     }
     result
 }
+
+/// Emit an OSC 52 terminal clipboard escape sequence for `text`.
+pub(super) fn emit_osc52_copy(text: &str) {
+    use std::io::Write;
+    let encoded = base64_encode(text.as_bytes());
+    let mut stdout = std::io::stdout();
+    let _ = write!(stdout, "\x1b]52;c;{encoded}\x1b\\");
+    let _ = stdout.flush();
+}

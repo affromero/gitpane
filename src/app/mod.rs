@@ -54,7 +54,7 @@ pub(crate) mod workflow;
 
 pub(crate) use guards::mutating_git_ops;
 use guards::{
-    GitOpGuard, MUTATING_GIT_OPS, StatusGuard, WatcherSlot, WorktreeRefreshGuard, base64_encode,
+    GitOpGuard, MUTATING_GIT_OPS, StatusGuard, WatcherSlot, WorktreeRefreshGuard, emit_osc52_copy,
     first_stderr_line,
 };
 

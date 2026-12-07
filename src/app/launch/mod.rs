@@ -730,48 +730,6 @@ impl App {
             }
         });
     }
-    pub(super) fn spawn_refresh_query(&mut self, repo_id: RepoId) {
-        let sub_cfg = self.config.submodules.clone();
-        if let Some(idx) = self.repo_list.resolve_index(&repo_id) {
-            self.pending_status.insert(repo_id.clone());
-            let path = self.repo_list.repos[idx].path.clone();
-            let tx = self.action_tx.clone();
-            let sem = self.poll_semaphore.clone();
-            tokio::spawn(async move {
-                let _permit = sem.acquire().await;
-                let guard = StatusGuard::new(repo_id.clone(), tx.clone());
-                tokio::task::spawn_blocking(move || {
-                    match crate::git::status::query_status(&path, &sub_cfg) {
-                        Ok(s) => {
-                            let _ = tx.send(Action::RepoStatusUpdated {
-                                id: repo_id.clone(),
-                                status: s,
-                            });
-                            guard.complete();
-                        }
-                        Err(e) => {
-                            guard.complete();
-                            let _ = tx.send(Action::StatusQueryDone(repo_id.clone()));
-                            // The watcher fires `RefreshRepo` on any change inside the repo,
-                            // including `rm -rf <repo>` or `rm -rf <repo>/.git`. In that
-                            // case the query naturally fails; surface a rescan instead of an
-                            // error toast so the repo just disappears from the list.
-                            if !path.join(".git").exists() {
-                                tracing::debug!(
-                                    "repo {} no longer a git repo; rescanning",
-                                    path.display()
-                                );
-                                let _ = tx.send(Action::DiscoverNewRepos);
-                            } else {
-                                let _ = tx.send(Action::Error(format!("Failed to query: {}", e)));
-                            }
-                        }
-                    }
-                })
-                .await
-            });
-        }
-    }
     /// Point the detail panels (changes + graph) at `path` as the active
     /// context, clearing the file list while a background status query loads
     /// its changes. Shared by worktree and submodule selection — both retarget

@@ -2,6 +2,14 @@ mod extra;
 
 use super::*;
 
+#[derive(Clone, Copy)]
+enum StatusPollMode {
+    ManualFetch,
+    BackgroundFetch,
+    BackgroundLocal,
+    TargetedLocal,
+}
+
 impl App {
     pub(super) fn handle_action(&mut self, action: Action, tui: &mut Tui) -> Result<()> {
         if self.file_list.is_stash() && action.is_workspace_file_action() {
@@ -135,7 +143,6 @@ impl App {
             }
             Action::RefreshAll => {
                 // User-initiated refresh: fetch from remote + show spinner
-                let sub_cfg = self.config.submodules.clone();
                 let mut to_spawn = Vec::new();
                 for entry in self.repo_list.repos.iter_mut() {
                     let repo_id = RepoId(entry.path.clone());
@@ -147,76 +154,27 @@ impl App {
                         continue;
                     }
                     entry.git_op = true;
-                    self.pending_status.insert(repo_id.clone());
                     to_spawn.push((repo_id, entry.path.clone()));
                 }
                 for (repo_id, path) in to_spawn {
-                    let tx = self.action_tx.clone();
-                    let sem = self.poll_semaphore.clone();
-                    let sub_cfg = sub_cfg.clone();
-                    tokio::spawn(async move {
-                        let _permit = sem.acquire().await;
-                        let guard = StatusGuard::new(repo_id.clone(), tx.clone());
-                        tokio::task::spawn_blocking(move || {
-                            match crate::git::status::query_status_with_fetch(&path, &sub_cfg) {
-                                Ok(s) => {
-                                    let _ = tx.send(Action::RepoStatusUpdated {
-                                        id: repo_id.clone(),
-                                        status: s,
-                                    });
-                                    guard.complete();
-                                }
-                                Err(e) => {
-                                    guard.complete();
-                                    let _ = tx.send(Action::StatusQueryDone(repo_id));
-                                    let _ =
-                                        tx.send(Action::Error(format!("Failed to query: {}", e)));
-                                }
-                            }
-                        })
-                        .await
-                    });
+                    self.spawn_status_query(repo_id, path, StatusPollMode::ManualFetch);
                 }
             }
             Action::PollLocal => self.poll_local(),
             Action::PollFetch => {
                 // Remote fetch poll (updates ahead/behind, no spinner)
-                let sub_cfg = self.config.submodules.clone();
-                for entry in self.repo_list.repos.iter() {
-                    let repo_id = RepoId(entry.path.clone());
-                    if entry.git_op || self.pending_status.contains(&repo_id) {
-                        continue;
-                    }
-                    self.pending_status.insert(repo_id.clone());
-                    let path = entry.path.clone();
-                    let tx = self.action_tx.clone();
-                    let sem = self.poll_semaphore.clone();
-                    let sub_cfg = sub_cfg.clone();
-                    tokio::spawn(async move {
-                        let _permit = sem.acquire().await;
-                        let guard = StatusGuard::new(repo_id.clone(), tx.clone());
-                        tokio::task::spawn_blocking(move || {
-                            match crate::git::status::query_status_with_fetch(&path, &sub_cfg) {
-                                Ok(s) => {
-                                    let _ = tx.send(Action::RepoStatusUpdated {
-                                        id: repo_id.clone(),
-                                        status: s,
-                                    });
-                                    guard.complete();
-                                }
-                                Err(e) => {
-                                    guard.complete();
-                                    let _ = tx.send(Action::StatusQueryDone(repo_id));
-                                    tracing::debug!(
-                                        "Fetch poll failed for {}: {}",
-                                        path.display(),
-                                        e
-                                    );
-                                }
-                            }
-                        })
-                        .await
-                    });
+                let to_spawn: Vec<_> = self
+                    .repo_list
+                    .repos
+                    .iter()
+                    .filter_map(|entry| {
+                        let repo_id = RepoId(entry.path.clone());
+                        (!entry.git_op && !self.pending_status.contains(&repo_id))
+                            .then(|| (repo_id, entry.path.clone()))
+                    })
+                    .collect();
+                for (repo_id, path) in to_spawn {
+                    self.spawn_status_query(repo_id, path, StatusPollMode::BackgroundFetch);
                 }
             }
             Action::RefreshRepo(ref id) => {
@@ -448,45 +406,97 @@ impl App {
             });
         }
         // Fast local status poll (no network, no spinner)
-        let sub_cfg = self.config.submodules.clone();
-        for entry in self.repo_list.repos.iter() {
-            let repo_id = RepoId(entry.path.clone());
-            if entry.git_op || self.pending_status.contains(&repo_id) {
-                continue;
-            }
-            self.pending_status.insert(repo_id.clone());
-            let path = entry.path.clone();
-            let tx = self.action_tx.clone();
-            let sem = self.poll_semaphore.clone();
-            let sub_cfg = sub_cfg.clone();
-            tokio::spawn(async move {
-                let _permit = sem.acquire().await;
-                let guard = StatusGuard::new(repo_id.clone(), tx.clone());
-                tokio::task::spawn_blocking(move || {
-                    match crate::git::status::query_status(&path, &sub_cfg) {
-                        Ok(s) => {
-                            let _ = tx.send(Action::RepoStatusUpdated {
-                                id: repo_id.clone(),
-                                status: s,
-                            });
-                            guard.complete();
-                        }
-                        Err(e) => {
-                            guard.complete();
-                            let _ = tx.send(Action::StatusQueryDone(repo_id));
-                            tracing::debug!("Local poll failed for {}: {}", path.display(), e);
-                            if !crate::git::scanner::is_repo_root(&path) {
-                                let _ = tx.send(Action::DiscoverNewRepos);
-                            }
-                        }
-                    }
-                })
-                .await
-            });
+        let to_spawn: Vec<_> = self
+            .repo_list
+            .repos
+            .iter()
+            .filter_map(|entry| {
+                let repo_id = RepoId(entry.path.clone());
+                (!entry.git_op && !self.pending_status.contains(&repo_id))
+                    .then(|| (repo_id, entry.path.clone()))
+            })
+            .collect();
+        for (repo_id, path) in to_spawn {
+            self.spawn_status_query(repo_id, path, StatusPollMode::BackgroundLocal);
         }
 
         // Also re-query the active worktree so its changes update live
         self.refresh_active_worktree(false);
+    }
+
+    pub(super) fn spawn_refresh_query(&mut self, repo_id: RepoId) {
+        if let Some(idx) = self.repo_list.resolve_index(&repo_id) {
+            let path = self.repo_list.repos[idx].path.clone();
+            self.spawn_status_query(repo_id, path, StatusPollMode::TargetedLocal);
+        }
+    }
+
+    fn spawn_status_query(
+        &mut self,
+        repo_id: RepoId,
+        path: std::path::PathBuf,
+        mode: StatusPollMode,
+    ) {
+        self.pending_status.insert(repo_id.clone());
+        let tx = self.action_tx.clone();
+        let sem = self.poll_semaphore.clone();
+        let sub_cfg = self.config.submodules.clone();
+        tokio::spawn(async move {
+            let _permit = sem.acquire().await;
+            let guard = StatusGuard::new(repo_id.clone(), tx.clone());
+            tokio::task::spawn_blocking(move || {
+                let result = match mode {
+                    StatusPollMode::ManualFetch | StatusPollMode::BackgroundFetch => {
+                        crate::git::status::query_status_with_fetch(&path, &sub_cfg)
+                    }
+                    StatusPollMode::BackgroundLocal | StatusPollMode::TargetedLocal => {
+                        crate::git::status::query_status(&path, &sub_cfg)
+                    }
+                };
+                match result {
+                    Ok(status) => {
+                        let _ = tx.send(Action::RepoStatusUpdated {
+                            id: repo_id,
+                            status,
+                        });
+                        guard.complete();
+                    }
+                    Err(e) => {
+                        guard.complete();
+                        let _ = tx.send(Action::StatusQueryDone(repo_id));
+                        match mode {
+                            StatusPollMode::ManualFetch => {
+                                let _ = tx.send(Action::Error(format!("Failed to query: {e}")));
+                            }
+                            StatusPollMode::BackgroundFetch => {
+                                tracing::debug!("Fetch poll failed for {}: {}", path.display(), e);
+                            }
+                            StatusPollMode::BackgroundLocal => {
+                                tracing::debug!("Local poll failed for {}: {}", path.display(), e);
+                                if !crate::git::scanner::is_repo_root(&path) {
+                                    let _ = tx.send(Action::DiscoverNewRepos);
+                                }
+                            }
+                            StatusPollMode::TargetedLocal => {
+                                // The watcher fires `RefreshRepo` on any change inside the repo,
+                                // including `rm -rf <repo>` or `rm -rf <repo>/.git`. Surface a
+                                // rescan instead of an error toast so the repo disappears.
+                                if !path.join(".git").exists() {
+                                    tracing::debug!(
+                                        "repo {} no longer a git repo; rescanning",
+                                        path.display()
+                                    );
+                                    let _ = tx.send(Action::DiscoverNewRepos);
+                                } else {
+                                    let _ = tx.send(Action::Error(format!("Failed to query: {e}")));
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+            .await
+        });
     }
 
     fn select_submodule(&mut self, repo_id: &RepoId, sub_path: &std::path::Path) -> Result<()> {
