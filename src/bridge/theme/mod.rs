@@ -101,7 +101,7 @@ fn valid_name(name: &str) -> bool {
 }
 
 fn current(config: &Config, env: &dyn ConfigEnv) -> Result<Config, BridgeError> {
-    if config.saved_snapshot.is_none() {
+    if !config.loaded_from_env && config.saved_snapshot.is_none() {
         return Ok(config.clone());
     }
     let mut loaded = Config::load_without_theme(env).map_err(theme_error)?;

@@ -1,11 +1,9 @@
 use crossterm::event::{KeyEvent, MouseEvent};
-use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub(crate) enum Event {
     Init,
-    Quit,
     Tick,
     Render,
     Key(KeyEvent),

@@ -99,19 +99,37 @@ fn main() -> Result<()> {
     color_eyre::install()?;
 
     let cli = Cli::parse();
-    if let Some(Command::Serve {
-        content_guard,
-        content_worker,
-        content_exec,
-        ..
-    }) = &cli.command
-    {
-        if *content_guard {
-            bridge::run_content_guard();
+    // Synchronous subcommands never use Tokio; dispatch them directly so short-lived
+    // bridge workers and CLI utilities skip spawning a multi-threaded runtime.
+    match cli.command {
+        Some(Command::Serve {
+            content_guard: true,
+            ..
+        }) => bridge::run_content_guard(),
+        Some(Command::Serve {
+            content_worker,
+            content_exec,
+            ..
+        }) if content_worker || content_exec => bridge::run_content_worker(content_exec),
+        Some(Command::Serve {
+            mutation_once,
+            liveness_worker,
+            ..
+        }) => {
+            if liveness_worker {
+                session::liveness::install_worker_cancellation()?;
+            }
+            let mut config = config::Config::load_read_only()?;
+            config.runtime_theme_override = cli.theme;
+            apply_libgit2_limits(&config.git2);
+            return bridge::run(&config, mutation_once, liveness_worker);
         }
-        if *content_worker || *content_exec {
-            bridge::run_content_worker(*content_exec);
+        Some(Command::Update) => return self_update(),
+        Some(Command::Themes) => return list_themes(cli.theme.as_deref()),
+        Some(Command::Diagnostic) => {
+            return run_diagnostic(cli.root, cli.cwd, cli.theme.as_deref());
         }
+        None => {}
     }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -177,27 +195,6 @@ fn apply_libgit2_limits(cfg: &config::Git2Config) {
 }
 
 async fn run(cli: Cli) -> Result<()> {
-    match cli.command {
-        Some(Command::Update) => return self_update(),
-        Some(Command::Themes) => return list_themes(cli.theme.as_deref()),
-        Some(Command::Diagnostic) => {
-            return run_diagnostic(cli.root, cli.cwd, cli.theme.as_deref());
-        }
-        Some(Command::Serve {
-            mutation_once,
-            liveness_worker,
-            ..
-        }) => {
-            if liveness_worker {
-                session::liveness::install_worker_cancellation()?;
-            }
-            let mut config = config::Config::load()?;
-            config.runtime_theme_override = cli.theme;
-            apply_libgit2_limits(&config.git2);
-            return bridge::run(&config, mutation_once, liveness_worker);
-        }
-        None => {}
-    }
     install_tracing()?;
 
     let mut config = config::Config::load()?;

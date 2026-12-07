@@ -193,7 +193,7 @@ pub(super) fn goto(scope: &Scope, input: GotoRequest) -> Result<Value, BridgeErr
             json!({"terminal": input.session}).to_string(),
         ],
         "tmux" => {
-            let config = crate::config::Config::load()
+            let config = crate::config::Config::load_read_only()
                 .map_err(|error| BridgeError::new("session_error", error.to_string()))?;
             launcher::build_goto_argv(&config.goto.command, &input.session)
         }

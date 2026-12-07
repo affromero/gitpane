@@ -31,7 +31,7 @@ impl ConfigEnv for RealEnv {
     }
 
     fn home_dir(&self) -> Option<PathBuf> {
-        dirs::home_dir()
+        super::home_dir()
     }
 
     fn project_config_dir(&self) -> Option<PathBuf> {

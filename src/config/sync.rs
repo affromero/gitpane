@@ -78,7 +78,7 @@ impl Config {
             .create(true)
             .truncate(false)
             .open(lock_name)?;
-        fs2::FileExt::lock_exclusive(&lock)?;
+        lock.lock()?;
         let local = toml::Value::try_from(&*self)?;
         let disk_config = read_config(path)?;
         if let Some(expected) = expected_theme

@@ -420,7 +420,7 @@ fn test_goto_config_parse_overrides_default() {
 
 #[test]
 fn test_worktree_dir_tilde_expanded() {
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = home_dir() {
         let mut config = Config::default();
         config.worktree.dir = Some(PathBuf::from("~/worktrees"));
         config.expand_tildes();
@@ -540,7 +540,7 @@ fn test_override_root_expands_tilde() {
     let roots = config.effective_root_dirs();
     assert_eq!(
         roots.as_ref(),
-        &[dirs::home_dir()
+        &[home_dir()
             .expect("test environment has a home directory")
             .join("Code")],
     );

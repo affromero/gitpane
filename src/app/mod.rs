@@ -771,9 +771,6 @@ impl App {
     /// feed events directly and assert on the resulting action stream.
     fn handle_event(&mut self, event: Event) -> Result<()> {
         match event {
-            Event::Quit => {
-                self.action_tx.send(Action::Quit)?;
-            }
             // A terminal signal quits at once rather than through
             // `Action::Quit`, which waits for in-flight git operations and
             // invites a second press. Nobody is going to press it: the process

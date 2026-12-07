@@ -88,6 +88,9 @@ pub(crate) struct Config {
     /// Last accepted local values, used to merge only this instance's edits.
     #[serde(skip)]
     pub(crate) saved_snapshot: Option<toml::Value>,
+    /// True when loaded from the environment (not a test `Config::default()`).
+    #[serde(skip)]
+    pub(crate) loaded_from_env: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -353,6 +356,12 @@ impl Config {
         Self::load_with_env(&RealEnv)
     }
 
+    /// Load configuration for read-only callers (bridge workers, launchers,
+    /// session probes) without resolving themes or building a merge snapshot.
+    pub(crate) fn load_read_only() -> Result<Self> {
+        Self::load_raw(&RealEnv)
+    }
+
     pub fn save(&mut self) -> Result<()> {
         // A test that saves without an explicit target would silently
         // overwrite the developer's real config (this happened: app tests
@@ -374,6 +383,12 @@ impl Config {
     }
 
     pub(crate) fn load_without_theme(env: &dyn ConfigEnv) -> Result<Self> {
+        let mut config = Self::load_raw(env)?;
+        config.saved_snapshot = Some(toml::Value::try_from(&config)?);
+        Ok(config)
+    }
+
+    fn load_raw(env: &dyn ConfigEnv) -> Result<Self> {
         let mut config = match resolve_load(env) {
             LoadResolution::EnvOverride(path) => {
                 let exists = env.file_exists(&path);
@@ -415,7 +430,7 @@ impl Config {
             }
         };
 
-        config.saved_snapshot = Some(toml::Value::try_from(&config)?);
+        config.loaded_from_env = true;
         Ok(config)
     }
 
@@ -463,7 +478,11 @@ impl Config {
 
     fn resolve_theme(&mut self, env: &dyn ConfigEnv) {
         let name = self.effective_theme_name().to_string();
-        let dirs = self.theme_dirs(env);
+        let dirs = if matches!(name.as_str(), "default" | "muted") {
+            Vec::new()
+        } else {
+            self.theme_dirs(env)
+        };
 
         match load_theme(&name, &dirs) {
             Ok(theme) => self.theme = theme,
@@ -560,10 +579,15 @@ impl Config {
     }
 }
 
+/// Resolve the user's home directory via `directories`.
+pub(crate) fn home_dir() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
+}
+
 /// Expand a leading `~` to the home directory; other paths pass through.
 fn expand_home(dir: &std::path::Path) -> PathBuf {
-    if let Some(home) = dirs::home_dir()
-        && dir.starts_with("~")
+    if dir.starts_with("~")
+        && let Some(home) = home_dir()
     {
         return home.join(dir.strip_prefix("~").unwrap());
     }
