@@ -220,6 +220,36 @@ async function main() {
   assert.equal(provider.theme.value?.name, 'default');
   assert.equal(provider.theme.value.values['repo-list-worktree-count'], 'rgb(255, 175, 0)');
   assert.ok(provider.theme.value.lanes.length > 0);
+  {
+    const linkedHead = path.join(repoPath, '.git', 'worktrees', 'linked', 'HEAD');
+    const originalHead = fs.readFileSync(linkedHead, 'utf8');
+    try {
+      fs.writeFileSync(linkedHead, 'ref: refs/heads/.invalid\n');
+      await provider.tree.refresh();
+      assert.deepEqual(snapshots.at(-1).errors, [], 'placeholder HEAD in a linked worktree must not fail status or theme');
+      assert.equal(provider.tree.backend.state.status, 'ready');
+      assert.equal(provider.theme.error, undefined);
+      assert.equal(provider.theme.value?.name, 'default');
+      const parentRow = snapshots.at(-1).repositories.find(item => item.name === 'repo');
+      assert.ok(parentRow && !parentRow.statusUnavailable);
+      const wtRow = parentRow.worktrees.find(item => item.name === 'linked');
+      assert.ok(wtRow && wtRow.branch === '(no branch)');
+
+      fs.writeFileSync(linkedHead, 'ref: refs/heads/..bad\n');
+      await provider.tree.refresh();
+      assert.equal(provider.tree.backend.state.status, 'ready', 'per-repo status error must keep backend ready');
+      assert.equal(provider.theme.error, undefined, 'per-repo status error must not be labeled as a theme error');
+      assert.equal(provider.theme.value?.name, 'default', 'per-repo status error must preserve loaded theme');
+      assert.ok(snapshots.at(-1).errors.some(msg => msg.includes('Could not load Gitpane status')));
+      assert.ok(!snapshots.at(-1).errors.some(msg => msg.startsWith('Gitpane theme:')));
+      assert.ok(!snapshots.at(-1).errors.some(msg => msg.startsWith('Gitpane backend unavailable:')));
+    } finally {
+      fs.writeFileSync(linkedHead, originalHead);
+    }
+    await provider.tree.refresh();
+    assert.deepEqual(snapshots.at(-1).errors, []);
+  }
+  console.log('PASS placeholder HEAD succeeds and per-repo status errors never become theme errors');
   await require('./stacked-real')({ views, receive, snapshots, diffs, errors, repoPath, worktreePath });
   const nestedPath = fs.realpathSync.native(path.join(repoPath, 'nested-repo'));
   const explicitlyAdded = { rootUri: uri(nestedPath), state: { HEAD: {}, onDidChange: event,

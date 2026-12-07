@@ -61,18 +61,18 @@ class ThemeController {
     this.error = undefined;
     this.disposed = false;
     this.epoch = 0;
-    this.requestEpoch = undefined;
     this.appearance = 0;
     this.appearanceSubscription = onColorThemeChange?.(() => { this.appearance++; this.notify(); });
     this.subscription = backend.onDidChange(state => {
+      if (state.livenessChanged) return;
       if (state.status === 'ready') { this.load(); return; }
       if (state.status !== 'initializing' && state.status !== 'error') return;
-      const wasRequesting = this.requestEpoch !== undefined;
-      this.requestEpoch = undefined;
       this.epoch++;
+      this.pendingLoad = undefined;
+      this.pendingGeneration = undefined;
       this.value = undefined;
-      this.error = state.status === 'error' ? `Gitpane theme: ${state.error?.message || 'Backend unavailable.'}` : undefined;
-      if (state.status === 'initializing' || !wasRequesting) this.generation = Symbol('unloaded');
+      this.error = undefined;
+      this.generation = Symbol('unloaded');
       this.notify();
     });
     if (backend.state?.status === 'ready') this.load();
@@ -88,7 +88,6 @@ class ThemeController {
   }
   beginPreview() {
     this.epoch++;
-    this.requestEpoch = undefined;
     return { value: this.value, error: this.error, generation: this.backend.generation, epoch: this.epoch };
   }
   previewCurrent(session) {
@@ -115,7 +114,6 @@ class ThemeController {
     if (this.disposed || this.generation === generation) return;
     this.generation = generation;
     const epoch = ++this.epoch;
-    this.requestEpoch = epoch;
     try {
       const theme = validateTheme(await this.backend.theme());
       if (this.disposed || this.generation !== generation || this.backend.generation !== generation || this.epoch !== epoch) return;
@@ -124,8 +122,13 @@ class ThemeController {
     } catch (error) {
       if (this.disposed || this.generation !== generation || this.backend.generation !== generation || this.epoch !== epoch) return;
       this.value = undefined;
-      this.error = `Gitpane theme: ${error.message}`;
-    } finally { if (this.requestEpoch === epoch) this.requestEpoch = undefined; }
+      if (this.backend.state?.status === 'error') {
+        this.error = undefined;
+        this.generation = Symbol('unloaded');
+      } else {
+        this.error = `Gitpane theme: ${error.message}`;
+      }
+    }
     this.notify();
   }
   dispose() { this.disposed = true; this.subscription.dispose(); this.appearanceSubscription?.dispose(); this.listeners.clear(); }

@@ -14,7 +14,7 @@ function fixture() {
     state: { status: 'initializing' },
     onDidChange(handler) { listeners.add(handler); return { dispose: () => listeners.delete(handler) }; },
     uiConfig() { return new Promise((resolve, reject) => requests.push({ resolve, reject })); },
-    emit(status) { this.state = { status }; for (const listener of listeners) listener(this.state); }
+    emit(status, error) { this.state = error ? { status, error } : { status }; for (const listener of listeners) listener(this.state); }
   };
   const display = new WorktreeDisplay(backend);
   return { backend, display, requests };
@@ -66,4 +66,30 @@ test('disposing ignores a late worktree settings response', async () => {
   requests[0].resolve({ expand_worktrees: true });
   await tick();
   assert.equal(display.value, undefined);
+});
+
+test('backend errors clear worktree settings without labeling them as worktree display errors', async () => {
+  const { backend, display, requests } = fixture();
+  try {
+    backend.emit('ready');
+    requests[0].resolve({ expand_worktrees: true });
+    await tick();
+    assert.equal(display.value, true);
+
+    backend.emit('error', new Error('backend crashed'));
+    assert.equal(display.value, undefined);
+    assert.equal(display.error, undefined);
+
+    const retry = display.retry();
+    requests[1].reject(new Error('backend crashed'));
+    await retry;
+    assert.equal(display.error, undefined);
+
+    backend.emit('ready');
+    assert.equal(requests.length, 3);
+    requests[2].resolve({ expand_worktrees: false });
+    await tick();
+    assert.equal(display.value, false);
+    assert.equal(display.error, undefined);
+  } finally { display.dispose(); }
 });
