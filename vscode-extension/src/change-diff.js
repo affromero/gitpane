@@ -50,9 +50,7 @@ function changeDiffRenderer({ vscode, provider, tree, backend, links, extensionU
       const uri = vscode.Uri.file(target);
       return uri;
     };
-    const leftSide = await resolve(plan.left);
-    if (!selectedGuard()) return;
-    const right = await resolve(plan.right);
+    const [leftSide, right] = await Promise.all([resolve(plan.left), resolve(plan.right)]);
     if (!selectedGuard()) return;
     const imageAddition = node.group === 'untracked' && plan.left.empty &&
       (right.scheme === 'file' || right.scheme === 'gitpane-blob') && /\.(png|gif|jpe?g)$/i.test(node.record.path);

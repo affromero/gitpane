@@ -1,5 +1,11 @@
 'use strict';
 
+function sameLiveMap(first, second) {
+  if (first.size !== second.size) return false;
+  for (const [key, value] of first) if (second.get(key) !== value) return false;
+  return true;
+}
+
 class SessionLiveness {
   constructor(tree, backend) {
     this.tree = tree;
@@ -78,7 +84,15 @@ class SessionLiveness {
     const epoch = this.epoch;
     const generation = this.backend.generation;
     this.lastProbe = signature;
-    if (!targets.length) { this.live.clear(); this.error = undefined; return; }
+    if (!targets.length) {
+      const changed = this.live.size > 0 || this.error !== undefined;
+      this.live.clear();
+      this.error = undefined;
+      if (changed) this.tree.changed();
+      return;
+    }
+    const previousLive = this.live;
+    const previousError = this.error;
     try {
       const paths = targets.map(target => target.path);
       const result = await this.backend.sessionLiveness(paths);
@@ -95,10 +109,10 @@ class SessionLiveness {
     } catch (error) {
       if (!this.visible || this.disposed || epoch !== this.epoch || generation !== this.backend.generation ||
           signature !== JSON.stringify(this.tree.sessionTargets())) return;
-      this.live.clear();
+      this.live = new Map();
       this.error = `Gitpane sessions: ${error?.message || String(error)}`;
     }
-    this.tree.changed();
+    if (this.error !== previousError || !sameLiveMap(previousLive, this.live)) this.tree.changed();
   }
 
   dispose() {

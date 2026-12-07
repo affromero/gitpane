@@ -330,8 +330,7 @@ class SubmoduleProvider {
             () => child.state?.HEAD?.commit);
           return this.linkDocuments.create(sideUri, child.rootUri.fsPath, side.filePath, currentLink, verify, revision);
         };
-        const left = await resolve(plan.left);
-        const right = await resolve(plan.right);
+        const [left, right] = await Promise.all([resolve(plan.left), resolve(plan.right)]);
         if (!await checkHead()) throw new Error('The submodule changed; refresh and try again.');
         const finalRecord = await this.backend.verifyChanges(child.rootUri.fsPath, record);
         if (!validRecord(finalRecord?.change) || JSON.stringify(finalRecord.change) !== JSON.stringify(record) || !currentChild()) {
@@ -372,8 +371,10 @@ class SubmoduleProvider {
       current: options.currentLink, revision: () => this.tree.contentRevision?.(repo),
       verifyAncestors: () => options.checkHead(true), ancestorKey: options.ancestorKey,
       contextKey: options.contextKey });
-    const left = file.status === 'A' || !result.base_oid ? empty : await makeSide(old, result.base_oid);
-    const right = file.status === 'D' || !result.head_oid ? empty : await makeSide(uri, result.head_oid);
+    const [left, right] = await Promise.all([
+      file.status === 'A' || !result.base_oid ? empty : makeSide(old, result.base_oid),
+      file.status === 'D' || !result.head_oid ? empty : makeSide(uri, result.head_oid)
+    ]);
     if (!options.currentChild() || !await options.checkHead()) throw new Error('The submodule changed; refresh and try again.');
     await this.vscode.commands.executeCommand('vscode.diff', left, right, `${uri.fsPath} (submodule)`);
   }

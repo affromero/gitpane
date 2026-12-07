@@ -68,8 +68,10 @@ class ComparisonController {
       repo: this.repo, repoIdentity: result.repo_identity, repoToken: this.token, side: { gitPath: relative, ref },
       current: this.current, literalObjects: true, revision: () => this.tree.contentRevision?.(this.repo),
       verifyAncestors: this.context?.verifyAncestors, ancestorKey: this.context?.ancestorKey, contextKey: this.context?.contextKey });
-    const left = file.status === 'A' ? empty : await side(file.status === 'R' ? file.old_path : file.path, result.base_oid);
-    const right = file.status === 'D' ? empty : await side(file.path, result.to_oid);
+    const [left, right] = await Promise.all([
+      file.status === 'A' ? empty : side(file.status === 'R' ? file.old_path : file.path, result.base_oid),
+      file.status === 'D' ? empty : side(file.path, result.to_oid)
+    ]);
     if (!selected() || !await this.validate() || !selected()) throw new Error('Comparison is no longer available.');
     await this.vscode.commands.executeCommand('vscode.diff', left, right, title);
   }

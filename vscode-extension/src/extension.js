@@ -122,7 +122,7 @@ class GitpaneViewProvider {
     const hierarchy = this.tree.presentationView?.();
     const children = this.tree.getChildren(undefined, hierarchy);
     const childNodes = key => (hierarchy?.submodules?.get(key) || []).map(child => ({
-      type: 'repo', repo: hierarchy.records.find(record => record.key === child).repo, submodule: true
+      type: 'repo', repo: (hierarchy.recordsByKey?.get(child) || hierarchy.records.find(record => record.key === child)).repo, submodule: true
     }));
     const buildRepository = node => {
       const repo = node.repo;
@@ -143,7 +143,7 @@ class GitpaneViewProvider {
         const childRepoId = childRepoKey && this.idFor(JSON.stringify(['repo', childRepoKey, childToken]), live);
         if (childRepoId) repositoriesById.set(childRepoId, { repoKey: childRepoKey, repoToken: childToken });
         worktrees.set(worktreeId, { repoKey, repoToken, path: item.path, childRepoId, childToken });
-        return { id: worktreeId, submoduleStateKey: submoduleStateKey(item.path), name: path.basename(item.path), branch: item.branch, live: this.tree.sessionLive?.(item.path) || false,
+        return { id: worktreeId, submoduleStateKey: submoduleStateKey(item.path), name: path.basename(item.path), branch: item.branch, live: this.tree.sessionLive?.(item.path, hierarchy?.identify?.(item.path)) || false,
           dirty: item.is_dirty, fileCount: item.file_count, ahead: item.ahead, behind: item.behind,
           defaultBranchLag: item.default_branch_lag,
           baseBranchLag: item.base_branch_lag,
@@ -194,7 +194,7 @@ class GitpaneViewProvider {
         worktree: repo.kind === 'worktree',
         submodule: !!node.submodule,
         pinned: this.pins?.isPinned(repo) || false,
-        live: this.tree.sessionLive?.(root) || false,
+        live: this.tree.sessionLive?.(root, hierarchy?.identify?.(root)) || false,
         statusUnavailable: !status,
         ...(/^[a-f0-9]{64}$/.test(status?.repo_identity || '') ? { worktreeStateKey: status.repo_identity } : {}),
         stashCount: status?.stashes.length || 0,
@@ -422,11 +422,14 @@ class GitpaneViewProvider {
     await this.tree.refresh(retryBackend);
     if (retryBackend && this.theme?.error) await this.theme.retry();
     if (retryBackend && this.worktreeDisplay?.error) await this.worktreeDisplay.retry();
-    for (const id of [...this.pager.entries.keys()]) {
-      const pending = this.pager.get(id)?.pending;
-      if (pending) await pending;
-      if (this.currentOwner(id)) await this.loadChanges(id);
-      else this.pager.release(id);
+    const ids = [...this.pager.entries.keys()];
+    for (let offset = 0; offset < ids.length; offset += 4) {
+      await Promise.all(ids.slice(offset, offset + 4).map(async id => {
+        const pending = this.pager.get(id)?.pending;
+        if (pending) await pending;
+        if (this.currentOwner(id)) await this.loadChanges(id);
+        else this.pager.release(id);
+      }));
     }
   }
 
@@ -631,7 +634,7 @@ class GitpaneViewProvider {
         if (!view.visible) {
           if (this.refreshChangesTimer !== undefined) clearTimeout(this.refreshChangesTimer);
           this.refreshChangesTimer = undefined;
-          for (const id of this.pager.entries.keys()) this.pager.release(id);
+          for (const id of [...this.pager.entries.keys()]) this.pager.release(id, { cancel: true });
         } else {
           this.publish();
           this.scheduleChangesRefresh();
@@ -646,7 +649,7 @@ class GitpaneViewProvider {
           return;
         }
         this.tree.setVisible(false);
-        for (const id of this.pager.entries.keys()) this.pager.release(id);
+        for (const id of [...this.pager.entries.keys()]) this.pager.release(id, { cancel: true });
         this.view = undefined;
         this.ready = false;
         this.searchRequests.clear();
@@ -726,6 +729,10 @@ async function activate(context) {
     openGraph: (repo, guard, validate, persistent) => graph.open(repo, guard, validate, persistent),
     linkDocuments: links, pins
   });
+  tree.onIdleReconcile = () => {
+    links.scheduleRefresh();
+    submodules.scheduleGraphCheck();
+  };
   const mutations = new MutationManager({
     getSnapshot: () => backend.mutationSnapshot(),
     isCurrent: (snapshot, repo) => backend.isCurrentMutation(snapshot, repo),

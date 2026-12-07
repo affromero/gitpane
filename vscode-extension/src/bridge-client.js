@@ -7,6 +7,7 @@ const { randomUUID } = require('node:crypto');
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const MAX_PENDING = 64;
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 class BridgeError extends Error {
   constructor(code, message) {
@@ -455,7 +456,7 @@ class BridgeClient {
       this.parts.push(segment);
       if (newline < 0) return;
       let line;
-      try { line = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(this.parts, this.lineBytes)); }
+      try { line = UTF8_DECODER.decode(Buffer.concat(this.parts, this.lineBytes)); }
       catch {
         this.abort(child, new BridgeError('protocol_error', 'Gitpane service returned invalid UTF-8.'));
         return;

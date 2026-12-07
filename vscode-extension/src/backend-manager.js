@@ -9,6 +9,8 @@ const { GitContentWorkers, captureGitEnvironment } = require('./git-content-work
 const { GitMetadataBatches } = require('./git-metadata-batches');
 const { visibleRepository } = require('./model');
 
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+
 function normalizeWorkspacePath(value, platform = process.platform) {
   if (platform !== 'win32') return value;
   const ordinary = value.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '');
@@ -51,6 +53,8 @@ class BackendManager {
     this.verifyClients = new Set();
     this.externalStatusClients = new Set();
     this.launcherClients = new Set();
+    this.fetchClients = new Set();
+    this.sessionListClients = new Set();
     this.pointerClients = new Set();
     this.pointerChecks = new Map();
     this.pointerEpoch = 0;
@@ -106,6 +110,10 @@ class BackendManager {
     this.cancelPointerChecks();
     this.cancelSessionLiveness();
     for (const client of this.launcherClients) client.dispose({ immediate: true });
+    for (const client of this.fetchClients) client.dispose({ immediate: true });
+    this.fetchClients.clear();
+    for (const client of this.sessionListClients) client.dispose({ immediate: true });
+    this.sessionListClients.clear();
     for (const client of this.verifyClients) client.dispose({ immediate: true });
     this.verifyClients.clear();
     for (const client of this.externalStatusClients) client.dispose({ immediate: true });
@@ -285,7 +293,7 @@ class BackendManager {
     }
     if (!this.gitSideCurrent(session)) throw new BridgeError('workspace_changed', 'Gitpane workspace or Git environment changed.');
     if (operation.kind === 'content' || operation.kind === 'verified_content' || operation.kind === 'working_content') return bytes;
-    try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+    try { return JSON.parse(UTF8_DECODER.decode(bytes)); }
     catch { throw new BridgeError('protocol_error', 'Gitpane returned invalid Git file metadata.'); }
   }
 
@@ -672,27 +680,58 @@ class BackendManager {
     return this.request('changes_search', repo, { snapshot, query, direction, position });
   }
 
-  releaseChanges(repo, snapshot) { return this.request('changes_release', repo, snapshot); }
+  releaseChanges(repo, snapshot) {
+    if (!this.changesClient && !this.changesConfiguration) return Promise.resolve();
+    return this.request('changes_release', repo, snapshot);
+  }
 
   sortRepositories(order, repositories) { return this.request('sort_repositories', undefined, { order, repositories }); }
 
   fileActionPreview(repo, path, operation) { return this.request('file_action_preview', repo, { path, operation }); }
 
   async previewFetch(repo) {
+    const session = await this.openPreviewFetchSession();
+    try { return await session.preview(repo); }
+    finally { await session.close(); }
+  }
+
+  async openPreviewFetchSession() {
     const snapshot = await this.mutationSnapshot();
-    const repoPath = await this.realpath(repo);
-    if (!this.isCurrentMutation(snapshot, repoPath)) throw new BridgeError('workspace_changed', 'Workspace changed before checking fetch.');
     const client = this.createClient(snapshot.executable, { onStderr: chunk => this.output?.append(chunk), timeoutMs: 45000 });
+    this.fetchClients.add(client);
+    let closing;
+    const close = () => {
+      if (closing) return closing;
+      closing = (async () => {
+        try { await client.shutdown(); }
+        finally { this.fetchClients.delete(client); }
+      })();
+      return closing;
+    };
     try {
       await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
-      if (!this.isCurrentMutation(snapshot, repoPath)) throw new BridgeError('workspace_changed', 'Workspace changed before checking fetch.');
-      const result = await client.previewFetch(repoPath);
-      const currentPath = await this.realpath(repo);
-      if (!this.isCurrentMutation(snapshot, repoPath) || currentPath !== repoPath) {
-        throw new BridgeError('workspace_changed', 'Workspace changed while checking fetch.');
+      if (this.disposed || snapshot.generation !== this.generation) {
+        throw new BridgeError('workspace_changed', 'Workspace changed before checking fetch.');
       }
-      return result;
-    } finally { await client.shutdown(); }
+      return {
+        close,
+        preview: async repo => {
+          const repoPath = await this.realpath(repo);
+          if (closing || !this.isCurrentMutation(snapshot, repoPath)) {
+            throw new BridgeError('workspace_changed', 'Workspace changed before checking fetch.');
+          }
+          const result = await client.previewFetch(repoPath);
+          const currentPath = await this.realpath(repo);
+          if (closing || !this.isCurrentMutation(snapshot, repoPath) || currentPath !== repoPath) {
+            throw new BridgeError('workspace_changed', 'Workspace changed while checking fetch.');
+          }
+          return result;
+        }
+      };
+    } catch (error) {
+      await close();
+      throw error;
+    }
   }
 
   previewWorktreeRemoval(repo, path) { return this.request('worktree_remove_preview', repo, path); }
@@ -772,6 +811,7 @@ class BackendManager {
 
   cancelSessionLiveness() {
     this.livenessEpoch++;
+    this.livenessClient?.dispose({ immediate: true });
   }
 
   async sessionLiveness(repos) {
@@ -822,6 +862,7 @@ class BackendManager {
     const repoPath = await this.realpath(repo);
     if (!this.isCurrentMutation(snapshot, repoPath)) throw new BridgeError('workspace_changed', 'Workspace changed before finding sessions.');
     const client = this.createClient(snapshot.executable, { onStderr: chunk => this.output?.append(chunk) });
+    this.sessionListClients.add(client);
     try {
       await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
       if (!this.isCurrentMutation(snapshot, repoPath)) throw new BridgeError('workspace_changed', 'Workspace changed before finding sessions.');
@@ -830,7 +871,10 @@ class BackendManager {
         throw new BridgeError('workspace_changed', 'Workspace changed while finding sessions.');
       }
       return result;
-    } finally { client.dispose(); }
+    } finally {
+      this.sessionListClients.delete(client);
+      client.dispose();
+    }
   }
 
   async gotoSession(repo, backend, session, validateTarget) {
@@ -942,6 +986,10 @@ class BackendManager {
     this.disposed = true;
     this.cancelSessionLiveness();
     for (const client of this.launcherClients) client.dispose({ immediate: true });
+    for (const client of this.fetchClients) client.dispose({ immediate: true });
+    this.fetchClients.clear();
+    for (const client of this.sessionListClients) client.dispose({ immediate: true });
+    this.sessionListClients.clear();
     this.generation++;
     for (const subscription of this.subscriptions) subscription.dispose();
     this.client?.dispose();

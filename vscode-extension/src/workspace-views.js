@@ -114,21 +114,22 @@ class WorkspaceViews {
 
   retainChanges(surface, id) { this.pages[surface].add(id); }
 
-  releaseChanges(surface, id) {
+  releaseChanges(surface, id, options) {
     this.pages[surface].delete(id);
     if (!Object.values(this.pages).some(ids => ids.has(id))) {
       this.provider.searchRequests.delete(id);
-      this.provider.pager.release(id);
+      this.provider.pager.release(id, options);
     }
   }
 
   visibilityChanged() {
     if (this.disposed) return;
+    const cancel = !this.visible;
     if (this.provider.view?.visible !== true || this.changes?.view.visible === true) {
-      for (const id of [...this.pages.repositories]) this.releaseChanges('repositories', id);
+      for (const id of [...this.pages.repositories]) this.releaseChanges('repositories', id, { cancel });
     }
     if (this.changes?.view.visible !== true) {
-      for (const id of [...this.pages.changes]) this.releaseChanges('changes', id);
+      for (const id of [...this.pages.changes]) this.releaseChanges('changes', id, { cancel });
     }
     this.provider.tree.setVisible(this.visible);
     if (!this.visible && this.provider.refreshChangesTimer !== undefined) {

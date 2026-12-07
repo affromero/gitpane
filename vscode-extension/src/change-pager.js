@@ -103,28 +103,39 @@ class ChangePager {
     }
     state.guard = guard;
     const activeSearch = state.search;
-    const previous = { revision: state.revision, cursor: state.cursor, page: state.page };
-    if (state.phase !== 'ready') {
+    const wasReady = state.phase === 'ready';
+    const previous = {
+      revision: state.revision, cursor: state.cursor, page: state.page,
+      hasPrev: state.previous_cursor != null, hasNext: state.next_cursor != null,
+      changes: state.changes
+    };
+    if (!wasReady) {
       state.phase = 'loading';
       state.error = undefined;
       this.changed();
     }
     const current = () => !this.disposed && this.entries.get(id) === state && state.guard();
+    let changed = !wasReady;
     const pending = Promise.resolve().then(async () => {
       try {
         let page = validatePage(await this.backend.beginChanges(repo), undefined, 0);
-        if (!current()) { if (this.entries.size) this.releaseSnapshot(repo, page.snapshot); return; }
+        if (!current()) { if (!this.disposed) this.releaseSnapshot(repo, page.snapshot); return; }
         let pageNumber = 0;
         if (previous.cursor && previous.revision === page.revision) {
           const retained = validatePage(await this.backend.nextChanges(repo, page.snapshot, previous.cursor), page.snapshot, previous.cursor);
-          if (!current()) return;
+          if (!current()) { if (!this.disposed) this.releaseSnapshot(repo, page.snapshot); return; }
           if (retained.revision !== page.revision) throw new Error('Gitpane returned inconsistent changes pages.');
           page = retained;
           pageNumber = previous.page;
         }
+        changed = changed || page.revision !== previous.revision || pageNumber !== previous.page ||
+          page.cursor !== previous.cursor || (page.previous_cursor != null) !== previous.hasPrev ||
+          (page.next_cursor != null) !== previous.hasNext ||
+          JSON.stringify(page.changes) !== JSON.stringify(previous.changes);
         Object.assign(state, page, { page: pageNumber, phase: 'ready', error: undefined });
       } catch (error) {
         if (!current()) return;
+        changed = true;
         state.phase = 'error';
         state.error = error.code === 'invalid_request' && error.message === 'unknown bridge method' ?
           'The configured Gitpane backend does not support change paging. Update the backend and retry.' :
@@ -133,7 +144,10 @@ class ChangePager {
         state.snapshot = undefined;
         state.revision = undefined;
       } finally {
-        if (this.entries.get(id) === state) { state.pending = undefined; this.changed(); }
+        if (this.entries.get(id) === state) {
+          state.pending = undefined;
+          if (changed) this.changed();
+        }
       }
     });
     state.pending = pending;
@@ -158,7 +172,7 @@ class ChangePager {
     const pending = Promise.resolve().then(async () => {
       try {
         const page = validatePage(await this.backend.nextChanges(state.repo, snapshot, cursor), snapshot, cursor);
-        if (!current()) { if (this.entries.size) this.releaseSnapshot(state.repo, snapshot); return; }
+        if (!current()) { if (!this.disposed) this.releaseSnapshot(state.repo, snapshot); return; }
         if (page.revision !== revision) throw new Error('Gitpane returned inconsistent changes pages.');
         Object.assign(state, page, { page: nextPage, phase: 'ready', error: undefined });
       } catch (error) {
@@ -237,10 +251,10 @@ class ChangePager {
     return pending;
   }
 
-  release(id) {
+  release(id, { cancel = false } = {}) {
     const state = this.entries.get(id);
     this.entries.delete(id);
-    if (!this.entries.size && typeof this.backend.cancelChanges === 'function') {
+    if (!this.entries.size && (cancel || state?.pending) && typeof this.backend.cancelChanges === 'function') {
       this.backend.cancelChanges();
       return;
     }
@@ -255,7 +269,8 @@ class ChangePager {
 
   dispose() {
     this.disposed = true;
-    for (const id of this.entries.keys()) this.release(id);
+    for (const id of [...this.entries.keys()]) this.release(id, { cancel: true });
+    if (!this.entries.size && typeof this.backend.cancelChanges === 'function') this.backend.cancelChanges();
   }
 }
 
