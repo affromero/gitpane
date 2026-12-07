@@ -95,7 +95,7 @@ pub(in crate::bridge) fn content(
     if identity.fingerprint()? != request.expected_repo_identity {
         return Err(stale());
     }
-    let content = stash::stash_file_content(&repo, &request.oid, request.source, &request.path)
+    let content = stash::stash_file_sides(&repo, &request.oid, request.source, &request.path)
         .map_err(repository_error)?;
     if scope.repository(&request.repo)? != repo || RepositoryIdentity::read(&repo)? != identity {
         return Err(stale());

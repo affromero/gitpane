@@ -3,6 +3,11 @@ use std::time::Duration;
 const GITHUB_API_URL: &str = "https://api.github.com/repos/affromero/gitpane/releases/latest";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[derive(serde::Deserialize)]
+struct Release {
+    tag_name: String,
+}
+
 /// Check GitHub for a newer release. Returns `Some(tag)` if a newer version
 /// exists, `None` if current is up-to-date (or on any error — fail silently).
 pub(crate) fn check_latest() -> Option<String> {
@@ -10,6 +15,7 @@ pub(crate) fn check_latest() -> Option<String> {
         ureq::config::Config::builder()
             .timeout_connect(Some(Duration::from_secs(5)))
             .timeout_recv_body(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(15)))
             .build(),
     );
 
@@ -27,14 +33,14 @@ pub(crate) fn check_latest() -> Option<String> {
 }
 
 fn release_update(body: &str, current_version: &str) -> Option<String> {
-    let body: serde_json::Value = serde_json::from_str(body).ok()?;
-    let tag = body.get("tag_name")?.as_str()?;
+    let release: Release = serde_json::from_str(body).ok()?;
+    let tag = release.tag_name.as_str();
 
     let remote = parse_semver(tag)?;
     let local = parse_semver(current_version)?;
 
     if remote > local {
-        Some(tag.trim_start_matches('v').to_string())
+        Some(tag.strip_prefix('v').unwrap_or(tag).to_string())
     } else {
         None
     }
@@ -42,7 +48,7 @@ fn release_update(body: &str, current_version: &str) -> Option<String> {
 
 /// Parse a version string like "v0.2.0" or "0.2.0" into (major, minor, patch).
 fn parse_semver(s: &str) -> Option<(u32, u32, u32)> {
-    let s = s.trim_start_matches('v');
+    let s = s.strip_prefix('v').unwrap_or(s);
     let mut parts = s.splitn(3, '.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;

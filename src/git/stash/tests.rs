@@ -96,6 +96,13 @@ fn two_parent_stash_compares_first_parent_with_combined_saved_tree() {
         stash_file_diff(directory.path(), &oid, StashSource::Tracked, "combined.txt").unwrap(),
         combined.diff
     );
+    let sides =
+        super::stash_file_sides(directory.path(), &oid, StashSource::Tracked, "combined.txt")
+            .unwrap();
+    assert_eq!(sides.file, combined.file);
+    assert_eq!(sides.old, combined.old);
+    assert_eq!(sides.new, combined.new);
+    assert!(sides.diff.is_empty());
     let added = read("added.txt");
     assert_eq!(added.file.status, "A");
     assert_eq!(added.file.old_path, None);

@@ -172,8 +172,7 @@ pub(crate) fn safe_repository_pair(owner: &str, repo: &str) -> bool {
 /// list (e.g. issues disabled on the repo) does not sink the other; only when
 /// both calls fail is an `Err` returned, carrying the first error.
 pub(crate) fn fetch(owner: &str, repo: &str, state: &str) -> Result<GithubData, String> {
-    let issues = fetch_list(owner, repo, false, state, false);
-    let prs = fetch_list(owner, repo, true, state, false);
+    let (issues, prs) = fetch_partial(owner, repo, state);
     match (issues, prs) {
         (Err(e), Err(_)) => Err(e),
         (issues, prs) => Ok(GithubData {
@@ -188,20 +187,18 @@ pub(crate) fn fetch_partial(
     repo: &str,
     state: &str,
 ) -> (Result<Vec<GhItem>, String>, Result<Vec<GhItem>, String>) {
-    (
-        fetch_list(owner, repo, false, state, true),
-        fetch_list(owner, repo, true, state, true),
-    )
+    std::thread::scope(|scope| {
+        let issues = scope.spawn(|| fetch_list(owner, repo, false, state));
+        let prs = fetch_list(owner, repo, true, state);
+        let issues = issues
+            .join()
+            .unwrap_or_else(|_| Err("gh request failed".to_owned()));
+        (issues, prs)
+    })
 }
 
 /// One `gh issue list` / `gh pr list` invocation, parsed into [`GhItem`]s.
-fn fetch_list(
-    owner: &str,
-    repo: &str,
-    is_pr: bool,
-    state: &str,
-    bounded: bool,
-) -> Result<Vec<GhItem>, String> {
+fn fetch_list(owner: &str, repo: &str, is_pr: bool, state: &str) -> Result<Vec<GhItem>, String> {
     let sub = if is_pr { "pr" } else { "issue" };
     // PRs carry `isDraft`; issues do not, so request the field only for PRs.
     let fields = if is_pr {
@@ -210,12 +207,9 @@ fn fetch_list(
         "number,title,state,author,updatedAt,url"
     };
     let repo_arg = format!("{owner}/{repo}");
-    let output = run(
-        &[
-            sub, "list", "-R", &repo_arg, "--state", state, "--limit", "50", "--json", fields,
-        ],
-        bounded,
-    )?;
+    let output = process::run(&[
+        sub, "list", "-R", &repo_arg, "--state", state, "--limit", "50", "--json", fields,
+    ])?;
     let raw: Vec<RawItem> = serde_json::from_slice(&output).map_err(|e| e.to_string())?;
     Ok(raw.into_iter().map(RawItem::into_item).collect())
 }
@@ -223,80 +217,56 @@ fn fetch_list(
 /// Fetch the body and comment thread of one issue/PR by its web URL. `is_pr`
 /// picks the `gh issue view` vs `gh pr view` subcommand; both accept the URL.
 pub(crate) fn fetch_detail(url: &str, is_pr: bool) -> Result<ItemDetail, String> {
-    fetch_detail_with(url, is_pr, false).map(|(detail, _)| detail)
+    fetch_detail_partial(url, is_pr).map(|(detail, _)| detail)
 }
 
 pub(crate) fn fetch_detail_partial(
     url: &str,
     is_pr: bool,
 ) -> Result<(ItemDetail, Option<String>), String> {
-    fetch_detail_with(url, is_pr, true)
-}
-
-fn fetch_detail_with(
-    url: &str,
-    is_pr: bool,
-    bounded: bool,
-) -> Result<(ItemDetail, Option<String>), String> {
     let sub = if is_pr { "pr" } else { "issue" };
-    let output = run(
-        &[
-            sub,
-            "view",
-            url,
-            "--json",
-            "number,title,author,body,comments",
-        ],
-        bounded,
-    )?;
+    let view_args = [
+        sub,
+        "view",
+        url,
+        "--json",
+        "number,title,author,body,comments",
+    ];
+    let (view_output, diff_result) = if is_pr {
+        std::thread::scope(|scope| {
+            let diff_handle = scope.spawn(|| pr_diff(url));
+            let view = process::run(&view_args);
+            let diff = diff_handle
+                .join()
+                .unwrap_or_else(|_| Err("gh request failed".to_owned()));
+            (view, Some(diff))
+        })
+    } else {
+        (process::run(&view_args), None)
+    };
+    let output = view_output?;
     let raw: RawDetail = serde_json::from_slice(&output).map_err(|e| e.to_string())?;
     let mut detail = raw.into_detail();
-    let diff_error = if is_pr {
-        match pr_diff(url, bounded) {
-            Ok(diff) => {
-                detail.diff = diff;
-                None
-            }
-            Err(error) => Some(error),
+    let diff_error = match diff_result {
+        Some(Ok(diff)) => {
+            detail.diff = diff;
+            None
         }
-    } else {
-        None
+        Some(Err(error)) => Some(error),
+        None => None,
     };
     Ok((detail, diff_error))
 }
 
 /// Fetch the optional unified diff for a PR (`gh pr diff <url>`).
-fn pr_diff(url: &str, bounded: bool) -> Result<Option<String>, String> {
-    let output = run(&["pr", "diff", url], bounded)?;
+fn pr_diff(url: &str) -> Result<Option<String>, String> {
+    let output = process::run(&["pr", "diff", url])?;
     let text = String::from_utf8_lossy(&output).to_string();
     if text.trim().is_empty() {
         Ok(None)
     } else {
         Ok(Some(text))
     }
-}
-
-fn run(args: &[&str], bounded: bool) -> Result<Vec<u8>, String> {
-    if bounded {
-        return process::run(args);
-    }
-    let output = Command::new("gh").args(args).output().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            "gh is not installed or not on PATH".to_owned()
-        } else {
-            e.to_string()
-        }
-    })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(stderr
-            .lines()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or("gh failed")
-            .trim()
-            .to_owned());
-    }
-    Ok(output.stdout)
 }
 
 #[derive(Deserialize)]
@@ -353,11 +323,14 @@ fn rollup_state(checks: &[RawCheck]) -> Option<CheckState> {
     for c in checks {
         if let Some(state) = c.state.as_deref() {
             // Legacy StatusContext.
-            match state.to_ascii_uppercase().as_str() {
-                "FAILURE" | "ERROR" => return Some(CheckState::Failure),
-                "PENDING" | "EXPECTED" => any_pending = true,
-                "SUCCESS" => any_success = true,
-                _ => {}
+            if state.eq_ignore_ascii_case("FAILURE") || state.eq_ignore_ascii_case("ERROR") {
+                return Some(CheckState::Failure);
+            } else if state.eq_ignore_ascii_case("PENDING")
+                || state.eq_ignore_ascii_case("EXPECTED")
+            {
+                any_pending = true;
+            } else if state.eq_ignore_ascii_case("SUCCESS") {
+                any_success = true;
             }
         } else {
             // Modern CheckRun: not COMPLETED means it is still running.
@@ -369,18 +342,17 @@ fn rollup_state(checks: &[RawCheck]) -> Option<CheckState> {
                 any_pending = true;
                 continue;
             }
-            match c
-                .conclusion
-                .as_deref()
-                .unwrap_or("")
-                .to_ascii_uppercase()
-                .as_str()
+            let conclusion = c.conclusion.as_deref().unwrap_or("");
+            if conclusion.eq_ignore_ascii_case("FAILURE")
+                || conclusion.eq_ignore_ascii_case("ERROR")
+                || conclusion.eq_ignore_ascii_case("TIMED_OUT")
+                || conclusion.eq_ignore_ascii_case("STARTUP_FAILURE")
+                || conclusion.eq_ignore_ascii_case("ACTION_REQUIRED")
+                || conclusion.eq_ignore_ascii_case("CANCELLED")
             {
-                "FAILURE" | "ERROR" | "TIMED_OUT" | "STARTUP_FAILURE" | "ACTION_REQUIRED"
-                | "CANCELLED" => return Some(CheckState::Failure),
-                "SUCCESS" => any_success = true,
-                // NEUTRAL / SKIPPED / STALE / unknown: not blocking, not counted.
-                _ => {}
+                return Some(CheckState::Failure);
+            } else if conclusion.eq_ignore_ascii_case("SUCCESS") {
+                any_success = true;
             }
         }
     }

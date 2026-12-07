@@ -237,7 +237,7 @@ mod tests {
             "app::launch::tests::configured_file_open_passes_file_to_editor_with_directory_cwd",
             "app::launch::tests::placement_picker_preserves_file_target_and_directory_cwd",
             "git::process::tests::run_git_op_capturing_registers_and_unregisters",
-            "git::status::tests_refs::query_status_detects_commit_in_linked_worktree",
+            "git::status::tests::refs::query_status_detects_commit_in_linked_worktree",
             "watcher::tests::watch_dirs_respects_gitignore",
         ];
         // Every injected path refers to this sacrificial repository. Even a

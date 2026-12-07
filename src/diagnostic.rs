@@ -152,15 +152,16 @@ pub(crate) fn render(
     );
     out.push('\n');
 
+    let missing_roots = config.missing_roots();
     push_line(&mut out, "workspace:");
     push_line(&mut out, &format!("  repos_discovered: {}", repos.len()));
     push_line(
         &mut out,
-        &format!("  missing_roots: {}", format_paths(&config.missing_roots())),
+        &format!("  missing_roots: {}", format_paths(&missing_roots)),
     );
     out.push('\n');
 
-    let warnings = warnings(config, repos, shadowed_configs, runtime);
+    let warnings = warnings(config, repos, shadowed_configs, &missing_roots, runtime);
     push_line(&mut out, "warnings:");
     if warnings.is_empty() {
         push_line(&mut out, "  none");
@@ -177,6 +178,7 @@ fn warnings(
     config: &Config,
     repos: &[PathBuf],
     shadowed_configs: &[PathBuf],
+    missing_roots: &[PathBuf],
     runtime: RuntimeInfo<'_>,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
@@ -228,7 +230,7 @@ fn warnings(
         ));
     }
 
-    for root in config.missing_roots() {
+    for root in missing_roots {
         warnings.push(format!("root_dir does not exist: {}", root.display()));
     }
 

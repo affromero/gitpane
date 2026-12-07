@@ -23,18 +23,14 @@ fn capture(command: &mut Command, timeout: Duration) -> Result<Vec<u8>, String> 
         .env("GH_PAGER", "cat")
         .env("PAGER", "cat")
         .env("NO_COLOR", "1");
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    let mut child = command.spawn().map_err(|error| {
+    let mut child = crate::git::process::spawn_killable(command).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             "gh is not installed or not on PATH".to_owned()
         } else {
             format!("could not start gh: {error}")
         }
     })?;
+    let pid = child.id() as i32;
     let (sender, receiver) = mpsc::channel();
     for (index, pipe, limit) in [
         (
@@ -78,13 +74,15 @@ fn capture(command: &mut Command, timeout: Duration) -> Result<Vec<u8>, String> 
                 Err(error) => break Err(format!("could not wait for gh: {error}")),
             }
         }
-        if let (Some(status), Some(stdout), Some(stderr)) =
-            (status, outputs[0].as_ref(), outputs[1].as_ref())
+        if let Some(status) = status
+            && outputs[0].is_some()
+            && outputs[1].is_some()
         {
             if status.success() {
-                break Ok(stdout.clone());
+                break Ok(outputs[0].take().expect("stdout checked"));
             }
-            let stderr = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+            let stderr = outputs[1].take().expect("stderr checked");
+            let stderr = String::from_utf8_lossy(&stderr).to_ascii_lowercase();
             let message = if stderr.contains("auth")
                 || stderr.contains("login")
                 || stderr.contains("token")
@@ -95,20 +93,33 @@ fn capture(command: &mut Command, timeout: Duration) -> Result<Vec<u8>, String> 
             };
             break Err(message.to_owned());
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             break Err("gh request timed out".to_owned());
         }
-        std::thread::sleep(Duration::from_millis(10));
+        if outputs[0].is_none() || outputs[1].is_none() {
+            match receiver.recv_timeout(remaining.min(Duration::from_millis(20))) {
+                Ok((index, result)) => match result {
+                    Ok(bytes)
+                        if bytes.len() <= if index == 0 { MAX_STDOUT } else { MAX_STDERR } =>
+                    {
+                        outputs[index] = Some(bytes);
+                    }
+                    Ok(_) => break 'wait Err("gh output exceeded the size limit".to_owned()),
+                    Err(error) => break 'wait Err(format!("could not read gh output: {error}")),
+                },
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {}
+            }
+        } else {
+            std::thread::sleep(remaining.min(Duration::from_millis(5)));
+        }
     };
     if result.is_err() {
-        #[cfg(unix)]
-        unsafe {
-            libc::killpg(child.id() as i32, libc::SIGKILL);
-        }
-        #[cfg(not(unix))]
-        let _ = child.kill();
+        crate::git::process::kill_process_group(&mut child);
         let _ = child.wait();
     }
+    crate::git::process::unregister_killable_pid(pid);
     result
 }
 

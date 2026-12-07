@@ -150,16 +150,23 @@ pub(crate) fn discover_repos(config: &Config) -> Vec<PathBuf> {
         if !root.exists() {
             continue;
         }
-        for entry in WalkDir::new(root)
+        let mut iter = WalkDir::new(root)
             .max_depth(config.scan_depth)
             .follow_links(false)
-            .into_iter()
+            .into_iter();
+        while let Some(entry) = iter.next() {
+            let Ok(entry) = entry else { continue };
+            if !entry.file_type().is_dir() {
+                continue;
+            }
+            let name = entry.file_name();
             // Don't descend into the repo tool's own metadata (`<root>/.repo`).
             // Its gitdirs under `.repo/projects/` are not `.git` entries, but
             // `.repo/manifests/.git` is a symlink that would otherwise match.
-            .filter_entry(|e| e.file_name() != ".repo")
-            .filter_map(|e| e.ok())
-        {
+            if name == ".repo" {
+                iter.skip_current_dir();
+                continue;
+            }
             // The walk only ever promotes a real `.git` *directory*. A `.git`
             // symlink or `gitdir:` pointer file belongs to something that
             // already has an owner: a linked worktree (which gitpane creates
@@ -167,20 +174,34 @@ pub(crate) fn discover_repos(config: &Config) -> Vec<PathBuf> {
             // nested under its parent), a submodule (which the parent repo
             // renders inline), or a repo-workspace project. Those reach the
             // list through `pinned_repos` or `.repo/project.list` instead.
-            if entry.file_name() == ".git"
-                && entry.file_type().is_dir()
-                && is_real_git_dir(entry.path())
-            {
-                let repo_path = entry
-                    .path()
-                    .parent()
-                    .unwrap()
-                    .canonicalize()
-                    .unwrap_or_else(|_| entry.path().parent().unwrap().to_path_buf());
+            if name == ".git" {
+                if is_real_git_dir(entry.path()) {
+                    let repo_path = entry
+                        .path()
+                        .parent()
+                        .unwrap()
+                        .canonicalize()
+                        .unwrap_or_else(|_| entry.path().parent().unwrap().to_path_buf());
 
-                if !is_excluded(&repo_path, config) && seen.insert(repo_path.clone()) {
-                    repos.push(repo_path);
+                    if !is_excluded(&repo_path, config) && seen.insert(repo_path.clone()) {
+                        repos.push(repo_path);
+                    }
                 }
+                // Never descend into `.git/` internals (`objects/`, `refs/`, etc.).
+                iter.skip_current_dir();
+                continue;
+            }
+            // Skip entire subtrees whose directory name matches an exact
+            // non-`path:` exclusion pattern (every descendant under it would
+            // match `path_str.contains(pattern)` anyway).
+            if entry.depth() > 0
+                && let Some(dir_name) = name.to_str()
+                && config
+                    .excluded_repos
+                    .iter()
+                    .any(|p| !p.is_empty() && !p.starts_with("path:") && p == dir_name)
+            {
+                iter.skip_current_dir();
             }
         }
 
@@ -191,12 +212,7 @@ pub(crate) fn discover_repos(config: &Config) -> Vec<PathBuf> {
 
     // Pinning controls persistence, not position: `App::sort_repos` owns the
     // final order, so pinned repos sort like every other row here.
-    repos.sort_by(|a, b| {
-        a.file_name()
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .cmp(&b.file_name().unwrap_or_default().to_ascii_lowercase())
-    });
+    repos.sort_by_cached_key(|path| path.file_name().unwrap_or_default().to_ascii_lowercase());
 
     repos
 }
@@ -311,6 +327,32 @@ mod tests {
         let repos = discover_repos(&config);
         assert_eq!(repos.len(), 1);
         assert!(repos[0].ends_with("good-repo"));
+    }
+
+    #[test]
+    fn test_discover_prunes_excluded_subtrees_and_dot_git_internals_without_skipping_siblings() {
+        let tmp = TempDir::new().unwrap();
+        let good = make_repo(tmp.path(), "good-repo");
+        // Nested phantom/real `.git` inside `.git/` must not be visited or drop siblings.
+        make_repo(&good.join(".git"), "nested-inside-git");
+        // Excluded directory containing a nested repo must be skipped cleanly without
+        // affecting sibling directories.
+        make_repo(&tmp.path().join("node_modules"), "nested-excluded");
+        make_repo(tmp.path(), "sibling-repo");
+
+        let config = Config {
+            root_dirs: vec![tmp.path().to_path_buf()],
+            excluded_repos: vec!["node_modules".into()],
+            scan_depth: 4,
+            ..Config::default()
+        };
+
+        let repos = discover_repos(&config);
+        let names: Vec<String> = repos
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .collect();
+        assert_eq!(names, ["good-repo", "sibling-repo"]);
     }
 
     #[test]

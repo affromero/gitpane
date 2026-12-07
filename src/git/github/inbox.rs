@@ -6,7 +6,7 @@ use color_eyre::eyre::{bail, eyre};
 use git2::Repository;
 use serde::Deserialize;
 
-use super::{fetch_detail, parse_github_owner_repo, process, safe_repository_pair};
+use super::{parse_github_owner_repo, process, safe_repository_pair};
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PullRequest {
@@ -32,7 +32,12 @@ struct RemoteRepository {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Head {
+struct InspectResponse {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
     head_ref_name: String,
     head_repository: Option<HeadRepository>,
     head_repository_owner: Option<Owner>,
@@ -93,12 +98,21 @@ pub(crate) fn list(paths: &[PathBuf], reviews: bool) -> Result<Vec<PullRequest>,
     Ok(rows)
 }
 
-fn has_remote(repo: &Repository, target: &str) -> bool {
+fn has_any_remote(repo: &Repository, targets: &[&str]) -> bool {
     repo.remotes().is_ok_and(|names| {
         names
             .iter()
             .filter_map(|name| name.ok().flatten())
-            .any(|name| remote_matches(repo, name, target))
+            .any(|name| {
+                repo.find_remote(name)
+                    .ok()
+                    .and_then(|remote| parse_github_owner_repo(remote.url().ok()?))
+                    .is_some_and(|(owner, repo_name)| {
+                        targets
+                            .iter()
+                            .any(|target| slug_matches(&owner, &repo_name, target))
+                    })
+            })
     })
 }
 
@@ -106,7 +120,13 @@ fn remote_matches(repo: &Repository, name: &str, target: &str) -> bool {
     repo.find_remote(name)
         .ok()
         .and_then(|remote| parse_github_owner_repo(remote.url().ok()?))
-        .is_some_and(|(owner, repo)| format!("{owner}/{repo}").eq_ignore_ascii_case(target))
+        .is_some_and(|(owner, repo_name)| slug_matches(&owner, &repo_name, target))
+}
+
+fn slug_matches(owner: &str, repo: &str, target: &str) -> bool {
+    target.split_once('/').is_some_and(|(t_owner, t_repo)| {
+        owner.eq_ignore_ascii_case(t_owner) && repo.eq_ignore_ascii_case(t_repo)
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -124,25 +144,25 @@ pub(crate) fn inspect(paths: &[PathBuf], base: &str, number: u64) -> Result<Prev
         bail!("Expected a GitHub OWNER/REPO and positive PR number");
     }
     let url = format!("https://github.com/{base}/pull/{number}");
-    let detail = fetch_detail(&url, true).map_err(|error| eyre!("{error}"))?;
     let bytes = process::run(&[
         "pr",
         "view",
         &url,
-        "--json=headRefName,headRepository,headRepositoryOwner",
+        "--json=title,body,headRefName,headRepository,headRepositoryOwner",
     ])
     .map_err(|error| eyre!("{error}"))?;
-    let head: Head = serde_json::from_slice(&bytes)?;
+    let inspected: InspectResponse = serde_json::from_slice(&bytes)?;
     let mut preview = Preview {
-        title: detail.title,
-        body: detail.body,
+        title: inspected.title,
+        body: inspected.body,
         targets: Vec::new(),
     };
-    let (Some(repo), Some(owner)) = (head.head_repository, head.head_repository_owner) else {
+    let (Some(repo), Some(owner)) = (inspected.head_repository, inspected.head_repository_owner)
+    else {
         return Ok(preview);
     };
     let remote = format!("{}/{}", owner.login, repo.name);
-    let matches = matching_worktrees(paths, base, &remote, &head.head_ref_name);
+    let matches = matching_worktrees(paths, base, &remote, &inspected.head_ref_name);
     let panes = crate::session::liveness::tmux_pane_sessions();
     for path in matches {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
@@ -159,7 +179,7 @@ fn matching_worktrees(paths: &[PathBuf], base: &str, remote: &str, branch: &str)
         let Ok(repo) = Repository::open(path) else {
             continue;
         };
-        if !has_remote(&repo, base) && !has_remote(&repo, remote) {
+        if !has_any_remote(&repo, &[base, remote]) {
             continue;
         }
         let Ok(names) = repo.worktrees() else {

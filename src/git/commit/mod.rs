@@ -1,6 +1,5 @@
 //! Commit changes in the checkout shown in the Changes panel.
 
-use std::io::Write;
 use std::path::Path;
 use std::process::Output;
 use std::time::Duration;
@@ -27,38 +26,56 @@ pub(crate) fn commit(path: &Path, message: &str, stage_all: bool) -> Result<Comm
     } else if !staged {
         return Ok(CommitOutcome::NothingStaged);
     }
-    // A message may start with `-` or outgrow an argument, so pass a file.
-    let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
-    file.write_all(message.as_bytes())
-        .and_then(|()| file.flush())
-        .map_err(|e| e.to_string())?;
-    let message_path = file.path().to_string_lossy().into_owned();
-    git(path, &["commit", "-F", &message_path])?;
-    let summary = git(path, &["log", "-1", "--format=%h %s"])?;
-    Ok(CommitOutcome::Committed(summary.trim().to_owned()))
+    // A message may start with `-` or outgrow an argument, so feed it over stdin.
+    git_with_stdin(path, &["commit", "-F", "-"], message.as_bytes())?;
+    let summary = head_summary(path)?;
+    Ok(CommitOutcome::Committed(summary))
 }
 
 fn has_staged_changes(path: &Path) -> Result<bool, String> {
-    let output = run_git(
-        path,
-        &[
-            "diff",
-            "--cached",
-            "--quiet",
-            "--no-ext-diff",
-            "--ignore-submodules=none",
-            "--",
-        ],
-    )?;
-    match output.status.code() {
-        Some(0) => Ok(false),
-        Some(1) => Ok(true),
-        _ => Err(failure_text(&output)),
+    let repo = git2::Repository::open(path).map_err(|e| format!("git diff: {e}"))?;
+    let head_tree = match repo.head() {
+        Ok(head) => Some(head.peel_to_tree().map_err(|e| format!("git diff: {e}"))?),
+        Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
+        Err(error) => return Err(format!("git diff: {error}")),
+    };
+    let mut opts = git2::DiffOptions::new();
+    opts.ignore_submodules(false).include_typechange(true);
+    let diff = repo
+        .diff_tree_to_index(head_tree.as_ref(), None, Some(&mut opts))
+        .map_err(|e| format!("git diff: {e}"))?;
+    Ok(diff.deltas().len() > 0)
+}
+
+fn head_summary(path: &Path) -> Result<String, String> {
+    let repo = git2::Repository::open(path).map_err(|e| format!("git log: {e}"))?;
+    let commit = repo
+        .head()
+        .and_then(|head| head.peel_to_commit())
+        .map_err(|e| format!("git log: {e}"))?;
+    let short_buf = commit
+        .as_object()
+        .short_id()
+        .map_err(|e| format!("git log: {e}"))?;
+    let short = short_buf.as_str().unwrap_or("");
+    let subject = commit.summary().ok().flatten().unwrap_or("").trim();
+    if subject.is_empty() {
+        Ok(short.to_owned())
+    } else {
+        Ok(format!("{short} {subject}"))
     }
 }
 
 fn git(path: &Path, args: &[&str]) -> Result<String, String> {
-    let output = run_git(path, args)?;
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let output = crate::git::process::run_git_op_noninteractive(path, &args, COMMIT_TIMEOUT)
+        .map_err(|error| {
+            format!(
+                "git {}: {}",
+                args[0],
+                crate::git::describe_spawn_error(&error)
+            )
+        })?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
@@ -66,15 +83,21 @@ fn git(path: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
-fn run_git(path: &Path, args: &[&str]) -> Result<Output, String> {
+fn git_with_stdin(path: &Path, args: &[&str], input: &[u8]) -> Result<String, String> {
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
-    crate::git::process::run_git_op_noninteractive(path, &args, COMMIT_TIMEOUT).map_err(|error| {
-        format!(
-            "git {}: {}",
-            args[0],
-            crate::git::describe_spawn_error(&error)
-        )
-    })
+    let output = crate::git::process::run_git_op_with_stdin(path, &args, input, COMMIT_TIMEOUT)
+        .map_err(|error| {
+            format!(
+                "git {}: {}",
+                args[0],
+                crate::git::describe_spawn_error(&error)
+            )
+        })?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(failure_text(&output))
+    }
 }
 
 /// Git prints `nothing to commit` on stdout and hooks use either stream, so a
