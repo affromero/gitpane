@@ -65,12 +65,7 @@ impl App {
                 }
                 Ok(o) => {
                     guard.complete();
-                    let stderr = String::from_utf8_lossy(&o.stderr);
-                    let first_line = stderr
-                        .lines()
-                        .find(|l| !l.trim().is_empty())
-                        .unwrap_or("unknown error")
-                        .trim();
+                    let first_line = first_stderr_line(&o.stderr, "unknown error");
                     let _ = tx.send(Action::Error(format!(
                         "git {} failed: {}",
                         args.join(" "),
@@ -221,7 +216,7 @@ impl App {
                     .as_ref()
                     .is_some_and(|tree| tree.repo_id == *id)
                 {
-                    self.refresh_active_worktree();
+                    self.refresh_active_worktree(false);
                 }
             }
             Err(error) => self.action_tx.send(Action::Error(error.to_string()))?,
@@ -549,23 +544,26 @@ impl App {
     /// Park a launch and open the placement picker (`placement = "ask"`), listing
     /// tmux windows as right-of/below targets, or herdr tabs/splits under herdr.
     fn start_placement_picker(&mut self, request: PendingLaunch) {
-        if self.mux == crate::session::env::Multiplexer::HerdrApp {
-            self.start_herdr_placement_picker(
-                request,
-                crate::session::herdr_app::placement_choices,
-            );
-            return;
-        }
-        let choices = match self.mux {
-            crate::session::env::Multiplexer::Herdr => {
-                crate::session::launcher::herdr_placement_choices()
+        match self.mux {
+            crate::session::env::Multiplexer::HerdrApp => {
+                self.start_herdr_placement_picker(
+                    request,
+                    crate::session::herdr_app::placement_choices,
+                );
             }
-            _ => crate::session::launcher::placement_choices(
-                &crate::session::launcher::tmux_windows(),
-            ),
-        };
-        self.pending_pick = Some(PendingPick::Launch(request));
-        self.picker.show("Open where?", choices);
+            crate::session::env::Multiplexer::Herdr => {
+                let choices = crate::session::launcher::herdr_placement_choices();
+                self.pending_pick = Some(PendingPick::Launch(request));
+                self.picker.show("Open where?", choices);
+            }
+            _ => {
+                self.start_herdr_placement_picker(request, || {
+                    Ok(crate::session::launcher::placement_choices(
+                        &crate::session::launcher::tmux_windows(),
+                    ))
+                });
+            }
+        }
     }
 
     fn start_herdr_placement_picker(
@@ -680,12 +678,7 @@ impl App {
                 match output {
                     Ok(o) if o.status.success() => {}
                     Ok(o) => {
-                        let stderr = String::from_utf8_lossy(&o.stderr);
-                        let first = stderr
-                            .lines()
-                            .find(|l| !l.trim().is_empty())
-                            .unwrap_or("herdr failed")
-                            .trim();
+                        let first = first_stderr_line(&o.stderr, "herdr failed");
                         let _ = tx.send(Action::Error(format!("goto failed: {first}")));
                     }
                     Err(e) => {
@@ -725,12 +718,7 @@ impl App {
             match output {
                 Ok(o) if o.status.success() => {}
                 Ok(o) => {
-                    let stderr = String::from_utf8_lossy(&o.stderr);
-                    let first = stderr
-                        .lines()
-                        .find(|l| !l.trim().is_empty())
-                        .unwrap_or("command failed")
-                        .trim();
+                    let first = first_stderr_line(&o.stderr, "command failed");
                     let _ = tx.send(Action::Error(format!("goto failed: {first}")));
                 }
                 Err(e) => {
@@ -800,6 +788,8 @@ impl App {
             repo_id: repo_id.clone(),
             display_name: display_name.clone(),
             submodules: Vec::new(),
+            last_status: None,
+            refresh_in_flight: true,
         });
         // Clear the file list while loading (parent repo_id for resolve_index).
         self.file_list
@@ -808,59 +798,82 @@ impl App {
 
         let tx = self.action_tx.clone();
         let sub_cfg = self.config.submodules.clone();
-        tokio::task::spawn_blocking(move || {
-            match crate::git::status::query_status(&path, &sub_cfg) {
-                Ok(s) => {
-                    let _ = tx.send(Action::WorktreeFilesLoaded {
-                        repo_id,
-                        worktree_path: path,
-                        name: display_name,
-                        files: s.files,
-                        submodules: s.submodules,
-                    });
+        let sem = self.poll_semaphore.clone();
+        tokio::spawn(async move {
+            let _permit = sem.acquire().await;
+            let guard = WorktreeRefreshGuard::new(path.clone(), tx.clone());
+            tokio::task::spawn_blocking(move || {
+                match crate::git::status::query_status(&path, &sub_cfg) {
+                    Ok(s) => {
+                        guard.complete();
+                        let _ = tx.send(Action::WorktreeFilesLoaded {
+                            repo_id,
+                            worktree_path: path,
+                            name: display_name,
+                            status: Box::new(s),
+                        });
+                    }
+                    Err(e) => {
+                        drop(guard);
+                        let _ = tx.send(Action::Error(format!("Status query: {}", e)));
+                    }
                 }
-                Err(e) => {
-                    let _ = tx.send(Action::Error(format!("Status query: {}", e)));
-                }
-            }
+            })
+            .await
         });
     }
 
-    /// If a worktree is the active selection, refresh its graph and re-query
-    /// its files so the changes panel updates live. Used by the local poll and
-    /// after a git op completes on the worktree's parent repo (the parent
-    /// status query updates the list row's ahead/behind, but the changes panel
-    /// for a worktree is fed only by `WorktreeFilesLoaded`).
-    pub(super) fn refresh_active_worktree(&mut self) {
-        let Some(aw) = self.active_worktree.clone() else {
+    /// If a worktree is the active selection, re-query its status so the
+    /// changes panel and graph stay live without rebuilding unchanged graphs.
+    pub(super) fn refresh_active_worktree(&mut self, force_graph: bool) {
+        let Some(aw) = self.active_worktree.as_mut() else {
             return;
         };
-        // Refresh the graph from the worktree so new commits appear live.
-        // Bypass the cache: this runs on the local poll and after git ops on
-        // the parent, so it must read current on-disk state. While a commit
-        // detail is open the reload is deferred until it closes, so drop the
-        // cached snapshot for the worktree path now — otherwise the deferred
-        // `reload_graph` would resurrect the stale rows from cache.
-        self.git_graph.invalidate_repo(&aw.path);
-        if self.git_graph.has_detail() {
-            self.git_graph.set_needs_reload();
-        } else {
-            self.git_graph
-                .force_reload_repo(aw.path.clone(), &aw.display_name);
+        if force_graph {
+            self.git_graph.invalidate_repo(&aw.path);
+            if self.git_graph.has_detail() {
+                self.git_graph.set_needs_reload();
+            } else {
+                self.git_graph
+                    .force_reload_repo(aw.path.clone(), &aw.display_name);
+            }
         }
+        if aw.refresh_in_flight {
+            return;
+        }
+        aw.refresh_in_flight = true;
+        let path = aw.path.clone();
+        let repo_id = aw.repo_id.clone();
+        let display_name = aw.display_name.clone();
 
         let tx = self.action_tx.clone();
         let sub_cfg = self.config.submodules.clone();
-        tokio::task::spawn_blocking(move || {
-            if let Ok(s) = crate::git::status::query_status(&aw.path, &sub_cfg) {
-                let _ = tx.send(Action::WorktreeFilesLoaded {
-                    repo_id: aw.repo_id,
-                    worktree_path: aw.path,
-                    name: aw.display_name,
-                    files: s.files,
-                    submodules: s.submodules,
-                });
-            }
+        let sem = self.poll_semaphore.clone();
+        tokio::spawn(async move {
+            let _permit = sem.acquire().await;
+            let guard = WorktreeRefreshGuard::new(path.clone(), tx.clone());
+            tokio::task::spawn_blocking(move || {
+                match crate::git::status::query_status(&path, &sub_cfg) {
+                    Ok(s) => {
+                        guard.complete();
+                        let _ = tx.send(Action::WorktreeFilesLoaded {
+                            repo_id,
+                            worktree_path: path,
+                            name: display_name,
+                            status: Box::new(s),
+                        });
+                    }
+                    Err(e) => {
+                        tracing::debug!(
+                            "Active worktree status poll failed for {}: {}",
+                            path.display(),
+                            e
+                        );
+                        drop(guard);
+                    }
+                }
+            })
+            .await
         });
     }
 }

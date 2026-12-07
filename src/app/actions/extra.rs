@@ -15,6 +15,54 @@ impl App {
             return Ok(());
         }
         match action {
+            Action::WorktreeFilesLoaded {
+                ref repo_id,
+                ref worktree_path,
+                ref name,
+                ref status,
+            } => {
+                // Only apply if this worktree is still selected
+                if self
+                    .active_worktree
+                    .as_ref()
+                    .is_some_and(|aw| aw.path == *worktree_path && aw.repo_id == *repo_id)
+                {
+                    let graph_changed = graph_status_changed(
+                        self.active_worktree
+                            .as_ref()
+                            .and_then(|aw| aw.last_status.as_ref()),
+                        status,
+                        self.git_graph.graph_options.branch_filter,
+                    );
+                    if let Some(active) = self.active_worktree.as_mut() {
+                        active.refresh_in_flight = false;
+                        active.submodules.clone_from(&status.submodules);
+                        active.last_status = Some((**status).clone());
+                    }
+                    self.file_list
+                        .set_files(status.files.clone(), name, repo_id.clone());
+                    if let Some(action) = self.file_list.refresh_diff() {
+                        self.action_tx.send(action)?;
+                    }
+                    if graph_changed {
+                        self.git_graph.invalidate_repo(worktree_path);
+                        if self.git_graph.has_detail() {
+                            self.git_graph.set_needs_reload();
+                        } else {
+                            self.git_graph.load_repo(worktree_path.clone(), name);
+                        }
+                    }
+                }
+            }
+            Action::WorktreeRefreshDone(ref worktree_path) => {
+                if let Some(active) = self
+                    .active_worktree
+                    .as_mut()
+                    .filter(|aw| aw.path == *worktree_path)
+                {
+                    active.refresh_in_flight = false;
+                }
+            }
             Action::RepoStatusUpdated { ref id, ref status } => {
                 self.pending_status.remove(id);
                 self.last_refresh.insert(id.clone(), Instant::now());
@@ -414,7 +462,7 @@ impl App {
                     .as_ref()
                     .is_some_and(|aw| aw.repo_id == *id)
                 {
-                    self.refresh_active_worktree();
+                    self.refresh_active_worktree(false);
                 }
             }
             Action::ShowDiff(ref id, ref file_path) => {
@@ -751,6 +799,14 @@ impl App {
                 self.github_selection_settled(generation);
             }
             Action::WorkflowLoaded(generation, page) => self.workflow_loaded(generation, page),
+            Action::GitHubRemoteResolved {
+                repo_id,
+                gh_available,
+                owner_repo,
+                force,
+            } => {
+                self.github_remote_resolved(repo_id, gh_available, owner_repo, force);
+            }
             Action::GitHubFetched {
                 repo_id,
                 generation,
@@ -839,13 +895,19 @@ impl App {
                         // persisted field.
                         self.config.runtime_theme_override = None;
                         self.config.theme_name = name.clone();
+                        let prev_pinned = self.config.pinned_repos.clone();
+                        let prev_excluded = self.config.excluded_repos.clone();
                         if let Err(e) = self.config.save() {
                             tracing::warn!("failed to persist theme: {e}");
                             self.error_message =
                                 Some((format!("save failed: {e}"), Instant::now()));
                         } else {
                             self.success_message = Some((format!("theme: {name}"), Instant::now()));
-                            self.handle_repo_admin(Action::DiscoverNewRepos)?;
+                            if self.config.pinned_repos != prev_pinned
+                                || self.config.excluded_repos != prev_excluded
+                            {
+                                self.handle_repo_admin(Action::DiscoverNewRepos)?;
+                            }
                         }
                     }
                     Err(e) => {

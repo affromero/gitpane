@@ -56,6 +56,8 @@ pub(super) struct GithubState {
     /// `origin` parsed to `(owner, repo)`; `None` = not a github.com repo.
     owner_repo: Option<(String, String)>,
     remote_checked_at: Option<Instant>,
+    remote_checking: bool,
+    gh_missing: bool,
     snapshots: HashMap<GithubStateFilter, GithubSnapshot>,
 }
 
@@ -214,16 +216,21 @@ impl App {
     /// feature is off, `gh` is absent, a fetch is already in flight, the data is
     /// still fresh, or the repo has no github.com origin.
     pub(super) fn request_github(&mut self, force: bool) {
-        if !self.config.github.enabled || !github::gh_available() {
+        if !self.config.github.enabled {
             return;
         }
         let Some((id, path, _)) = self.github_target() else {
             return;
         };
-        let filter = self.github_state_filter;
         let now = Instant::now();
         let entry = self.github_cache.entry(id.clone()).or_default();
+        if entry.gh_missing && !force {
+            return;
+        }
         if entry.owner_repo.is_none() {
+            if entry.remote_checking {
+                return;
+            }
             if !force
                 && entry
                     .remote_checked_at
@@ -231,14 +238,62 @@ impl App {
             {
                 return;
             }
-            entry.owner_repo = github::github_owner_repo(&path);
-            entry.remote_checked_at = Some(now);
+            entry.remote_checking = true;
+            let tx = self.action_tx.clone();
+            tokio::task::spawn_blocking(move || {
+                let gh_available = github::gh_available();
+                let owner_repo = if gh_available {
+                    github::github_owner_repo(&path)
+                } else {
+                    None
+                };
+                let _ = tx.send(Action::GitHubRemoteResolved {
+                    repo_id: id,
+                    gh_available,
+                    owner_repo,
+                    force,
+                });
+            });
+            return;
         }
         let Some((owner, repo)) = entry.owner_repo.clone() else {
-            // Not a github.com repo: record the attempt so we don't re-probe the
-            // remote on every settle, and never spawn `gh`.
             return;
         };
+        self.spawn_github_fetch(id, owner, repo, force);
+    }
+
+    pub(super) fn github_remote_resolved(
+        &mut self,
+        repo_id: RepoId,
+        gh_available: bool,
+        owner_repo: Option<(String, String)>,
+        force: bool,
+    ) {
+        let now = Instant::now();
+        let entry = self.github_cache.entry(repo_id.clone()).or_default();
+        entry.remote_checking = false;
+        entry.gh_missing = !gh_available;
+        entry.remote_checked_at = Some(now);
+        entry.owner_repo = owner_repo.clone();
+        if !gh_available {
+            if self.github_target().map(|t| t.0) == Some(repo_id) {
+                self.refresh_github_panel();
+            }
+            return;
+        }
+        let Some((owner, repo)) = owner_repo else {
+            if self.github_target().map(|t| t.0) == Some(repo_id) {
+                self.refresh_github_panel();
+            }
+            return;
+        };
+        self.spawn_github_fetch(repo_id, owner, repo, force);
+    }
+
+    fn spawn_github_fetch(&mut self, id: RepoId, owner: String, repo: String, force: bool) {
+        let filter = self.github_state_filter;
+        let now = Instant::now();
+        let entry = self.github_cache.entry(id.clone()).or_default();
         let Some(generation) = entry.begin_request(filter, force, now) else {
             return;
         };
@@ -304,17 +359,12 @@ impl App {
         let Some((id, _, name)) = self.github_target() else {
             return;
         };
-        // No `gh` means no fetch will ever populate the cache; say so plainly
-        // instead of a "Loading…" that never resolves (only visible if the user
-        // force-opens the panel, since auto-show needs a non-zero count).
-        if !github::gh_available() {
-            self.github_panel
-                .set_error(&name, "gh CLI not found on PATH".to_string());
-            return;
-        }
         let label = self.github_state_filter.label();
         match self.github_cache.get(&id) {
             None => self.github_panel.set_loading(&name),
+            Some(s) if s.gh_missing => self
+                .github_panel
+                .set_error(&name, "gh CLI not found on PATH".to_string()),
             Some(s) if s.owner_repo.is_none() && s.remote_checked_at.is_some() => {
                 self.github_panel.set_not_github(&name)
             }

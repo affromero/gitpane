@@ -111,6 +111,45 @@ impl Drop for GitOpGuard {
     }
 }
 
+/// RAII guard for active-worktree status polls so errors or panics clear `refresh_in_flight`.
+pub(super) struct WorktreeRefreshGuard {
+    path: std::path::PathBuf,
+    tx: UnboundedSender<Action>,
+    completed: bool,
+}
+
+impl WorktreeRefreshGuard {
+    pub(super) fn new(path: std::path::PathBuf, tx: UnboundedSender<Action>) -> Self {
+        Self {
+            path,
+            tx,
+            completed: false,
+        }
+    }
+
+    pub(super) fn complete(mut self) {
+        self.completed = true;
+    }
+}
+
+impl Drop for WorktreeRefreshGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            let _ = self.tx.send(Action::WorktreeRefreshDone(self.path.clone()));
+        }
+    }
+}
+
+/// First non-empty line of stderr, falling back to `default`.
+pub(super) fn first_stderr_line<'a>(stderr: &'a [u8], default: &'a str) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    text.lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or(default)
+        .trim()
+        .to_string()
+}
+
 /// Simple base64 encoder for OSC 52 clipboard
 pub(super) fn base64_encode(data: &[u8]) -> String {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

@@ -53,7 +53,10 @@ mod tests;
 pub(crate) mod workflow;
 
 pub(crate) use guards::mutating_git_ops;
-use guards::{GitOpGuard, MUTATING_GIT_OPS, StatusGuard, WatcherSlot, base64_encode};
+use guards::{
+    GitOpGuard, MUTATING_GIT_OPS, StatusGuard, WatcherSlot, WorktreeRefreshGuard, base64_encode,
+    first_stderr_line,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FocusPanel {
@@ -223,6 +226,8 @@ struct ActiveWorktree {
     repo_id: RepoId,
     display_name: String,
     submodules: Vec<crate::git::status::SubmoduleInfo>,
+    last_status: Option<RepoStatus>,
+    refresh_in_flight: bool,
 }
 
 /// A launch (`open`/`review`) parked while the placement picker is open, so it
@@ -496,14 +501,14 @@ impl App {
         // Request and installation use the same lock, so an older build can
         // never replace watches requested for a newer membership snapshot.
         let (generation, build) = {
-            let mut slot = slot.lock().unwrap();
+            let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
             (slot.request(), Arc::clone(&slot.build))
         };
         let repo_count = repo_paths.len();
         tokio::task::spawn_blocking(move || {
             // Keep at most one replacement alive alongside the current watcher.
-            let _build = build.lock().unwrap();
-            if slot.lock().unwrap().requested != generation {
+            let _build = build.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.lock().unwrap_or_else(|e| e.into_inner()).requested != generation {
                 return;
             }
             let started = std::time::Instant::now();
@@ -516,7 +521,11 @@ impl App {
                 watch_worktree_dirs,
             ) {
                 Ok(w) => {
-                    if !slot.lock().unwrap().install(generation, w) {
+                    if !slot
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .install(generation, w)
+                    {
                         return;
                     }
                     tracing::info!(
@@ -551,7 +560,7 @@ impl App {
         // parent row over it (a submodule is opened with the parent row still
         // selected, so the selected row is not the active target).
         if self.active_worktree.is_some() {
-            self.refresh_active_worktree();
+            self.refresh_active_worktree(false);
             return;
         }
         if let Some(idx) = self.repo_list.selected_index()
@@ -721,31 +730,37 @@ impl App {
         self.load_initial_reviews();
 
         loop {
-            // Process events from TUI. While a quit is pending, poll with a
-            // short timeout instead of blocking: the completion that flips
-            // `ready_to_exit` arrives on the action channel, not this event
-            // channel, and a hidden (DeepSleep) pane emits no ticks to wake
-            // the loop otherwise.
-            let event = if self.should_quit {
-                tokio::time::timeout(Duration::from_millis(200), tui.event_rx.recv())
-                    .await
-                    .unwrap_or(None)
-            } else {
-                tui.event_rx.recv().await
-            };
-            if let Some(event) = event {
-                self.handle_event(event)?;
+            let mut dirty = false;
+            tokio::select! {
+                maybe_event = tui.event_rx.recv() => {
+                    let Some(event) = maybe_event else { break };
+                    dirty |= Self::event_marks_dirty(&event);
+                    self.handle_event(event)?;
+                }
+                maybe_action = self.action_rx.recv() => {
+                    let Some(action) = maybe_action else { break };
+                    dirty |= self.dispatch_batched_action(action, &mut tui)?;
+                }
             }
 
-            // Process actions. Rendering is decided *after* the drain, from
-            // what was actually consumed — deciding beforehand (the old
-            // `is_empty` peek in the Tick handler) raced with async results
-            // arriving mid-drain, which were then applied but never drawn.
-            let mut dirty = false;
-            while let Ok(action) = self.action_rx.try_recv() {
-                dirty |= !matches!(action, Action::Tick | Action::Render);
-                self.handle_action(action, &mut tui)?;
+            // Drain any additional ready events and actions so bursts coalesce
+            // into a single render pass instead of drawing per item.
+            loop {
+                let mut progressed = false;
+                while let Ok(event) = tui.event_rx.try_recv() {
+                    progressed = true;
+                    dirty |= Self::event_marks_dirty(&event);
+                    self.handle_event(event)?;
+                }
+                while let Ok(action) = self.action_rx.try_recv() {
+                    progressed = true;
+                    dirty |= self.dispatch_batched_action(action, &mut tui)?;
+                }
+                if !progressed {
+                    break;
+                }
             }
+
             if dirty {
                 self.handle_action(Action::Render, &mut tui)?;
             }
@@ -756,6 +771,23 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    fn event_marks_dirty(event: &Event) -> bool {
+        match event {
+            Event::Init | Event::Key(_) | Event::Paste(_) | Event::Resize(_, _) => true,
+            Event::Mouse(mouse) => mouse.kind != crossterm::event::MouseEventKind::Moved,
+            _ => false,
+        }
+    }
+
+    fn dispatch_batched_action(&mut self, action: Action, tui: &mut Tui) -> Result<bool> {
+        if matches!(action, Action::Render) {
+            return Ok(true);
+        }
+        let dirty = !matches!(action, Action::Tick | Action::PollLocal | Action::PollFetch);
+        self.handle_action(action, tui)?;
+        Ok(dirty)
     }
 
     /// Whether the run loop may exit now. Quitting waits for in-flight
@@ -790,9 +822,6 @@ impl App {
                 // Housekeeping only; the run loop renders after the drain
                 // whenever this tick flushed substantive background work.
                 self.action_tx.send(Action::Tick)?;
-            }
-            Event::Render => {
-                self.action_tx.send(Action::Render)?;
             }
             Event::Key(key) => {
                 self.handle_key_event(key)?;

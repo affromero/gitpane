@@ -5,7 +5,6 @@ use std::path::PathBuf;
 pub(crate) enum Event {
     Init,
     Tick,
-    Render,
     Key(KeyEvent),
     Mouse(MouseEvent),
     /// Bracketed-paste payload, routed to the focused text input.

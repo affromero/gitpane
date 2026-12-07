@@ -244,6 +244,7 @@ impl Default for Config {
             write_target_override: None,
             saved_snapshot: None,
             loaded_from_env: false,
+            last_disk_stamp: None,
         }
     }
 }

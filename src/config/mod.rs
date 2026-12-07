@@ -91,6 +91,10 @@ pub(crate) struct Config {
     /// True when loaded from the environment (not a test `Config::default()`).
     #[serde(skip)]
     pub(crate) loaded_from_env: bool,
+    /// Metadata stamp of the config file last observed on disk so 1 Hz sync
+    /// ticks avoid re-reading and re-parsing an unchanged file.
+    #[serde(skip)]
+    pub(crate) last_disk_stamp: Option<(PathBuf, sync::FileStamp)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -407,6 +411,10 @@ impl Config {
                 };
 
                 config.loaded_path = exists.then(|| path.clone());
+                config.last_disk_stamp = exists
+                    .then(|| std::fs::metadata(&path).ok())
+                    .flatten()
+                    .map(|meta| (path.clone(), sync::FileStamp::from_metadata(&meta)));
                 config.write_target_override = Some(path);
                 config
             }
@@ -414,10 +422,14 @@ impl Config {
                 let mut loaded = None;
                 for path in &paths {
                     if env.file_exists(path) {
+                        let stamp = std::fs::metadata(path)
+                            .ok()
+                            .map(|meta| (path.clone(), sync::FileStamp::from_metadata(&meta)));
                         let contents = std::fs::read_to_string(path)?;
                         let mut config: Config = toml::from_str(&contents)?;
                         config.expand_tildes();
                         config.loaded_path = Some(path.clone());
+                        config.last_disk_stamp = stamp;
                         tracing::info!(path = %path.display(), "loaded config");
                         loaded = Some(config);
                         break;

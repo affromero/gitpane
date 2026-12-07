@@ -32,9 +32,11 @@ impl App {
                 }
             }
             Action::Render => {
+                let mut draw_result = Ok(());
                 tui.terminal.draw(|frame| {
-                    let _ = self.draw(frame);
+                    draw_result = self.draw(frame);
                 })?;
+                draw_result?;
             }
             Action::Resize(w, h) => {
                 tui.terminal
@@ -118,29 +120,6 @@ impl App {
                 ref repo_id,
                 ref sub_path,
             } => self.select_submodule(repo_id, sub_path)?,
-            Action::WorktreeFilesLoaded {
-                ref repo_id,
-                ref worktree_path,
-                ref name,
-                ref files,
-                ref submodules,
-            } => {
-                // Only apply if this worktree is still selected
-                if self
-                    .active_worktree
-                    .as_ref()
-                    .is_some_and(|aw| aw.path == *worktree_path && aw.repo_id == *repo_id)
-                {
-                    if let Some(active) = self.active_worktree.as_mut() {
-                        active.submodules.clone_from(submodules);
-                    }
-                    self.file_list
-                        .set_files(files.clone(), name, repo_id.clone());
-                    if let Some(action) = self.file_list.refresh_diff() {
-                        self.action_tx.send(action)?;
-                    }
-                }
-            }
             Action::StatusQueryDone(ref id) => {
                 self.pending_status.remove(id);
                 self.last_refresh.insert(id.clone(), Instant::now());
@@ -270,7 +249,7 @@ impl App {
                 // A submodule/worktree context owns the graph: refresh from its
                 // path rather than reloading the selected parent repo over it.
                 if self.active_worktree.is_some() {
-                    self.refresh_active_worktree();
+                    self.refresh_active_worktree(true);
                 } else {
                     let worktree = self
                         .repo_list
@@ -507,7 +486,7 @@ impl App {
         }
 
         // Also re-query the active worktree so its changes update live
-        self.refresh_active_worktree();
+        self.refresh_active_worktree(false);
     }
 
     fn select_submodule(&mut self, repo_id: &RepoId, sub_path: &std::path::Path) -> Result<()> {
@@ -635,6 +614,8 @@ mod tests {
             repo_id: id.clone(),
             display_name: "linked".into(),
             submodules: vec![info(SubmoduleState::Dirty)],
+            last_status: None,
+            refresh_in_flight: false,
         });
 
         app.select_submodule(&id, std::path::Path::new("child"))
@@ -649,6 +630,8 @@ mod tests {
             repo_id: id.clone(),
             display_name: "linked".into(),
             submodules: vec![info(SubmoduleState::Uninitialized)],
+            last_status: None,
+            refresh_in_flight: false,
         });
         app.select_submodule(&id, std::path::Path::new("child"))
             .unwrap();
