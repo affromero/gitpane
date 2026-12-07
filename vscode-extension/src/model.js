@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
+const { sameOrInside } = require('./shared');
 
 // Values from the version 1 API of VS Code's bundled Git extension.
 const Status = Object.freeze({
@@ -123,11 +124,6 @@ function changeDiffTitle(file, group, left, right) {
 
 function richDiffTitle(file, group, plan) {
   return changeDiffTitle(file, group, conflictStageName[plan.left.ref], conflictStageName[plan.right.ref]);
-}
-
-function sameOrInside(parent, child) {
-  const relative = path.relative(parent, child);
-  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 function canonicalPath(value) {

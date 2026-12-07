@@ -160,5 +160,10 @@
       }
     }
   },
-  "scripts": { "test": "node --test \"test/*.test.js\"" }
+  "scripts": {
+    "lint": "node scripts/check_js.js",
+    "test": "node --test \"test/*.test.js\"",
+    "test:browser": "node test/integration/browser.js && node test/integration/stash-browser.js && node test/integration/theme-contrast-browser.js && node test/integration/graph-browser.js && node test/integration/stacked-browser.js && node test/integration/unified-browser.js && node test/integration/submodule-presentation-browser.js",
+    "test:integration": "node test/integration/bridge-real.js && node test/integration/comparison-real.js && node test/integration/extension-real.js"
+  }
 }

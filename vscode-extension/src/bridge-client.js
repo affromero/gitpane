@@ -3,11 +3,11 @@
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
+const { UTF8_DECODER, isSha256Hex } = require('./shared');
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const MAX_PENDING = 64;
-const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 class BridgeError extends Error {
   constructor(code, message) {
@@ -66,7 +66,7 @@ class BridgeClient {
     catch (error) { return Promise.reject(error); }
     const child = this.child;
     if (identities !== undefined && (!Array.isArray(identities) || identities.length !== workspaceRoots.length ||
-      identities.some(token => typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)))) {
+      identities.some(token => !isSha256Hex(token)))) {
       return Promise.reject(new BridgeError('invalid_workspace', 'Workspace identities are unavailable.'));
     }
     if (sources !== undefined && (!Array.isArray(sources) || sources.length !== workspaceRoots.length ||

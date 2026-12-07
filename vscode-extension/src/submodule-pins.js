@@ -3,10 +3,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { relativeFile } = require('./change-pager');
+const { cleanQuickPickText: clean, isSha256Hex: token } = require('./shared');
 
 const STATE_KEY = 'gitpane.submodulePins';
 const MAX_PINS = 128;
-const token = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const canonical = value => {
   try { return fs.realpathSync.native(value); } catch { return undefined; }
 };
@@ -223,7 +223,6 @@ class SubmodulePins {
     if (!rootPath || !token(rootIdentity)) throw new Error('Repository status is unavailable. Refresh Gitpane and try again.');
     const current = () => !this.disposed && guard() && generation === this.backend.generation &&
       this.tree.isCurrentRepository(repo, rootToken) && canonical(repo.rootUri.fsPath) === rootPath && this.tree.isPathInWorkspace(rootPath);
-    const clean = value => value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\$\(/g, '＄(');
     const candidates = () => {
       const entries = repo.state?.submodules;
       if (!Array.isArray(entries)) return [];
@@ -349,7 +348,6 @@ class SubmodulePins {
     }
     const version = this.version;
     const generation = this.backend.generation;
-    const clean = value => value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\$\(/g, '＄(');
     const choices = this.pins.map(pin => ({ key: this.key(pin), label: clean(path.basename(pin.chain.at(-1).path)),
       description: clean(`${pin.root} / ${pin.chain.map(link => link.path).join(' / ')}`),
       detail: this.active.has(this.key(pin)) ? 'Remove this pin' : 'Unavailable pin. Remove it from the workspace.' }));

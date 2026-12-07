@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const { relativeFile } = require('./change-pager');
+const { isSha256Hex } = require('./shared');
 
 // VS Code's metadata identifies candidates only. The backend verifies the
 // registration, gitlink, repository identities, and workspace boundary.
@@ -44,13 +45,13 @@ class SubmoduleHierarchy {
     for (const parent of records) {
       const paths = parent.repo.state?.submodules;
       const parentIdentity = parent.status?.repo_identity;
-      if (!Array.isArray(paths) || !/^[a-f0-9]{64}$/.test(parentIdentity || '')) continue;
+      if (!Array.isArray(paths) || !isSha256Hex(parentIdentity)) continue;
       for (const item of paths) {
         const relative = item?.path;
         if (!relativeFile(relative)) continue;
         const expected = identify(path.join(parent.identity.path, ...relative.split('/')));
         const child = expected && byIdentity.get(`${expected.path}\0${expected.dev}\0${expected.ino}`);
-        if (!child || child.explicit || child === parent || !/^[a-f0-9]{64}$/.test(child.status?.repo_identity || '')) continue;
+        if (!child || child.explicit || child === parent || !isSha256Hex(child.status?.repo_identity)) continue;
         candidates.push({ parent, parentIdentity, relative, child });
       }
     }

@@ -13,7 +13,7 @@ const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'gitpane-submodule-prese
 const read = file => fs.readFileSync(path.join(extension, 'src', file), 'utf8');
 const stylesheet = read('webview/styles.css');
 const scripts = ['theme-webview.js', 'webview/file-menu.js', 'webview/stash-files.js',
-  'webview/repository-label.js', 'webview/column-resize.js', 'webview/view.js'].map(read);
+  'webview/repository-label.js', 'webview/rows.js', 'webview/column-resize.js', 'webview/view.js'].map(read);
 
 const scenario = String.raw`
 (async () => {

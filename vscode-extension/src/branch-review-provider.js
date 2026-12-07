@@ -4,6 +4,7 @@ const path = require('node:path');
 const { openGitlinkDiff } = require('./gitlink-diff');
 const { createLiveGitSide } = require('./git-side-documents');
 const { relativeFile } = require('./change-pager');
+const { isOidHex } = require('./shared');
 
 class BranchReviewProvider {
   constructor(tree, backend, git, options = {}) {
@@ -33,8 +34,8 @@ class BranchReviewProvider {
     try {
       const result = await this.backend.branchReview(repo.rootUri.fsPath);
       if (!this.current(repo, generation, result?.head_oid, currentGuard)) throw new Error('Repository or HEAD changed; refresh and try again.');
-      if (!result || typeof result.base_ref !== 'string' || !/^[a-f0-9]{40,64}$/.test(result.base_oid) ||
-        !/^[a-f0-9]{40,64}$/.test(result.head_oid) || !Array.isArray(result.files)) {
+      if (!result || typeof result.base_ref !== 'string' || !isOidHex(result.base_oid) ||
+        !isOidHex(result.head_oid) || !Array.isArray(result.files)) {
         throw new Error('Gitpane returned an invalid branch review.');
       }
       const choices = result.files.map(file => {

@@ -1,10 +1,9 @@
 'use strict';
 
 const path = require('node:path');
+const { cleanQuickPickText: clean, isSha256Hex: validToken } = require('./shared');
 
 const KEY = 'gitpane.workspaceRepositories';
-const validToken = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-const clean = value => value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\$\(/g, '＄(');
 
 function readRepositories(value) {
   if (value === undefined) return [];

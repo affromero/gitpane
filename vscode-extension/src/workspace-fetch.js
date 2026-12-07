@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { isSha256Hex } = require('./shared');
 
 class WorkspaceFetch {
   constructor(options) {
@@ -126,7 +127,7 @@ class WorkspaceFetch {
             if (!target.commonIdentity || typeof target.commonDir !== 'string' || !path.isAbsolute(target.commonDir)) {
               throw new Error('Git common directory is unavailable. Refresh and try again.');
             }
-            if (typeof target.repoIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(target.repoIdentity)) {
+            if (!isSha256Hex(target.repoIdentity)) {
               throw new Error('Repository identity is unavailable. Update the backend and refresh before fetching.');
             }
             let preview;
@@ -143,8 +144,7 @@ class WorkspaceFetch {
             } else {
               preview = await this.backend.previewFetch(target.path);
             }
-            if (!preview || typeof preview.repo_identity !== 'string' || !/^[a-f0-9]{64}$/.test(preview.repo_identity) ||
-              typeof preview.fetch_token !== 'string' || !/^[a-f0-9]{64}$/.test(preview.fetch_token)) {
+            if (!preview || !isSha256Hex(preview.repo_identity) || !isSha256Hex(preview.fetch_token)) {
               throw new Error('Gitpane returned an invalid fetch preview. Update the backend and try again.');
             }
             if (preview.repo_identity !== target.repoIdentity || !this.current(target)) {

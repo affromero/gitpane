@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
+const { isSha256Hex } = require('./shared');
 
 const KINDS = {
   index: new Set(['index_modified', 'index_added', 'index_deleted', 'index_renamed', 'index_copied', 'index_type_changed']),
@@ -63,7 +64,7 @@ function validatePage(page, expectedSnapshot, expectedCursor) {
   const cursor = value => value === null || (Number.isSafeInteger(value) && value >= 0);
   if (!page || typeof page.snapshot !== 'string' || !page.snapshot || page.snapshot.length > 256 ||
       (expectedSnapshot && page.snapshot !== expectedSnapshot) ||
-      typeof page.revision !== 'string' || !/^[a-f0-9]{64}$/.test(page.revision) ||
+      !isSha256Hex(page.revision) ||
       !Number.isSafeInteger(page.cursor) || page.cursor < 0 || page.cursor !== expectedCursor ||
       !cursor(page.previous_cursor) || !cursor(page.next_cursor) ||
       (page.cursor === 0 && page.previous_cursor !== null) ||

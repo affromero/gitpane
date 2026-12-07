@@ -36,6 +36,7 @@ const { receiveViewMessage } = require('./view-messages');
 const { WorkspaceViews } = require('./workspace-views');
 const { refreshTarget } = require('./target-refresh');
 const { externalSubmodules, submoduleStateKey } = require('./external-submodules');
+const { isSha256Hex } = require('./shared');
 
 class GitpaneViewProvider {
   constructor(tree, extensionUri, theme, worktreeDisplay, options = {}) {
@@ -168,7 +169,7 @@ class GitpaneViewProvider {
           worktreeData.push({ id: worktreeId, submoduleStateKey: submoduleStateKey(item.path), name: path.basename(item.path), path: item.path,
             branch: typeof item.branch === 'string' ? item.branch : 'branch unavailable',
             available: !!active, external: true, dirty: !!summary?.is_dirty,
-            inspectable: /^[a-f0-9]{64}$/.test(item.identity || ''),
+            inspectable: isSha256Hex(item.identity),
             statusUnavailable: !summary, ...(item.status_error ? { statusError: item.status_error } : {}),
             fileCount: summary?.file_count_lower_bound || 0,
             changeCountLowerBound: summary?.file_count_lower_bound,
@@ -196,7 +197,7 @@ class GitpaneViewProvider {
         pinned: this.pins?.isPinned(repo) || false,
         live: this.tree.sessionLive?.(root, hierarchy?.identify?.(root)) || false,
         statusUnavailable: !status,
-        ...(/^[a-f0-9]{64}$/.test(status?.repo_identity || '') ? { worktreeStateKey: status.repo_identity } : {}),
+        ...(isSha256Hex(status?.repo_identity) ? { worktreeStateKey: status.repo_identity } : {}),
         stashCount: status?.stashes.length || 0,
         stashes,
         worktreeCount: worktreeData.length,
@@ -266,8 +267,8 @@ class GitpaneViewProvider {
     const anchor = link && this.tree.git.repositories.find(item => item.rootUri.toString() === link.repoKey);
     const anchorStatus = anchor && this.tree.backendStatuses.get(link.repoKey);
     const identity = link ? anchorStatus?.repo_identity : childIdentity;
-    if (!repo || !selected || !/^[a-f0-9]{64}$/.test(childIdentity || '') ||
-        !/^[a-f0-9]{64}$/.test(identity || '') || (link && (!anchor || !this.tree.isCurrentRepository(anchor, link.repoToken)))) return undefined;
+    if (!repo || !selected || !isSha256Hex(childIdentity) ||
+        !isSha256Hex(identity) || (link && (!anchor || !this.tree.isCurrentRepository(anchor, link.repoToken)))) return undefined;
     const generation = this.tree.backendGeneration;
     return { identity, current: () => {
       if (this.disposed || this.tree.backendGeneration !== generation || !this.tree.isCurrentRepository(repo, selected.repoToken)) return false;
@@ -305,7 +306,7 @@ class GitpaneViewProvider {
 
   async inspectExternalWorktree(id, actionGuard = () => true) {
     const item = this.resolveWorktree(id);
-    if (!item?.external || !/^[a-f0-9]{64}$/.test(item.externalIdentity || '') || !vscode.workspace.isTrusted || !actionGuard()) throw new Error('Worktree is no longer available.');
+    if (!item?.external || !isSha256Hex(item.externalIdentity) || !vscode.workspace.isTrusted || !actionGuard()) throw new Error('Worktree is no longer available.');
     const selected = this.worktrees.get(id), identity = this.tree.directoryIdentity(item.path);
     if (!identity) throw new Error('Worktree is no longer available.');
     const guard = () => {
@@ -317,7 +318,7 @@ class GitpaneViewProvider {
     const selection = { repo: item.repoPath, path: item.path, expected_repo_identity: item.repoIdentity,
       expected_worktree_identity: item.externalIdentity };
     const status = await this.tree.backend.inspectExternalWorktree(selection, guard, actionGuard);
-    if (!guard() || !actionGuard() || !/^[a-f0-9]{64}$/.test(status?.repo_identity || '')) throw new Error('Worktree is no longer available.');
+    if (!guard() || !actionGuard() || !isSha256Hex(status?.repo_identity)) throw new Error('Worktree is no longer available.');
     const repo = { rootUri: vscode.Uri.file(item.path), state: { submodules: [] }, externalToken: id };
     this.externalOwners.set(id, { repo, status, guard });
     this.publish();
@@ -498,7 +499,7 @@ class GitpaneViewProvider {
     if (!found || !this.tree.isPathInWorkspace(found.path)) {
       const status = this.tree.backendStatuses.get(repo.rootUri.toString());
       const token = this.tree.repositoryToken(repo);
-      if (status?.is_linked_worktree !== true || !/^[a-f0-9]{64}$/.test(status.repo_identity || '') ||
+      if (status?.is_linked_worktree !== true || !isSha256Hex(status.repo_identity) ||
           !this.tree.isCurrentRepository(repo, token)) return actionRepo;
       const record = this.tree.workspaceView().records.find(item => item.repo.rootUri.toString() === repo.rootUri.toString());
       return { ...actionRepo, worktreeRemoval: { ...actionRepo, path: repo.rootUri.fsPath,
