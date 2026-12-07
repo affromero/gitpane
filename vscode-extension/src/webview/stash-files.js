@@ -44,6 +44,7 @@
   function render(options) {
     const { element, add, createItem, statusClass, container, stash, open, pending, post } = options;
     const parent = options.parentKey;
+    reconcile(pending, stash);
     request(post, pending, stash);
     if (stash.fileState === 'error') {
       status(container, element, stash.fileError || 'Could not load saved files.', true);
@@ -66,5 +67,5 @@
     }
   }
 
-  window.GitpaneStashFiles = { render, retry };
+  window.GitpaneStashFiles = { render, retry, reconcile };
 })();

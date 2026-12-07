@@ -20,10 +20,28 @@ class WorkspaceViews {
     this.graphView = undefined;
     this.graphOwner = undefined;
     this.unifiedView = undefined;
+    this.unifiedDisposables = [];
+    this.resolvingUnified = false;
     this.graphDisposables = [];
+    this.lastPayload = { repositories: undefined, changes: undefined };
+    this.lastTheme = { repositories: undefined, changes: undefined };
+    this.lastTitle = { changes: undefined, graph: undefined };
     this.publishing = false;
     this.disposed = false;
     provider.workspaceViews = this;
+  }
+
+  resetSurface(surface) {
+    if (surface === 'repositories') {
+      this.lastPayload.repositories = undefined;
+      this.lastTheme.repositories = undefined;
+    } else if (surface === 'changes') {
+      this.lastPayload.changes = undefined;
+      this.lastTheme.changes = undefined;
+      this.lastTitle.changes = undefined;
+    } else if (surface === 'graph') {
+      this.lastTitle.graph = undefined;
+    }
   }
 
   get visible() {
@@ -123,7 +141,7 @@ class WorkspaceViews {
   }
 
   visibilityChanged() {
-    if (this.disposed) return;
+    if (this.disposed || this.resolvingUnified) return;
     const cancel = !this.visible;
     if (this.provider.view?.visible !== true || this.changes?.view.visible === true) {
       for (const id of [...this.pages.repositories]) this.releaseChanges('repositories', id, { cancel });
@@ -159,13 +177,58 @@ class WorkspaceViews {
         this.provider.worktrees?.get(this.selectedId)?.path || selected.owner.path);
       const ownerLabel = selected && [ownerPath || selected.owner.name || selected.owner.branch,
         selected.owner.branch === 'HEAD' ? 'detached HEAD' : selected.owner.branch].filter(Boolean).join(' · ');
+      const stripGroups = repo => ({
+        ...repo,
+        groups: [],
+        worktrees: Array.isArray(repo.worktrees) ? repo.worktrees.map(wt => ({
+          ...wt,
+          groups: [],
+          submodules: Array.isArray(wt.submodules) ? wt.submodules.map(stripGroups) : wt.submodules
+        })) : repo.worktrees,
+        submodules: Array.isArray(repo.submodules) ? repo.submodules.map(stripGroups) : repo.submodules
+      });
+      const trimSelectedOwner = owner => {
+        if (!owner) return undefined;
+        const { submodules: _s, worktrees: _w, stashes: _st, incompleteSubmodules: _i, incompleteSubmodulesOmitted: _io, ...rest } = owner;
+        return rest;
+      };
+      const themeSignature = snapshot.theme ? JSON.stringify(snapshot.theme) : snapshot.themeClear ? 'clear' : '';
+      const withThemeDelta = (surface, payload) => {
+        if (themeSignature && this.lastTheme[surface] === themeSignature) {
+          const { theme: _t, themeClear: _tc, ...rest } = payload;
+          return rest;
+        }
+        return payload;
+      };
       const common = { ...snapshot, selectedOwnerId: this.selectedId, selectionEpoch: this.selectionEpoch };
       if (this.provider.ready && this.provider.view?.visible !== false) {
-        this.provider.view?.webview.postMessage({ ...common, separateChanges: this.changes?.view.visible === true });
+        const separateChanges = this.changes?.view.visible === true;
+        const reposPayload = withThemeDelta('repositories', {
+          ...common,
+          repositories: separateChanges ? common.repositories.map(stripGroups) : common.repositories,
+          separateChanges
+        });
+        const serialized = JSON.stringify(reposPayload);
+        if (serialized !== this.lastPayload.repositories) {
+          this.lastPayload.repositories = serialized;
+          this.lastTheme.repositories = themeSignature;
+          this.provider.view?.webview.postMessage(reposPayload);
+        }
       }
       if (this.changes?.ready && this.changes.view.visible !== false) {
         this.changes.view.title = ownerLabel ? `Changes: ${ownerLabel}` : 'Changes';
-        this.changes.view.webview.postMessage({ ...common, repositories: [], selectedOwner: selected?.owner, selectedKind: selected?.kind });
+        const changesPayload = withThemeDelta('changes', {
+          ...common,
+          repositories: [],
+          selectedOwner: trimSelectedOwner(selected?.owner),
+          selectedKind: selected?.kind
+        });
+        const serialized = JSON.stringify(changesPayload);
+        if (serialized !== this.lastPayload.changes) {
+          this.lastPayload.changes = serialized;
+          this.lastTheme.changes = themeSignature;
+          this.changes.view.webview.postMessage(changesPayload);
+        }
       }
       const blocked = !selected || selected.owner.available === false || selected.owner.statusUnavailable;
       const graphOwner = `${this.selectionEpoch}:${blocked}`;
@@ -185,29 +248,68 @@ class WorkspaceViews {
       }
       if (this.unifiedView) {
         for (const [surface, title] of [['changes', 'Changes'], ['graph', 'Git Graph']]) {
-          this.unifiedView.webview.postMessage({ surface, message: { type: 'sectionTitle',
-            title: ownerLabel ? `${title}: ${ownerLabel}` : title } });
+          const fullTitle = ownerLabel ? `${title}: ${ownerLabel}` : title;
+          if (this.lastTitle[surface] !== fullTitle) {
+            this.lastTitle[surface] = fullTitle;
+            this.unifiedView.webview.postMessage({ surface, message: { type: 'sectionTitle', title: fullTitle } });
+          }
         }
       }
     } finally { this.publishing = false; }
   }
 
   resolveUnifiedView(view) {
+    for (const disposable of this.unifiedDisposables) disposable.dispose();
+    this.unifiedDisposables = [];
     this.unifiedView = view;
+    this.resetSurface('repositories');
+    this.resetSurface('changes');
+    this.resetSurface('graph');
     view.webview.options = { enableScripts: true,
       localResourceRoots: [this.vscode.Uri.joinPath(this.context.extensionUri, 'src')] };
     view.webview.html = require('./unified/html').getHtml(view.webview, this.context.extensionUri);
+    const messageListeners = new Map();
+    const visibilityListeners = [];
+    const disposeListeners = [];
+    const addListener = (list, listener) => {
+      list.push(listener);
+      return { dispose: () => { const index = list.indexOf(listener); if (index >= 0) list.splice(index, 1); } };
+    };
+    this.unifiedDisposables.push(
+      view.webview.onDidReceiveMessage(envelope => {
+        if (!envelope || typeof envelope.surface !== 'string' || !envelope.message || typeof envelope.message !== 'object') return;
+        const listeners = messageListeners.get(envelope.surface);
+        if (!listeners) return;
+        for (const listener of [...listeners]) listener(envelope.message);
+        if (envelope.surface === 'graph' && envelope.message.type === 'ready') {
+          this.resetSurface('graph');
+          this.publish();
+        }
+      }),
+      view.onDidChangeVisibility(() => {
+        const previous = this.resolvingUnified;
+        this.resolvingUnified = true;
+        try { for (const listener of [...visibilityListeners]) listener(); }
+        finally { this.resolvingUnified = previous; }
+        this.visibilityChanged();
+      }),
+      view.onDidDispose(() => {
+        if (this.unifiedView === view) this.unifiedView = undefined;
+        const previous = this.resolvingUnified;
+        this.resolvingUnified = true;
+        try { for (const listener of [...disposeListeners]) listener(); }
+        finally { this.resolvingUnified = previous; }
+        this.visibilityChanged();
+      })
+    );
     const section = surface => {
+      const listeners = [];
+      messageListeners.set(surface, listeners);
       const webview = {
         get cspSource() { return view.webview.cspSource; },
         asWebviewUri: uri => view.webview.asWebviewUri(uri),
         postMessage: message => view.webview.postMessage({ surface, message }),
-        onDidReceiveMessage: listener => view.webview.onDidReceiveMessage(envelope => {
-          if (envelope?.surface === surface && envelope.message && typeof envelope.message === 'object') {
-            listener(envelope.message);
-            if (envelope.message.type === 'ready') this.publish();
-          }
-        }),
+        onDidReceiveMessage: listener => addListener(listeners, listener),
         set html(_value) {},
         set options(_value) {}
       };
@@ -215,16 +317,17 @@ class WorkspaceViews {
         webview,
         get visible() { return view.visible; },
         set title(_value) {},
-        onDidChangeVisibility: listener => view.onDidChangeVisibility(listener),
-        onDidDispose: listener => view.onDidDispose(() => {
-          if (this.unifiedView === view) this.unifiedView = undefined;
-          listener();
-        })
+        onDidChangeVisibility: listener => addListener(visibilityListeners, listener),
+        onDidDispose: listener => addListener(disposeListeners, listener)
       };
     };
-    this.provider.resolveRepositoryView(section('repositories'));
-    this.resolveChangesView(section('changes'));
-    this.resolveGraphView(section('graph'));
+    this.resolvingUnified = true;
+    try {
+      this.provider.resolveRepositoryView(section('repositories'));
+      this.resolveChangesView(section('changes'));
+      this.resolveGraphView(section('graph'));
+    } finally { this.resolvingUnified = false; }
+    this.visibilityChanged();
   }
 
   resolveChangesView(view) {
@@ -232,6 +335,7 @@ class WorkspaceViews {
     if (previous) for (const disposable of previous.disposables) disposable.dispose();
     const state = { view, ready: false, disposables: [] };
     this.changes = state;
+    this.resetSurface('changes');
     view.webview.options = { enableScripts: true,
       localResourceRoots: [this.vscode.Uri.joinPath(this.context.extensionUri, 'src')] };
     view.webview.html = require('./webview/html').getHtml(view.webview, this.context.extensionUri, 'changes');
@@ -239,12 +343,14 @@ class WorkspaceViews {
       if (this.changes !== state) return;
       if (message?.type === 'ready') {
         state.ready = true;
+        this.resetSurface('changes');
         this.publish();
       } else return receiveViewMessage(this.provider, this.vscode, message, 'changes');
     }), view.onDidChangeVisibility(() => this.visibilityChanged()), view.onDidDispose(() => {
       if (this.changes !== state) return;
       for (const disposable of state.disposables) disposable.dispose();
       this.changes = undefined;
+      this.resetSurface('changes');
       this.visibilityChanged();
     }));
     this.visibilityChanged();
@@ -264,6 +370,8 @@ class WorkspaceViews {
 
   dispose() {
     this.disposed = true;
+    for (const disposable of this.unifiedDisposables) disposable.dispose();
+    this.unifiedDisposables = [];
     for (const disposable of this.changes?.disposables || []) disposable.dispose();
     for (const disposable of this.graphDisposables) disposable.dispose();
     this.graph.dispose();

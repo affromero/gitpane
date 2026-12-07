@@ -6,6 +6,7 @@ async function receiveViewMessage(provider, vscode, message, surface = 'reposito
   const guard = provider.workspaceViews?.messageGuard(message, surface) || (() => !provider.disposed && provider.view === view && view?.visible !== false);
   if (message?.type === 'ready') {
     provider.ready = true;
+    provider.workspaceViews?.resetSurface('repositories');
     provider.publish();
   } else if (message?.type === 'selectOwner' && typeof message.id === 'string') {
     return provider.workspaceViews?.select(message.id);

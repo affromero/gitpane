@@ -64,12 +64,12 @@ window.GitpaneColumns = (document, window, tree, stored, save) => {
       handle.setAttribute('aria-valuenow', String(Math.round(displayed[index])));
     });
   }
-  function resize(index, delta) {
+  function resize(index, delta, persist = true) {
     displayed = cells.slice(0, 2).map(cell => cell.getBoundingClientRect().width);
     preferred = preferred ? [...preferred] : displayed.map(value => Math.max(24, value));
     preferred[index] = Math.max(24, Math.min(2000, displayed[index] + delta));
     render();
-    save();
+    if (persist) save();
   }
   handles.forEach((handle, index) => {
     handle.addEventListener('pointerdown', event => {
@@ -77,8 +77,19 @@ window.GitpaneColumns = (document, window, tree, stored, save) => {
       event.preventDefault();
       handle.setPointerCapture(event.pointerId);
       let previous = event.clientX;
-      const move = next => { resize(index, next.clientX - previous); previous = next.clientX; };
-      const stop = () => { handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', stop); handle.removeEventListener('pointercancel', stop); };
+      let moved = false;
+      const move = next => {
+        if (next.clientX === previous) return;
+        moved = true;
+        resize(index, next.clientX - previous, false);
+        previous = next.clientX;
+      };
+      const stop = () => {
+        handle.removeEventListener('pointermove', move);
+        handle.removeEventListener('pointerup', stop);
+        handle.removeEventListener('pointercancel', stop);
+        if (moved) save();
+      };
       handle.addEventListener('pointermove', move);
       handle.addEventListener('pointerup', stop);
       handle.addEventListener('pointercancel', stop);

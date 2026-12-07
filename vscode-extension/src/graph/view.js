@@ -29,9 +29,18 @@ let labelMaxLen = 24;
 let graphInteractive = false;
 let graphGeneration;
 let menuEpoch = 0;
+let activeIndex = -1;
+let selectedIndex = -1;
+let timeEntries = [];
+let timeTimer;
+let fileRenderLimit = 500;
+const FILE_RENDER_BATCH = 500;
+const TIME_UNITS = [[31536000, 'y'], [2592000, 'mo'], [604800, 'w'],
+  [86400, 'd'], [3600, 'h'], [60, 'm'], [1, 's']];
 const commitMenu = window.GitpaneFileMenu({ document, window, postMessage: message => vscode.postMessage(message),
   selection: () => JSON.stringify([selected, graphInteractive, menuEpoch]) });
-const comparison = window.GitpaneComparisonView?.({ document, post: message => vscode.postMessage(message), renderGraph });
+const comparison = window.GitpaneComparisonView?.({ document, post: message => vscode.postMessage(message),
+  renderGraph, updateComparison });
 
 if (typeof state.search === 'string') search.value = state.search;
 
@@ -117,23 +126,43 @@ function accessibleRow(row) {
 
 function relativeTime(epochSecs, nowSecs) {
   const delta = Math.max(0, Math.floor(nowSecs - epochSecs));
-  const units = [[31536000, 'y'], [2592000, 'mo'], [604800, 'w'],
-    [86400, 'd'], [3600, 'h'], [60, 'm'], [1, 's']];
-  const [seconds, unit] = units.find(([seconds]) => delta >= seconds) || units.at(-1);
+  const [seconds, unit] = TIME_UNITS.find(([seconds]) => delta >= seconds) || TIME_UNITS[TIME_UNITS.length - 1];
   return `${Math.floor(delta / seconds)}${unit} ago`;
 }
 
-function updateTimes() {
-  const now = Date.now() / 1000;
-  graph.querySelectorAll('.time').forEach(node => {
-    const time = new Date(Number(node.dataset.epoch) * 1000);
-    const age = relativeTime(Number(node.dataset.epoch), now);
-    node.textContent = `${time.toLocaleDateString()} (${age})`;
-    node.parentElement.setAttribute('aria-label', `${node.parentElement.dataset.rowLabel}, ${time.toLocaleDateString()}, ${age}`);
-  });
+function syncAriaLabel(item) {
+  const parts = [item.dataset.rowLabel];
+  if (item.dataset.timeLabel) parts.push(item.dataset.timeLabel);
+  if (item.dataset.comparisonLabelText) parts.push(item.dataset.comparisonLabelText);
+  item.setAttribute('aria-label', parts.filter(Boolean).join(', '));
 }
 
-window.setInterval(updateTimes, 1000);
+function updateTimes() {
+  if (document.hidden || !timeEntries.length) return;
+  const now = Date.now() / 1000;
+  for (const entry of timeEntries) {
+    const age = relativeTime(entry.epoch, now);
+    if (age === entry.age) continue;
+    entry.age = age;
+    entry.node.textContent = `${entry.dateText} (${age})`;
+    entry.item.dataset.timeLabel = `${entry.dateText}, ${age}`;
+    syncAriaLabel(entry.item);
+  }
+}
+
+function syncTimeTimer() {
+  const shouldRun = !document.hidden && timeEntries.length > 0;
+  if (shouldRun && !timeTimer) timeTimer = window.setInterval(updateTimes, 1000);
+  else if (!shouldRun && timeTimer) {
+    window.clearInterval(timeTimer);
+    timeTimer = undefined;
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) updateTimes();
+  syncTimeTimer();
+});
 
 function appendStats(item, value) {
   const stats = element('span', 'stats');
@@ -143,22 +172,58 @@ function appendStats(item, value) {
   item.appendChild(stats);
 }
 
-function renderGraph() {
-  const query = search.value.trim().toLocaleLowerCase();
-  const matchCount = rows.filter(row => !row.collapsed && matchRow(row, query)).length;
-  searchPrev.disabled = searchNext.disabled = !graphInteractive || !query || !matchCount;
-  const selectedRow = rows.find(row => row.oid === selected);
+function updateToolbar() {
+  const selectedRow = selectedIndex >= 0 ? rows[selectedIndex] : rows.find(row => row.oid === selected);
   collapse.disabled = !graphInteractive || !selectedRow?.segment_id;
   commitActions.disabled = !graphInteractive || !selectedRow || !!selectedRow.collapsed || detail?.oid !== selected;
   collapse.textContent = selectedRow?.collapsed ? 'Expand branch' : 'Collapse branch';
+}
+
+function updateSearch() {
+  const query = search.value.trim().toLocaleLowerCase();
+  let matchCount = 0;
+  const items = graph.children;
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index];
+    const matched = matchRow(row, query);
+    if (!row.collapsed && matched) matchCount++;
+    items[index]?.classList.toggle('nonmatch', !matched);
+  }
+  searchPrev.disabled = searchNext.disabled = !graphInteractive || !query || !matchCount;
   searchStatus.textContent = query ? `${matchCount} ${matchCount === 1 ? 'match' : 'matches'}` : '';
+}
+
+function updateComparison() {
+  if (!comparison) return;
+  const items = graph.children;
+  for (let index = 0; index < rows.length; index++) {
+    const item = items[index];
+    if (!item) continue;
+    item.querySelectorAll('.comparison-from, .comparison-to').forEach(node => node.remove());
+    delete item.dataset.comparisonLabelText;
+    comparison.decorate(item, rows[index]);
+    syncAriaLabel(item);
+  }
+}
+
+function renderGraph() {
+  const query = search.value.trim().toLocaleLowerCase();
+  let matchCount = 0;
+  selectedIndex = rows.findIndex(row => row.oid === selected);
+  activeIndex = rows.length ? active : -1;
+  updateToolbar();
   graph.replaceChildren();
+  timeEntries = [];
+  const now = Date.now() / 1000;
+  const fragment = document.createDocumentFragment();
   rows.forEach((row, index) => {
-    const item = element('div', `commit${index === active ? ' active' : ''}${matchRow(row, query) ? '' : ' nonmatch'}`);
+    const matched = matchRow(row, query);
+    if (!row.collapsed && matched) matchCount++;
+    const item = element('div', `commit${index === active ? ' active' : ''}${matched ? '' : ' nonmatch'}`);
     item.id = `commit-${index}`;
+    item.dataset.index = String(index);
     item.setAttribute('role', 'option');
     item.dataset.rowLabel = accessibleRow(row);
-    item.setAttribute('aria-label', item.dataset.rowLabel);
     item.setAttribute('aria-selected', row.oid === selected ? 'true' : 'false');
     addLanes(item, row);
     if (row.segment_id) add(item, 'branch-toggle', row.collapsed ? '▸' : '▾');
@@ -172,33 +237,26 @@ function renderGraph() {
     if (Number.isFinite(row.time)) {
       const time = new Date(row.time * 1000);
       if (!Number.isNaN(time.valueOf())) {
-        const age = relativeTime(row.time, Date.now() / 1000);
-        const timeNode = add(item, 'time', `${time.toLocaleDateString()} (${age})`);
+        const dateText = time.toLocaleDateString();
+        const age = relativeTime(row.time, now);
+        const timeNode = add(item, 'time', `${dateText} (${age})`);
         timeNode.dataset.epoch = String(row.time);
         timeNode.title = time.toLocaleString();
-        item.setAttribute('aria-label', `${item.dataset.rowLabel}, ${time.toLocaleDateString()}, ${age}`);
+        item.dataset.timeLabel = `${dateText}, ${age}`;
+        timeEntries.push({ node: timeNode, item, epoch: row.time, dateText, age });
       }
     }
     if (row.diff_stat) appendStats(item, row.diff_stat);
     comparison?.decorate(item, row);
-    item.addEventListener('click', event => {
-      if (comparison?.enabled() && (event.ctrlKey || event.metaKey) && !row.collapsed) {
-        event.preventDefault();
-        vscode.postMessage({ type: 'comparisonSelect', oid: row.oid, anchor: selected });
-      } else select(index);
-    });
-    item.addEventListener('contextmenu', event => {
-      event.preventDefault();
-      if (!graphInteractive || row.collapsed) return;
-      const label = event.target.closest('[data-comparison-label]');
-      const labelIndex = label ? Number(label.dataset.comparisonLabel) : undefined;
-      if (selected !== row.oid) select(index);
-      requestCommitAction('commitActions', { x: event.clientX, y: event.clientY }, labelIndex);
-    });
-    graph.appendChild(item);
+    syncAriaLabel(item);
+    fragment.appendChild(item);
   });
+  graph.appendChild(fragment);
+  searchPrev.disabled = searchNext.disabled = !graphInteractive || !query || !matchCount;
+  searchStatus.textContent = query ? `${matchCount} ${matchCount === 1 ? 'match' : 'matches'}` : '';
   if (rows.length) graph.setAttribute('aria-activedescendant', `commit-${active}`);
   else graph.removeAttribute('aria-activedescendant');
+  syncTimeTimer();
 }
 
 function statusClass(status) {
@@ -240,23 +298,30 @@ function renderFiles() {
   const matches = entries.filter(entry => String(entry.path || '').toLocaleLowerCase().includes(query));
   filesStatus.textContent = !entries.length ? 'No files changed.' : !query ? '' :
     matches.length ? `${matches.length} ${matches.length === 1 ? 'file matches' : 'files match'}` : 'No matching files.';
-  for (const entry of matches) {
+  const fragment = document.createDocumentFragment();
+  const limit = Math.min(matches.length, fileRenderLimit);
+  for (let index = 0; index < limit; index++) {
+    const entry = matches[index];
     const listItem = element('li');
     const button = element('button', 'file');
     button.type = 'button';
+    button.dataset.fileId = entry.id;
     button.setAttribute('aria-label', `${entry.status || 'changed'} ${entry.path}`);
     add(button, `file-status ${statusClass(entry.status)}`, entry.status || '?');
     const filePath = add(button, 'file-path', entry.path);
     filePath.title = entry.path;
-    button.addEventListener('click', () => vscode.postMessage({ type: 'openCommitFile', id: entry.id }));
-    button.addEventListener('keydown', event => {
-      if (event.key !== 'y' || event.ctrlKey || event.altKey || event.metaKey) return;
-      event.preventDefault();
-      vscode.postMessage({ type: 'copyCommitFile', id: entry.id });
-    });
     listItem.appendChild(button);
-    files.appendChild(listItem);
+    fragment.appendChild(listItem);
   }
+  if (matches.length > limit) {
+    const moreItem = element('li');
+    const moreButton = element('button', 'more-files', `Show more files (${matches.length - limit} remaining)`);
+    moreButton.type = 'button';
+    moreButton.addEventListener('click', () => { fileRenderLimit += FILE_RENDER_BATCH; renderFiles(); });
+    moreItem.appendChild(moreButton);
+    fragment.appendChild(moreItem);
+  }
+  files.appendChild(fragment);
 }
 
 function select(index, focus = true) {
@@ -264,19 +329,71 @@ function select(index, focus = true) {
   commitMenu.close();
   if (selected !== rows[index].oid) {
     fileSearch.value = '';
+    fileRenderLimit = FILE_RENDER_BATCH;
     commitMessage.closest('.details').scrollTop = 0;
   }
   pendingCommitAction = undefined;
+  const previousActive = activeIndex >= 0 ? graph.children[activeIndex] : undefined;
+  const previousSelected = selectedIndex >= 0 ? graph.children[selectedIndex] : undefined;
   active = index;
+  activeIndex = index;
+  selectedIndex = index;
   selected = rows[index].oid;
   detail = undefined;
-  renderGraph();
+  if (previousActive) previousActive.classList.remove('active');
+  if (previousSelected) previousSelected.setAttribute('aria-selected', 'false');
+  const nextItem = graph.children[index];
+  if (nextItem) {
+    nextItem.classList.add('active');
+    nextItem.setAttribute('aria-selected', 'true');
+  }
+  graph.setAttribute('aria-activedescendant', `commit-${active}`);
+  updateToolbar();
   renderFiles();
   if (focus) graph.focus();
-  document.getElementById(`commit-${active}`)?.scrollIntoView({ block: 'nearest' });
+  nextItem?.scrollIntoView({ block: 'nearest' });
   if (rows[index].collapsed) vscode.postMessage({ type: 'selectCollapsed', oid: selected });
   else vscode.postMessage({ type: 'selectCommit', oid: selected });
 }
+
+graph.addEventListener('click', event => {
+  const item = event.target.closest('.commit');
+  if (!item || !graph.contains(item)) return;
+  const index = Number(item.dataset.index);
+  const row = rows[index];
+  if (!row) return;
+  if (comparison?.enabled() && (event.ctrlKey || event.metaKey) && !row.collapsed) {
+    event.preventDefault();
+    vscode.postMessage({ type: 'comparisonSelect', oid: row.oid, anchor: selected });
+  } else select(index);
+});
+
+graph.addEventListener('contextmenu', event => {
+  const item = event.target.closest('.commit');
+  if (!item || !graph.contains(item)) return;
+  event.preventDefault();
+  const index = Number(item.dataset.index);
+  const row = rows[index];
+  if (!graphInteractive || !row || row.collapsed) return;
+  const label = event.target.closest('[data-comparison-label]');
+  const labelIndex = label ? Number(label.dataset.comparisonLabel) : undefined;
+  if (selected !== row.oid) select(index);
+  requestCommitAction('commitActions', { x: event.clientX, y: event.clientY }, labelIndex);
+});
+
+files.addEventListener('click', event => {
+  const button = event.target.closest('.file');
+  if (!button || !files.contains(button) || !button.dataset.fileId) return;
+  vscode.postMessage({ type: 'openCommitFile', id: button.dataset.fileId });
+});
+
+files.addEventListener('keydown', event => {
+  if (event.key !== 'y' || event.ctrlKey || event.altKey || event.metaKey) return;
+  const button = event.target.closest('.file');
+  if (!button || !files.contains(button) || !button.dataset.fileId) return;
+  event.preventDefault();
+  vscode.postMessage({ type: 'copyCommitFile', id: button.dataset.fileId });
+});
 
 function requestCommitAction(type, position, labelIndex) {
   const row = rows.find(item => item.oid === selected);
@@ -328,7 +445,7 @@ graph.addEventListener('keydown', event => {
 
 search.addEventListener('input', () => {
   vscode.setState({ ...vscode.getState(), search: search.value });
-  renderGraph();
+  updateSearch();
 });
 search.addEventListener('keydown', event => {
   if (event.key !== 'Enter') return;
@@ -337,7 +454,7 @@ search.addEventListener('keydown', event => {
 });
 searchPrev.addEventListener('click', () => navigateMatches(-1));
 searchNext.addEventListener('click', () => navigateMatches(1));
-fileSearch.addEventListener('input', renderFiles);
+fileSearch.addEventListener('input', () => { fileRenderLimit = FILE_RENDER_BATCH; renderFiles(); });
 fileSearch.addEventListener('keydown', event => {
   if (event.key !== 'Enter' && event.key !== 'ArrowDown') return;
   const first = files.querySelector('.file');
@@ -436,7 +553,8 @@ window.addEventListener('message', event => {
     });
   } else if (message?.type === 'commitFiles' && message.oid === selected) {
     detail = message;
-    renderGraph();
+    fileRenderLimit = FILE_RENDER_BATCH;
+    updateToolbar();
     renderFiles();
     if (!message.loading && pendingCommitAction?.oid === selected && graphInteractive) {
       if (pendingCommitAction.type === 'commitActions') commitMenu.open(selected, pendingCommitAction.point.x, pendingCommitAction.point.y, 'commit', undefined,

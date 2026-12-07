@@ -17,22 +17,26 @@ const searchPrev = document.getElementById('search-prev');
 const searchNext = document.getElementById('search-next');
 const saved = vscode.getState() || {};
 const columns = changesMode ? undefined : window.GitpaneColumns(document, window, tree, saved.columnWidths, () => save());
-const expanded = new Set(Array.isArray(saved.expanded) ? saved.expanded : []);
-const collapsedSubmodules = new Set(Array.isArray(saved.collapsedSubmodules) ? saved.collapsedSubmodules : []);
-const collapsedGroups = new Set(Array.isArray(saved.collapsedGroups) ? saved.collapsedGroups : []);
-const expandedStashes = new Set(Array.isArray(saved.expandedStashes) ? saved.expandedStashes : []);
-const expandedStashFiles = new Set(Array.isArray(saved.expandedStashFiles) ? saved.expandedStashFiles : []);
+const expanded = new Set((Array.isArray(saved.expanded) ? saved.expanded : []).slice(-1024));
+const collapsedSubmodules = new Set((Array.isArray(saved.collapsedSubmodules) ? saved.collapsedSubmodules : []).slice(-1024));
+const collapsedGroups = new Set((Array.isArray(saved.collapsedGroups) ? saved.collapsedGroups : []).slice(-1024));
+const expandedStashes = new Set((Array.isArray(saved.expandedStashes) ? saved.expandedStashes : []).slice(-1024));
+const expandedStashFiles = new Set((Array.isArray(saved.expandedStashFiles) ? saved.expandedStashFiles : []).slice(-1024));
 const worktreeVisibility = new Map((Array.isArray(saved.worktreeVisibility) ? saved.worktreeVisibility : [])
   .filter(item => Array.isArray(item) && typeof item[0] === 'string' && /^[a-f0-9]{64}$/.test(item[0]) && typeof item[1] === 'boolean').slice(-1024));
 const transientWorktreeVisibility = new Map();
 const appliedWorktreeReveals = new Set((Array.isArray(saved.appliedWorktreeReveals) ? saved.appliedWorktreeReveals : [])
   .filter(id => typeof id === 'string' && id.length > 0 && id.length <= 128).slice(-128));
+const encoder = new TextEncoder();
 let selected = typeof saved.selected === 'string' ? saved.selected : undefined;
 let snapshot = { repositories: [], errors: [], loading: true };
 let lastSnapshotRender;
+let lastSavedState;
 let changesOwner;
 let hostSelectedOwner;
 let visible = [];
+let visibleByKey = new Map();
+let ownerById = new Map();
 const pendingLoads = new Map();
 const pendingPages = new Map();
 const pendingStashFiles = new Map();
@@ -44,9 +48,21 @@ const fileMenu = window.GitpaneFileMenu({ document, window, postMessage: message
   selection: () => JSON.stringify(changesMode ? [snapshot.selectedOwnerId, snapshot.selectionEpoch, selected] : [selected]) });
 
 function save() {
-  vscode.setState({ expanded: [...expanded], collapsedSubmodules: [...collapsedSubmodules], collapsedGroups: [...collapsedGroups], expandedStashes: [...expandedStashes],
+  const next = {
+    expanded: [...expanded].slice(-1024),
+    collapsedSubmodules: [...collapsedSubmodules].slice(-1024),
+    collapsedGroups: [...collapsedGroups].slice(-1024),
+    expandedStashes: [...expandedStashes].slice(-1024),
     expandedStashFiles: [...expandedStashFiles].slice(-1024),
-    worktreeVisibility: [...worktreeVisibility].slice(-1024), appliedWorktreeReveals: [...appliedWorktreeReveals].slice(-128), selected, columnWidths: columns?.widths() });
+    worktreeVisibility: [...worktreeVisibility].slice(-1024),
+    appliedWorktreeReveals: [...appliedWorktreeReveals].slice(-128),
+    selected,
+    columnWidths: columns?.widths()
+  };
+  const serialized = JSON.stringify(next);
+  if (serialized === lastSavedState) return;
+  lastSavedState = serialized;
+  vscode.setState(next);
 }
 
 function worktreesVisible(repo) {
@@ -110,7 +126,7 @@ function add(parent, className, text, title) {
 function menuButton(label, kind, id) {
   return window.GitpaneMenuButton(document, label, button => {
     const rect = button.getBoundingClientRect();
-    const item = visible.find(value => value.key === button.closest('.treeitem')?.dataset.key);
+    const item = visibleByKey.get(button.closest('.treeitem')?.dataset.key);
     if (item) select(item);
     if (kind !== 'file') vscode.postMessage({ type: 'selectOwner', id });
     fileMenu.open(id, rect.right, rect.bottom, kind, button);
@@ -343,6 +359,7 @@ function createItem(key, label, row, expandable, isExpanded, parent) {
   item.appendChild(row);
   const data = { key, item, expandable, isExpanded, parent };
   visible.push(data);
+  visibleByKey.set(key, data);
   return data;
 }
 
@@ -350,7 +367,7 @@ function renderGroups(parentElement, groups, parentKey, ownerId, partial = false
   for (const group of groups) {
     const groupKey = `group:${JSON.stringify([ownerId, group.id])}`;
     const files = Array.isArray(group.files) ? group.files : [];
-    const owner = changesMode ? changesOwner?.owner : visible.find(item => item.owner?.id === ownerId)?.owner;
+    const owner = changesMode ? changesOwner?.owner : ownerById.get(ownerId)?.owner;
     const match = owner?.changesPage?.search;
     if (searchOwner === ownerId && match?.phase === 'ready' && match.query === searchInput.value && match.group === group.id) {
       collapsedGroups.delete(groupKey);
@@ -486,7 +503,7 @@ function renderSelectedChanges(owners) {
 
 function render() {
   const hadFocus = tree.contains(document.activeElement);
-  const previousSelection = visible.find(item => item.key === selected);
+  const previousSelection = visibleByKey.get(selected);
   const focusedAction = document.activeElement.classList?.contains('submodule-action') ? 'submodule-action' :
     document.activeElement.classList?.contains('worktree-action') ? 'worktree-action' :
     document.activeElement.classList?.contains('stash-action') ? 'stash-action' :
@@ -494,6 +511,8 @@ function render() {
     document.activeElement.classList?.contains('menu-action') ? 'menu-action' : document.activeElement.classList?.contains('tail') ? 'tail' : undefined;
   const focusedActionKey = focusedAction ? document.activeElement.closest('.treeitem')?.dataset.key : undefined;
   visible = [];
+  visibleByKey = new Map();
+  ownerById = new Map();
   const owners = new Set();
   const stashIds = new Set();
   tree.replaceChildren();
@@ -523,6 +542,7 @@ function render() {
     item.item.classList.add('repository-item');
     item.item.style.setProperty('--owner-depth', depth);
     item.owner = repo;
+    ownerById.set(repo.id, item);
     item.filesExpanded = filesExpanded;
     item.fileExpandable = fileExpandable;
     item.showWorktrees = showWorktrees;
@@ -608,6 +628,7 @@ function render() {
       worktreeItem.item.style.setProperty('--owner-depth', depth + 1);
       worktreeItem.worktreeId = worktree.id;
       worktreeItem.owner = worktree;
+      ownerById.set(worktree.id, worktreeItem);
       worktreeItem.filesExpanded = worktreeExpanded;
       worktreeItem.fileExpandable = worktreeGroups.length > 0 || worktreeHasPage;
       worktreeItem.submodulesOpen = !!worktree.submodules?.length && submodulesExpanded(worktree);
@@ -635,14 +656,14 @@ function render() {
   for (const id of transientWorktreeVisibility.keys()) if (!owners.has(id)) transientWorktreeVisibility.delete(id);
   syncSearch();
   if (!changesMode && snapshot.selectedOwnerId !== hostSelectedOwner) {
-    const owner = visible.find(item => item.owner?.id === snapshot.selectedOwnerId);
+    const owner = ownerById.get(snapshot.selectedOwnerId);
     if (owner) selected = owner.key;
     hostSelectedOwner = snapshot.selectedOwnerId;
   }
-  if (!visible.some(item => item.key === selected)) {
+  if (!visibleByKey.has(selected)) {
     const alternate = previousSelection?.pageOwner && visible.find(item =>
       item.pageOwner === previousSelection.pageOwner && !item.pageDisabled);
-    selected = alternate?.key || visible.find(item => item.key === previousSelection?.parent)?.key || visible[0]?.key;
+    selected = alternate?.key || visibleByKey.get(previousSelection?.parent)?.key || visible[0]?.key;
   }
   for (const item of visible) {
     const active = item.key === selected;
@@ -650,16 +671,16 @@ function render() {
     item.item.setAttribute('tabindex', active ? '0' : '-1');
   }
   if (hadFocus) {
-    const action = focusedAction && visible.find(item => item.key === focusedActionKey)?.item.querySelector(`.${focusedAction}`);
+    const action = focusedAction && visibleByKey.get(focusedActionKey)?.item.querySelector(`.${focusedAction}`);
     if (action) action.focus();
-    else visible.find(item => item.key === selected)?.item.focus();
+    else visibleByKey.get(selected)?.item.focus();
   }
   save();
 }
 
 function select(item, focus = true) {
   if (!item) return;
-  const previous = visible.find(value => value.key === selected);
+  const previous = visibleByKey.get(selected);
   if (previous) {
     previous.item.setAttribute('aria-selected', 'false');
     previous.item.setAttribute('tabindex', '-1');
@@ -674,18 +695,18 @@ function select(item, focus = true) {
 
 function searchOwnerItem(item) {
   if (changesMode) return changesOwner;
-  while (item && !item.owner) item = visible.find(candidate => candidate.key === item.parent);
+  while (item && !item.owner) item = visibleByKey.get(item.parent);
   return item;
 }
 
 function parentRepository(item) {
-  while (item && !item.key.startsWith('repo:')) item = visible.find(candidate => candidate.key === item.parent);
+  while (item && !item.key.startsWith('repo:')) item = visibleByKey.get(item.parent);
   return item;
 }
 
 function sendSearch(direction = 'first') {
   if (!searchOwner) return;
-  if (new TextEncoder().encode(searchInput.value).length > 512) {
+  if (encoder.encode(searchInput.value).length > 512) {
     searchStatus.textContent = 'Search is too long.';
     searchPrev.disabled = searchNext.disabled = true;
     return;
@@ -704,7 +725,7 @@ function closeSearch() {
 }
 
 function beginSearch() {
-  const item = searchOwnerItem(visible.find(value => value.key === selected));
+  const item = searchOwnerItem(visibleByKey.get(selected));
   if (!item?.owner?.changesPage || !item.expandable) return;
   if (item.key.startsWith('repo:') && !item.fileExpandable) return;
   if (searchOwner && searchOwner !== item.owner.id) closeSearch();
@@ -717,7 +738,7 @@ function beginSearch() {
 
 function syncSearch() {
   if (!searchOwner) return;
-  const item = changesMode ? changesOwner : visible.find(value => value.owner?.id === searchOwner);
+  const item = changesMode ? changesOwner : ownerById.get(searchOwner);
   if (!item) {
     searchOwner = undefined;
     searchBox.hidden = true;
@@ -726,7 +747,7 @@ function syncSearch() {
     return;
   }
   const result = item.owner.changesPage?.search;
-  if (new TextEncoder().encode(searchInput.value).length > 512) {
+  if (encoder.encode(searchInput.value).length > 512) {
     searchStatus.textContent = 'Search is too long.';
     searchPrev.disabled = searchNext.disabled = true;
     return;
@@ -756,10 +777,11 @@ searchInput.addEventListener('keydown', event => {
     if (!searchNext.disabled) sendSearch(event.key === 'ArrowDown' ? 'next' : 'previous');
     event.preventDefault();
   } else if (event.key === 'Enter') {
-    const result = visible.find(item => item.owner?.id === searchOwner)?.owner.changesPage?.search;
-    if (!searchNext.disabled && result?.query === searchInput.value) {
-      activate(visible.find(item => item.key === selected && item.searchOwner === searchOwner &&
-        item.searchPath === result.path && item.searchGroup === result.group));
+    const result = (changesMode ? changesOwner : ownerById.get(searchOwner))?.owner.changesPage?.search;
+    const active = visibleByKey.get(selected);
+    if (!searchNext.disabled && result?.query === searchInput.value && active &&
+        active.searchOwner === searchOwner && active.searchPath === result.path && active.searchGroup === result.group) {
+      activate(active);
     }
     event.preventDefault();
   }
@@ -776,14 +798,13 @@ function releaseChanges(item) {
 }
 
 function releaseDescendants(item) {
-  const byKey = new Map(visible.map(value => [value.key, value]));
   for (const candidate of visible) {
     if (candidate.key === item.key) {
       releaseChanges(candidate);
       continue;
     }
     let parent = candidate.parent;
-    while (parent && parent !== item.key) parent = byKey.get(parent)?.parent;
+    while (parent && parent !== item.key) parent = visibleByKey.get(parent)?.parent;
     if (parent === item.key && candidate.isExpanded) releaseChanges(candidate);
   }
 }
@@ -851,7 +872,7 @@ function activate(item) {
   if (item.expandable) toggle(item);
   else if (item.pageOwner && !item.pageDisabled) {
     if (item.pageDirection === 'retry') {
-      const owner = changesMode ? changesOwner?.owner : visible.find(value => value.key === item.parent)?.owner;
+      const owner = changesMode ? changesOwner?.owner : visibleByKey.get(item.parent)?.owner;
       requestChanges(owner, true);
     } else requestPage(item.pageOwner, item.pageDirection, item.pageNumber);
     render();
@@ -864,14 +885,14 @@ function activate(item) {
 tree.addEventListener('focusin', event => {
   if (event.target.closest('button')) return;
   const key = event.target.closest('.treeitem')?.dataset.key;
-  const item = visible.find(value => value.key === key);
+  const item = visibleByKey.get(key);
   if (item && selected !== key) select(item, false);
 });
 
 tree.addEventListener('click', event => {
   const row = event.target.closest('.row');
   const key = row?.parentElement?.dataset.key;
-  const item = visible.find(value => value.key === key);
+  const item = visibleByKey.get(key);
   if (!item) return;
   select(item);
   if (!changesMode && !snapshot.separateChanges && item.owner) vscode.postMessage({ type: 'selectOwner', id: item.owner.id });
@@ -880,7 +901,7 @@ tree.addEventListener('click', event => {
 
 tree.addEventListener('contextmenu', event => {
   const row = event.target.closest('.row');
-  const item = visible.find(value => value.key === row?.parentElement?.dataset.key);
+  const item = visibleByKey.get(row?.parentElement?.dataset.key);
   if (!item) return;
   const kind = row.classList.contains('repo-row') ? 'repo' :
     row.classList.contains('worktree-row') ? 'worktree' : undefined;
@@ -896,7 +917,7 @@ tree.addEventListener('keydown', event => {
   if (event.ctrlKey || event.metaKey || event.altKey || event.target.closest('input, textarea, [contenteditable="true"]')) return;
   if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
     const key = event.target.closest('.treeitem')?.dataset.key;
-    const item = visible.find(value => value.key === key);
+    const item = visibleByKey.get(key);
     if (item) select(item, false);
     if (item && fileMenu.openItem(item)) event.preventDefault();
     return;
@@ -905,7 +926,7 @@ tree.addEventListener('keydown', event => {
   if ((event.target.classList?.contains('graph-action') || event.target.classList?.contains('menu-action') ||
       event.target.classList?.contains('stash-action') || event.target.classList?.contains('worktree-action') || event.target.classList?.contains('submodule-action')) &&
       (event.key === 'Enter' || event.key === ' ')) return;
-  const current = visible.find(item => item.key === selected);
+  const current = visibleByKey.get(selected);
   if (!current) return;
   const globals = ['p', 'P', 'o', 'v', 'G', 'y', 'g', 'r', 'R', 't', 'a', 's', 'd'];
   if (['q', '=', '?'].includes(event.key)) return;
@@ -925,7 +946,7 @@ tree.addEventListener('keydown', event => {
       const repo = parentRepository(current);
       if (!repo?.owner?.worktrees?.length) { handled = false; break; }
       let child = current;
-      while (child && child.parent !== repo.key) child = visible.find(item => item.key === child.parent);
+      while (child && child.parent !== repo.key) child = visibleByKey.get(child.parent);
       if (repo.showWorktrees && child?.worktreeId) select(repo);
       toggleWorktrees(repo.owner);
       break;
@@ -959,7 +980,7 @@ tree.addEventListener('keydown', event => {
       }
       else if (current.submodulesOpen) toggleSubmodules(current.key, current.owner);
       else if (current.expandable && current.isExpanded) toggle(current);
-      else select(visible.find(item => item.key === current.parent));
+      else select(visibleByKey.get(current.parent));
       break;
     case 'Enter':
     case ' ': activate(current); break;
@@ -967,7 +988,7 @@ tree.addEventListener('keydown', event => {
   }
   if (handled) {
     event.preventDefault();
-    const owner = visible.find(item => item.key === selected);
+    const owner = visibleByKey.get(selected);
     if (!changesMode && owner?.owner && owner !== current) vscode.postMessage({ type: 'selectOwner', id: owner.owner.id });
   }
 });
