@@ -280,16 +280,18 @@ pub(crate) fn batch_diff_stats(
     oids: &[Oid],
 ) -> color_eyre::Result<Vec<(Oid, DiffStat)>> {
     let repo = Repository::open(path)?;
-    Ok(batch_diff_stats_with_repo(&repo, oids, || false))
+    batch_diff_stats_with_repo(&repo, oids, || false)
 }
 
 /// Compute diff stats on an already-open repository, caching adjacent parent
 /// trees and supporting early cancellation when the caller has moved on.
+/// Skips shallow-clone boundary commits whose parent commit object is absent,
+/// while propagating corrupt-tree and diff errors.
 pub(crate) fn batch_diff_stats_with_repo(
     repo: &Repository,
     oids: &[Oid],
     should_cancel: impl Fn() -> bool,
-) -> Vec<(Oid, DiffStat)> {
+) -> color_eyre::Result<Vec<(Oid, DiffStat)>> {
     let mut results = Vec::with_capacity(oids.len());
     let mut cached_tree: Option<(Oid, git2::Tree<'_>)> = None;
     let mut opts = DiffOptions::new();
@@ -300,45 +302,35 @@ pub(crate) fn batch_diff_stats_with_repo(
         if should_cancel() {
             break;
         }
-        let Ok(commit) = repo.find_commit(oid) else {
-            continue;
-        };
+        let commit = repo.find_commit(oid)?;
         let tree = if let Some((cached_oid, tree)) = cached_tree.take()
             && cached_oid == oid
         {
             tree
         } else {
-            let Ok(tree) = commit.tree() else {
-                continue;
-            };
-            tree
+            commit.tree()?
         };
         let parent_entry = if commit.parent_count() == 0 {
             None
         } else {
-            let Ok(parent) = commit.parent(0) else {
-                continue;
+            let parent = match commit.parent(0) {
+                Ok(parent) => parent,
+                Err(error) if error.code() == git2::ErrorCode::NotFound => continue,
+                Err(error) => return Err(error.into()),
             };
             let parent_oid = parent.id();
-            let Ok(pt) = parent.tree() else {
-                continue;
-            };
+            let pt = parent.tree()?;
             Some((parent_oid, pt))
         };
-        let diff_result = repo.diff_tree_to_tree(
+        let diff = repo.diff_tree_to_tree(
             parent_entry.as_ref().map(|(_, pt)| pt),
             Some(&tree),
             Some(&mut opts),
-        );
+        )?;
         if let Some((parent_oid, pt)) = parent_entry {
             cached_tree = Some((parent_oid, pt));
         }
-        let Ok(diff) = diff_result else {
-            continue;
-        };
-        let Ok(stats) = diff.stats() else {
-            continue;
-        };
+        let stats = diff.stats()?;
         results.push((
             oid,
             DiffStat {
@@ -347,7 +339,7 @@ pub(crate) fn batch_diff_stats_with_repo(
             },
         ));
     }
-    results
+    Ok(results)
 }
 
 pub(super) fn diff_to_string(diff: &Diff<'_>, output: &mut String) -> color_eyre::Result<()> {

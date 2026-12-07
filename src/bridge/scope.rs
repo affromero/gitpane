@@ -149,11 +149,7 @@ impl Scope {
             })?;
             if let Some(expected) = &expected {
                 let token = &expected[index];
-                if token.len() != 64
-                    || !token
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-                {
+                if !crate::hash::is_sha256_hex(token) {
                     return Err(BridgeError::new(
                         "invalid_request",
                         "invalid workspace root identity",
@@ -184,18 +180,6 @@ impl Scope {
                     "Workspace folder changed; refresh before continuing.",
                 ));
             }
-            let current = DirectoryIdentity::read(&root.path).map_err(|error| {
-                BridgeError::new(
-                    "stale_target",
-                    format!("Workspace root is unavailable: {}", error.message),
-                )
-            })?;
-            if current != root.identity {
-                return Err(BridgeError::new(
-                    "stale_target",
-                    "Workspace root changed; refresh before continuing.",
-                ));
-            }
             let path = root.path.to_str().ok_or_else(|| {
                 BridgeError::new("repository_error", "workspace root is not valid UTF-8")
             })?;
@@ -207,12 +191,15 @@ impl Scope {
         Ok(serde_json::json!({"roots": roots}))
     }
 
+    pub(super) fn allows_canonical(&self, canonical: &Path) -> bool {
+        self.roots
+            .iter()
+            .any(|root| canonical.starts_with(&root.path) && root.is_current())
+    }
+
     pub(super) fn allows(&self, path: &Path) -> bool {
-        path.canonicalize().is_ok_and(|canonical| {
-            self.roots
-                .iter()
-                .any(|root| canonical.starts_with(&root.path) && root.is_current())
-        })
+        path.canonicalize()
+            .is_ok_and(|canonical| self.allows_canonical(&canonical))
     }
 
     /// Check the closest existing ancestor so uninitialized submodules can
@@ -221,7 +208,7 @@ impl Scope {
         let mut candidate = path;
         loop {
             match candidate.canonicalize() {
-                Ok(canonical) => return Ok(self.allows(&canonical)),
+                Ok(canonical) => return Ok(self.allows_canonical(&canonical)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     match candidate.symlink_metadata() {
                         Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -252,16 +239,10 @@ impl Scope {
         self.submodule_repositories(path).map(|_| ())
     }
 
+    #[cfg(test)]
     pub(super) fn validate_status_submodules(&self, path: &Path) -> Result<(), BridgeError> {
-        self.status_submodule_repositories(path).map(|_| ())
-    }
-
-    /// Status reads replacement links as entries, without opening their target.
-    pub(super) fn status_submodule_repositories(
-        &self,
-        path: &Path,
-    ) -> Result<Vec<PathBuf>, BridgeError> {
-        self.submodule_repositories_inner(path, true)
+        self.submodule_repositories_inner(path, None, true, |_, _| Ok(()))
+            .map(|_| ())
     }
 
     fn replaced_submodule_link(&self, path: &Path) -> Result<bool, BridgeError> {
@@ -303,29 +284,53 @@ impl Scope {
         }
     }
 
+    pub(super) fn validate_status_submodules_opened(
+        &self,
+        root: &Path,
+        root_repo: &git2::Repository,
+        visit: impl FnMut(&Path, &git2::Repository) -> Result<(), BridgeError>,
+    ) -> Result<(), BridgeError> {
+        self.submodule_repositories_inner(root, Some(root_repo), true, visit)
+            .map(|_| ())
+    }
+
     /// Validate all initialized descendants before any status query can traverse them.
     pub(super) fn submodule_repositories(&self, path: &Path) -> Result<Vec<PathBuf>, BridgeError> {
-        self.submodule_repositories_inner(path, false)
+        self.submodule_repositories_inner(path, None, false, |_, _| Ok(()))
     }
 
     fn submodule_repositories_inner(
         &self,
         path: &Path,
+        opened_root: Option<&git2::Repository>,
         status: bool,
+        mut visit: impl FnMut(&Path, &git2::Repository) -> Result<(), BridgeError>,
     ) -> Result<Vec<PathBuf>, BridgeError> {
         const MAX_REPOSITORIES: usize = 1024;
         const MAX_DEPTH: usize = 32;
-        let root = self.repository(path)?;
+        let owned_root_repo;
+        let (root, first_repo) = match opened_root {
+            Some(repo) => (path.to_path_buf(), repo),
+            None => {
+                let (canonical, repo) = self.repository_open(path)?;
+                owned_root_repo = repo;
+                (canonical, &owned_root_repo)
+            }
+        };
         let mut seen = HashSet::from([root.clone()]);
-        let mut pending = vec![(root, 0)];
+        let mut pending: Vec<(PathBuf, git2::Repository, usize)> = Vec::new();
         let mut descendants = Vec::new();
-        while let Some((parent, depth)) = pending.pop() {
-            self.validate_modules_file(&parent)?;
-            let repo = git2::Repository::open(&parent)
-                .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
+        let mut inspect_parent = |parent: &Path,
+                                  repo: &git2::Repository,
+                                  depth: usize,
+                                  seen: &mut HashSet<PathBuf>,
+                                  descendants: &mut Vec<PathBuf>,
+                                  pending: &mut Vec<(PathBuf, git2::Repository, usize)>|
+         -> Result<(), BridgeError> {
+            self.validate_modules_file(parent)?;
             // Authorize conservative candidate locations, including conflict
             // stages, before a status caller can inspect any checkouts.
-            for relative in crate::git::status::submodule_candidate_paths(&repo)
+            for relative in crate::git::status::submodule_candidate_paths(repo)
                 .map_err(|error| BridgeError::new("repository_error", error.to_string()))?
             {
                 if relative.as_os_str().is_empty()
@@ -355,7 +360,7 @@ impl Scope {
                     ));
                 }
             }
-            let submodules = crate::git::status::submodule_registrations(&repo)
+            let submodules = crate::git::status::submodule_registrations(repo)
                 .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
             for submodule in submodules {
                 let relative = &submodule.path;
@@ -408,7 +413,7 @@ impl Scope {
                         return Err(BridgeError::new("repository_error", error.to_string()));
                     }
                 }
-                let child = self.repository(&child)?;
+                let (child, child_repo) = self.repository_open(&child)?;
                 if !seen.insert(child.clone()) {
                     return Err(BridgeError::new(
                         "invalid_request",
@@ -421,14 +426,38 @@ impl Scope {
                         "submodule nesting exceeds the inspection limit",
                     ));
                 }
+                visit(&child, &child_repo)?;
                 descendants.push(child.clone());
-                pending.push((child, depth + 1));
+                pending.push((child, child_repo, depth + 1));
             }
+            Ok(())
+        };
+
+        inspect_parent(
+            &root,
+            first_repo,
+            0,
+            &mut seen,
+            &mut descendants,
+            &mut pending,
+        )?;
+        while let Some((parent, repo, depth)) = pending.pop() {
+            inspect_parent(
+                &parent,
+                &repo,
+                depth,
+                &mut seen,
+                &mut descendants,
+                &mut pending,
+            )?;
         }
         Ok(descendants)
     }
 
-    pub(super) fn repository(&self, path: &Path) -> Result<PathBuf, BridgeError> {
+    pub(super) fn repository_open(
+        &self,
+        path: &Path,
+    ) -> Result<(PathBuf, git2::Repository), BridgeError> {
         if !path.is_absolute() {
             return Err(BridgeError::new(
                 "invalid_request",
@@ -441,7 +470,7 @@ impl Scope {
                 format!("invalid repository path: {error}"),
             )
         })?;
-        if !self.allows(&canonical) {
+        if !self.allows_canonical(&canonical) {
             return Err(BridgeError::new(
                 "outside_workspace",
                 "repository is outside the current workspace",
@@ -460,12 +489,16 @@ impl Scope {
             .map_err(|error| {
                 BridgeError::new("repository_error", format!("invalid working tree: {error}"))
             })?;
-        if workdir != canonical || !self.allows(&workdir) {
+        if workdir != canonical || !self.allows_canonical(&workdir) {
             return Err(BridgeError::new(
                 "outside_workspace",
                 "path does not identify a workspace repository root",
             ));
         }
-        Ok(canonical)
+        Ok((canonical, repo))
+    }
+
+    pub(super) fn repository(&self, path: &Path) -> Result<PathBuf, BridgeError> {
+        self.repository_open(path).map(|(canonical, _)| canonical)
     }
 }

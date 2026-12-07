@@ -532,10 +532,7 @@ fn worktree_selection(
 }
 
 fn valid_identity(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    crate::hash::is_sha256_hex(value)
 }
 
 pub(super) fn worktree_remove_preview(

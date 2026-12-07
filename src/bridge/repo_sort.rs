@@ -84,7 +84,12 @@ pub(super) fn sort(scope: &Scope, request: Request) -> Result<Value, BridgeError
     let mut indices: Vec<usize> = (0..paths.len()).collect();
     indices.sort_by(|a, b| repo_sort::compare(&keys[*a], &keys[*b], order));
     for path in &paths {
-        scope.repository(path)?;
+        if !scope.allows_canonical(path) {
+            return Err(BridgeError::new(
+                "outside_workspace",
+                "repository is outside the current workspace",
+            ));
+        }
     }
     Ok(json!({"indices": indices}))
 }

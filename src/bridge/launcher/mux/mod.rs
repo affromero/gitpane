@@ -375,6 +375,20 @@ pub(in crate::bridge) fn execute(
             }
         }
         LaunchPlan::Herdr { create, command } => {
+            let context_unchanged = || {
+                selected_with_base(
+                    &repo,
+                    &input.id,
+                    &input.fingerprint,
+                    input.expected_base_ref.as_deref(),
+                )
+                .is_ok()
+                    && collect(&action, &fingerprint, &input.backend).is_ok_and(|values| {
+                        values.iter().any(|value| {
+                            value.id == input.choice && value.token == input.context_token
+                        })
+                    })
+            };
             let output = launch(&create, &repo, false)?;
             let tab_pane = if let Some(workspace) = &choice.workspace {
                 if !scope
@@ -387,19 +401,7 @@ pub(in crate::bridge) fn execute(
                         "Herdr created a tab but the repository changed.",
                     ));
                 }
-                if selected_with_base(
-                    &repo,
-                    &input.id,
-                    &input.fingerprint,
-                    input.expected_base_ref.as_deref(),
-                )
-                .is_err()
-                    || !collect(&action, &fingerprint, &input.backend).is_ok_and(|values| {
-                        values.iter().any(|value| {
-                            value.id == input.choice && value.token == input.context_token
-                        })
-                    })
-                {
+                if !context_unchanged() {
                     return Err(error(
                         "partial_completion",
                         "Herdr created a tab but the launcher context changed.",
@@ -407,19 +409,9 @@ pub(in crate::bridge) fn execute(
                 }
                 let pane =
                     verified_created_tab(&output.stdout, workspace, &choice.existing_terminals)?;
-                if selected_with_base(
-                    &repo,
-                    &input.id,
-                    &input.fingerprint,
-                    input.expected_base_ref.as_deref(),
-                )
-                .is_err()
-                    || !collect(&action, &fingerprint, &input.backend).is_ok_and(|values| {
-                        values.iter().any(|value| {
-                            value.id == input.choice && value.token == input.context_token
-                        })
-                    })
-                {
+                // When a command will follow, the recheck right before `herdr pane run`
+                // verifies both repository and launcher context without a back-to-back pass.
+                if command.is_none() && !context_unchanged() {
                     return Err(error(
                         "partial_completion",
                         "Herdr created a tab but the launcher context changed.",
@@ -461,19 +453,7 @@ pub(in crate::bridge) fn execute(
                         "Herdr pane was created but the repository changed before the command ran.",
                     ));
                 }
-                if selected_with_base(
-                    &repo,
-                    &input.id,
-                    &input.fingerprint,
-                    input.expected_base_ref.as_deref(),
-                )
-                .is_err()
-                    || !collect(&action, &fingerprint, &input.backend).is_ok_and(|values| {
-                        values.iter().any(|value| {
-                            value.id == input.choice && value.token == input.context_token
-                        })
-                    })
-                {
+                if !context_unchanged() {
                     return Err(error(
                         "partial_completion",
                         "Herdr pane was created but the launcher context changed before the command ran.",

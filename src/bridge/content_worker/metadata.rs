@@ -454,6 +454,27 @@ fn canonical_results(request: &Request, items: &[Item]) -> Result<Vec<Value>, Br
 
 const MODE_FORMAT: &str = "--batch-check=%(objectname) %(objectmode) %(objecttype) %(objectsize)";
 
+fn is_unsupported_mode_stderr(stderr: &str) -> bool {
+    stderr.lines().any(|line| {
+        line == "fatal: unknown format element: objectmode"
+            || line == "fatal: bad cat-file format: %(objectmode)"
+            || line == "error: unknown switch `Z'"
+            || line == "error: unknown option `Z'"
+    })
+}
+
+enum ModeError {
+    Unsupported,
+    Other(BridgeError),
+}
+
+impl From<BridgeError> for ModeError {
+    fn from(error: BridgeError) -> Self {
+        Self::Other(error)
+    }
+}
+
+#[cfg(test)]
 fn supports_object_mode(request: &Request) -> Result<bool, BridgeError> {
     let output = super::runner::git_probe(
         request,
@@ -468,13 +489,7 @@ fn supports_object_mode(request: &Request) -> Result<bool, BridgeError> {
         return Ok(true);
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let unsupported = stderr.lines().any(|line| {
-        line == "fatal: unknown format element: objectmode"
-            || line == "fatal: bad cat-file format: %(objectmode)"
-            || line == "error: unknown switch `Z'"
-            || line == "error: unknown option `Z'"
-    });
-    if unsupported {
+    if is_unsupported_mode_stderr(&stderr) {
         return Ok(false);
     }
     Err(failure(format!(
@@ -495,6 +510,8 @@ impl CatFile {
     fn new(request: &Request) -> Result<Self, BridgeError> {
         let mut child = super::runner::command(request)
             .args(["cat-file", MODE_FORMAT, "-Z"])
+            .env("LC_ALL", "C")
+            .env("LANGUAGE", "C")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -536,24 +553,56 @@ impl CatFile {
         })
     }
 
-    fn query(&mut self, spec: &str) -> Result<ModeObject, BridgeError> {
-        let input = self
-            .input
-            .as_mut()
-            .ok_or_else(|| failure("Git input is unavailable."))?;
-        input
-            .write_all(spec.as_bytes())
-            .and_then(|_| input.write_all(b"\0"))
-            .and_then(|_| input.flush())
-            .map_err(failure)?;
+    fn classify_failure(&mut self, default: BridgeError) -> ModeError {
+        drop(self.input.take());
+        let status = self.child.take().and_then(|mut child| child.wait().ok());
+        let stderr = self
+            .stderr
+            .take()
+            .and_then(|reader| reader.join().ok())
+            .and_then(|result| result.ok());
+        if let (Some(status), Some((bytes, overflow))) = (status, stderr)
+            && !status.success()
+        {
+            if overflow {
+                return ModeError::Other(failure("Git error output exceeds the size limit."));
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            if is_unsupported_mode_stderr(&text) {
+                return ModeError::Unsupported;
+            }
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return ModeError::Other(failure(format!("Git metadata failed: {trimmed}")));
+            }
+        }
+        ModeError::Other(default)
+    }
+
+    fn query(&mut self, spec: &str) -> Result<ModeObject, ModeError> {
+        let write_result = {
+            let input = self
+                .input
+                .as_mut()
+                .ok_or_else(|| ModeError::Other(failure("Git input is unavailable.")))?;
+            input
+                .write_all(spec.as_bytes())
+                .and_then(|_| input.write_all(b"\0"))
+                .and_then(|_| input.flush())
+        };
+        if let Err(error) = write_result {
+            return Err(self.classify_failure(failure(error)));
+        }
         let mut record = Vec::new();
-        (&mut self.output)
+        if let Err(error) = (&mut self.output)
             .take((OUTPUT_LIMIT + 1) as u64)
             .read_until(0, &mut record)
-            .map_err(failure)?;
+        {
+            return Err(self.classify_failure(failure(error)));
+        }
         self.total = self.total.saturating_add(record.len());
         if self.total > OUTPUT_LIMIT || record.last() != Some(&0) {
-            return Err(failure("Truncated or oversized Git object output."));
+            return Err(self.classify_failure(failure("Truncated or oversized Git object output.")));
         }
         record.pop();
         if record == [spec.as_bytes(), b" missing"].concat() {
@@ -591,7 +640,7 @@ impl CatFile {
             .and_then(|v| v.parse::<u64>().ok())
             .ok_or_else(|| failure("Malformed Git object size."))?;
         if fields.next().is_some() || !matches!(kind.as_str(), "blob" | "tree" | "commit" | "tag") {
-            return Err(failure("Malformed Git object output."));
+            return Err(ModeError::Other(failure("Malformed Git object output.")));
         }
         Ok(ModeObject::Present {
             oid: object,
@@ -601,11 +650,11 @@ impl CatFile {
         })
     }
 
-    fn finish(mut self) -> Result<(), BridgeError> {
+    fn finish(mut self) -> Result<(), ModeError> {
         drop(self.input.take());
         let mut extra = [0u8; 1];
         if self.output.read(&mut extra).map_err(failure)? != 0 {
-            return Err(failure("Unexpected Git object output."));
+            return Err(ModeError::Other(failure("Unexpected Git object output.")));
         }
         let status = self
             .child
@@ -622,13 +671,19 @@ impl CatFile {
             .map_err(|_| failure("Git error reader failed."))?
             .map_err(failure)?;
         if overflow {
-            return Err(failure("Git error output exceeds the size limit."));
+            return Err(ModeError::Other(failure(
+                "Git error output exceeds the size limit.",
+            )));
         }
         if !status.success() {
-            return Err(failure(format!(
+            let text = String::from_utf8_lossy(&stderr);
+            if is_unsupported_mode_stderr(&text) {
+                return Err(ModeError::Unsupported);
+            }
+            return Err(ModeError::Other(failure(format!(
                 "Git metadata failed: {}",
-                String::from_utf8_lossy(&stderr).trim()
-            )));
+                text.trim()
+            ))));
         }
         Ok(())
     }
@@ -655,7 +710,16 @@ enum ModeObject {
     },
 }
 
+#[cfg(test)]
 fn mode_results(request: &Request, items: &[Item]) -> Result<Vec<Value>, BridgeError> {
+    match mode_results_inner(request, items) {
+        Ok(results) => Ok(results),
+        Err(ModeError::Unsupported) => Err(failure("Git objectmode cat-file is unsupported.")),
+        Err(ModeError::Other(error)) => Err(error),
+    }
+}
+
+fn mode_results_inner(request: &Request, items: &[Item]) -> Result<Vec<Value>, ModeError> {
     let mut cat = CatFile::new(request)?;
     let head = if items.iter().any(|item| item.reference == "HEAD") {
         match cat.query("HEAD^{commit}")? {
@@ -666,7 +730,11 @@ fn mode_results(request: &Request, items: &[Item]) -> Result<Vec<Value>, BridgeE
                 kind,
                 ..
             } if kind == "commit" => Some(oid),
-            _ => return Err(failure("Malformed Git HEAD object output.")),
+            _ => {
+                return Err(ModeError::Other(failure(
+                    "Malformed Git HEAD object output.",
+                )));
+            }
         }
     } else {
         None
@@ -702,7 +770,7 @@ fn mode_results(request: &Request, items: &[Item]) -> Result<Vec<Value>, BridgeE
                     ),
                 );
             }
-            _ => return Err(stale()),
+            _ => return Err(ModeError::Other(stale())),
         }
     }
     let mut results = Vec::with_capacity(items.len());
@@ -765,7 +833,7 @@ fn mode_results(request: &Request, items: &[Item]) -> Result<Vec<Value>, BridgeE
                     results.push(json!({"metadata": {"oid": oid, "mode": mode, "size": size, "head_oid": head_oid}}));
                 }
             }
-            _ => return Err(failure("Malformed Git file mode.")),
+            _ => return Err(ModeError::Other(failure("Malformed Git file mode."))),
         }
     }
     cat.finish()?;
@@ -773,33 +841,63 @@ fn mode_results(request: &Request, items: &[Item]) -> Result<Vec<Value>, BridgeE
         let found = entries(request, &paths, reference.as_deref())?;
         for (missing_ref, path, stage) in &missing_specs {
             if *missing_ref == reference && found.contains_key(&(path.clone(), *stage)) {
-                return Err(stale());
+                return Err(ModeError::Other(stale()));
             }
         }
     }
     Ok(results)
 }
 
-fn snapshot(request: &Request, items: &[Item], fast: bool) -> Result<Snapshot, BridgeError> {
-    let (config, config_volatile) = config(request)?;
-    let (replacements, replacements_volatile) = replacements(request)?;
-    let results = if fast {
-        mode_results(request, items)?
-    } else {
-        canonical_results(request, items)?
-    };
-    Ok(Snapshot {
-        config,
-        volatile: config_volatile || replacements_volatile,
-        replacements,
-        results,
+struct MetadataEnv {
+    config: String,
+    replacements: String,
+    volatile: bool,
+}
+
+fn config_and_replacements(request: &Request) -> Result<MetadataEnv, BridgeError> {
+    std::thread::scope(|scope| {
+        let replacements_handle = scope.spawn(|| replacements(request));
+        let (config, config_volatile) = config(request)?;
+        let (replacements, replacements_volatile) = replacements_handle
+            .join()
+            .map_err(|_| failure("Git replacement lookup thread failed."))??;
+        Ok(MetadataEnv {
+            config,
+            replacements,
+            volatile: config_volatile || replacements_volatile,
+        })
     })
 }
 
+fn snapshot(
+    request: &Request,
+    items: &[Item],
+    fast: bool,
+) -> Result<(Snapshot, bool), BridgeError> {
+    let env = config_and_replacements(request)?;
+    let (results, used_fast) = if fast {
+        match mode_results_inner(request, items) {
+            Ok(results) => (results, true),
+            Err(ModeError::Unsupported) => (canonical_results(request, items)?, false),
+            Err(ModeError::Other(error)) => return Err(error),
+        }
+    } else {
+        (canonical_results(request, items)?, false)
+    };
+    Ok((
+        Snapshot {
+            config: env.config,
+            volatile: env.volatile,
+            replacements: env.replacements,
+            results,
+        },
+        used_fast,
+    ))
+}
+
 pub(super) fn metadata(request: &Request, items: &[Item]) -> Result<Value, BridgeError> {
-    let fast = supports_object_mode(request)?;
-    let first = snapshot(request, items, fast)?;
-    let second = snapshot(request, items, fast)?;
+    let (first, fast) = snapshot(request, items, true)?;
+    let (second, _) = snapshot(request, items, fast)?;
     if first != second {
         return Err(stale());
     }
@@ -814,12 +912,11 @@ pub(super) fn verified_content(
     path: &str,
     regular_only: bool,
 ) -> Result<(), BridgeError> {
-    let fast = supports_object_mode(request)?;
     let items = [Item {
         reference: reference.to_owned(),
         path: path.to_owned(),
     }];
-    let first = snapshot(request, &items, fast)?;
+    let (first, fast) = snapshot(request, &items, true)?;
     let result = first
         .results
         .first()
@@ -862,7 +959,7 @@ pub(super) fn verified_content(
         reference
     };
     super::runner::content_drained(request, pinned, path)?;
-    if first != snapshot(request, &items, fast)? {
+    if first != snapshot(request, &items, fast)?.0 {
         return Err(stale());
     }
     Ok(())

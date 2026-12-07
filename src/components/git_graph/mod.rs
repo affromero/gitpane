@@ -374,18 +374,19 @@ impl GitGraph {
                     guard.complete();
                     // Compute stats on the already-open repository, cancelling
                     // early if a newer graph load superseded this generation.
-                    if options.show_stats && active_gen.load(Ordering::Relaxed) == load_gen {
-                        let stats = crate::git::commit_files::batch_diff_stats_with_repo(
+                    if options.show_stats
+                        && active_gen.load(Ordering::Relaxed) == load_gen
+                        && let Ok(stats) = crate::git::commit_files::batch_diff_stats_with_repo(
                             &repo,
                             &oids,
                             || active_gen.load(Ordering::Relaxed) != load_gen,
-                        );
-                        if active_gen.load(Ordering::Relaxed) == load_gen {
-                            let _ = tx.send(Action::DiffStatsLoaded {
-                                generation: load_gen,
-                                stats,
-                            });
-                        }
+                        )
+                        && active_gen.load(Ordering::Relaxed) == load_gen
+                    {
+                        let _ = tx.send(Action::DiffStatsLoaded {
+                            generation: load_gen,
+                            stats,
+                        });
                     }
                 }
                 Err(e) => {

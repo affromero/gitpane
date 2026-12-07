@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::config::SubmoduleConfig;
 use crate::git::status::{
     FileEntry, FileStatus, query_status_scoped, submodule_registrations,
-    validate_initialized_submodule, watched_file, watched_symlinks,
+    validate_initialized_submodule_repo, watched_file, watched_symlinks,
 };
 
 use super::{
@@ -48,13 +48,34 @@ pub(super) fn query(
     summary_only: bool,
     watched_paths: &[PathBuf],
 ) -> Result<Value, BridgeError> {
-    if scope.repository(repo)? != repo {
+    let (canonical, common_repo) = scope.repository_open(repo)?;
+    if canonical != repo {
         return Err(BridgeError::new(
             "stale_target",
             "Repository changed while collecting status",
         ));
     }
-    let repo_identity = RepositoryIdentity::read(repo)?;
+    query_opened(
+        repo,
+        &common_repo,
+        scope,
+        sub_cfg,
+        include_worktrees,
+        summary_only,
+        watched_paths,
+    )
+}
+
+pub(super) fn query_opened(
+    repo: &Path,
+    common_repo: &git2::Repository,
+    scope: &Scope,
+    sub_cfg: &SubmoduleConfig,
+    include_worktrees: bool,
+    summary_only: bool,
+    watched_paths: &[PathBuf],
+) -> Result<Value, BridgeError> {
+    let repo_identity = RepositoryIdentity::read_opened(repo, common_repo)?;
     if watched_paths.len() > 256
         || watched_paths.iter().any(|path| {
             let bytes = path.as_os_str().as_encoded_bytes();
@@ -79,10 +100,8 @@ pub(super) fn query(
             validate_file_path(scope, repo, path)?;
         }
     }
-    validate_submodules(scope, repo, sub_cfg)?;
-    let common_repo = git2::Repository::open(repo)
-        .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
-    let is_linked_worktree = is_registered_linked_worktree(&common_repo, repo)?;
+    validate_submodules_opened(scope, repo, common_repo)?;
+    let is_linked_worktree = is_registered_linked_worktree(common_repo, repo)?;
     let common_dir = common_repo
         .commondir()
         .canonicalize()
@@ -91,12 +110,15 @@ pub(super) fn query(
     let worktree_identities = RefCell::new(HashMap::<PathBuf, String>::new());
     let allow_worktree = |path: &Path| match scope.allows_missing(path) {
         Ok(false) => false,
-        Ok(true) => match scope.repository(path).and_then(|path| {
-            validate_submodules(scope, &path, sub_cfg)?;
-            let identity = RepositoryIdentity::read(&path)?.fingerprint()?;
-            worktree_identities.borrow_mut().insert(path, identity);
-            Ok(())
-        }) {
+        Ok(true) => match scope
+            .repository_open(path)
+            .and_then(|(path, worktree_repo)| {
+                validate_submodules_opened(scope, &path, &worktree_repo)?;
+                let identity =
+                    RepositoryIdentity::read_opened(&path, &worktree_repo)?.fingerprint()?;
+                worktree_identities.borrow_mut().insert(path, identity);
+                Ok(())
+            }) {
             Ok(()) => true,
             Err(error) => {
                 *failure.borrow_mut() = Some(error);
@@ -156,7 +178,7 @@ pub(super) fn query(
             }
         }
         let symlink_set: HashSet<&Path> = symlinks.iter().copied().collect();
-        let batch = watched_symlinks(&common_repo, &symlinks);
+        let batch = watched_symlinks(common_repo, &symlinks);
         for path in paths {
             let entry = (|| {
                 if let Some(error) = initial_errors.remove(path) {
@@ -170,14 +192,14 @@ pub(super) fn query(
                             BridgeError::new("repository_error", error.to_string())
                         })?;
                         if batch_status.fallback.contains(path) {
-                            watched_file(&common_repo, path).map_err(|error| {
+                            watched_file(common_repo, path).map_err(|error| {
                                 BridgeError::new("repository_error", error.to_string())
                             })?
                         } else {
                             batch_status.files.get(path).cloned().flatten()
                         }
                     } else {
-                        watched_file(&common_repo, path).map_err(|error| {
+                        watched_file(common_repo, path).map_err(|error| {
                             BridgeError::new("repository_error", error.to_string())
                         })?
                     }
@@ -209,11 +231,11 @@ pub(super) fn query(
         .worktree_info
         .iter()
         .map(|worktree| {
-            let path = scope.repository(&worktree.path)?;
+            let (path, worktree_repo) = scope.repository_open(&worktree.path)?;
             let expected = worktree_identities.get(&path).ok_or_else(|| {
                 BridgeError::new("stale_target", "Worktree changed while collecting status")
             })?;
-            if RepositoryIdentity::read(&path)?.fingerprint()? != *expected {
+            if RepositoryIdentity::read_opened(&path, &worktree_repo)?.fingerprint()? != *expected {
                 return Err(BridgeError::new(
                     "stale_target",
                     "Worktree changed while collecting status",
@@ -240,7 +262,7 @@ pub(super) fn query(
     let mut incomplete_submodules = Vec::new();
     let mut incomplete_submodules_omitted = 0usize;
     if result.has_submodules {
-        let registrations = submodule_registrations(&common_repo)
+        let registrations = submodule_registrations(common_repo)
             .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
         for entry in registrations {
             if !entry.configured_path || entry.configured_index_oid.is_some() {
@@ -298,9 +320,10 @@ pub(super) fn query(
         response["files_truncated"] = json!(files_truncated);
         response["watched_errors"] = json!(watched_errors);
     }
-    if scope.repository(repo)? != repo
-        || RepositoryIdentity::read(repo)? != repo_identity
-        || is_registered_linked_worktree(&common_repo, repo)? != is_linked_worktree
+    let (rechecked_path, rechecked_repo) = scope.repository_open(repo)?;
+    if rechecked_path != repo
+        || RepositoryIdentity::read_opened(repo, &rechecked_repo)? != repo_identity
+        || is_registered_linked_worktree(common_repo, repo)? != is_linked_worktree
     {
         return Err(BridgeError::new(
             "stale_target",
@@ -310,20 +333,19 @@ pub(super) fn query(
     Ok(response)
 }
 
-fn validate_submodules(
+fn validate_submodules_opened(
     scope: &Scope,
     repo: &Path,
-    sub_cfg: &SubmoduleConfig,
+    opened: &git2::Repository,
 ) -> Result<(), BridgeError> {
-    for child in scope.status_submodule_repositories(repo)? {
-        validate_initialized_submodule(&child, sub_cfg).map_err(|error| {
+    scope.validate_status_submodules_opened(repo, opened, |child, child_repo| {
+        validate_initialized_submodule_repo(child_repo).map_err(|error| {
             BridgeError::new(
                 "repository_error",
                 format!("submodule {}: {error}", child.display()),
             )
-        })?;
-    }
-    Ok(())
+        })
+    })
 }
 
 #[cfg(test)]

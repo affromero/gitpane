@@ -305,6 +305,7 @@ pub(super) fn query(
     let oids: Vec<_> = rows.iter().map(|row| row.oid).collect();
     let stats: HashMap<_, _> = if options.show_stats && !defer_stats {
         batch_diff_stats_with_repo(&git_repo, &oids, || false)
+            .map_err(|error| BridgeError::new("repository_error", error.to_string()))?
             .into_iter()
             .collect()
     } else {

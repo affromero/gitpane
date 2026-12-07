@@ -4,13 +4,18 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::herdr_core::valid_address as local_terminal;
 use super::liveness::bounded_output;
 
 const MAX_PANES: usize = 128;
+const MAX_PROBE_CONCURRENCY: usize = 8;
+
+static CONTEXT: OnceLock<Context> = OnceLock::new();
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Context {
@@ -56,12 +61,6 @@ fn valid_id(value: &str) -> bool {
         && !value
             .chars()
             .any(|ch| ch.is_control() || ch.is_whitespace())
-}
-
-fn local_terminal(value: &str) -> bool {
-    value.strip_prefix('t').is_some_and(|rest| {
-        !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_alphanumeric())
-    })
 }
 
 fn parse_layout(output: &[u8]) -> Result<Layout, String> {
@@ -264,9 +263,25 @@ pub(crate) fn current_context() -> Result<&'static Context, String> {
 /// Before pinning a source pane, skip missing CLIs, unavailable desktops, and
 /// hidden workers. Preserve other probe errors and any already pinned source.
 pub(crate) fn detected_context() -> Result<Option<&'static Context>, String> {
-    static CONTEXT: OnceLock<Context> = OnceLock::new();
     let terminal = std::env::var("HC_TERMINAL_ID").unwrap_or_default();
     pin_context(&CONTEXT, &terminal, probe_layout)
+}
+
+/// Pin or reuse the current terminal context using an already-fetched layout,
+/// avoiding a redundant `herdr-app ls` spawn on cold processes.
+fn current_context_in(current_layout: &Layout) -> Result<&'static Context, String> {
+    if let Some(context) = CONTEXT.get() {
+        return Ok(context);
+    }
+    let terminal = std::env::var("HC_TERMINAL_ID").unwrap_or_default();
+    if !local_terminal(&terminal) {
+        return Err("terminal is not displayed in the local Herdr app".into());
+    }
+    let context = current_layout.context(&terminal)?;
+    let _ = CONTEXT.set(context);
+    CONTEXT
+        .get()
+        .ok_or_else(|| "terminal is not displayed in the local Herdr app".into())
 }
 
 fn pin_context<'a>(
@@ -468,7 +483,9 @@ fn choices(layout: &Layout, context: &Context) -> Result<Vec<(String, String)>, 
 }
 
 pub(crate) fn placement_choices() -> Result<Vec<(String, String)>, String> {
-    choices(&layout()?, current_context()?)
+    let layout = layout()?;
+    let source = current_context_in(&layout)?;
+    choices(&layout, source)
 }
 
 pub(crate) struct LauncherChoice {
@@ -479,7 +496,7 @@ pub(crate) struct LauncherChoice {
 
 pub(crate) fn launcher_choices(value: &str) -> Result<Vec<LauncherChoice>, String> {
     let layout = layout()?;
-    let source = current_context()?;
+    let source = current_context_in(&layout)?;
     layout.verify(source)?;
     let values = if value.trim() == "ask" {
         choices(&layout, source)?
@@ -557,27 +574,81 @@ pub(crate) fn pane_sessions() -> Result<Vec<(String, PathBuf)>, String> {
 
 fn pane_sessions_with(
     initial_layout: Layout,
-    mut get_terminal: impl FnMut(&str) -> Result<Value, String>,
+    get_terminal: impl Fn(&str) -> Result<Value, String> + Sync,
     mut refresh_layout: impl FnMut() -> Result<Layout, String>,
 ) -> Result<Vec<(String, PathBuf)>, String> {
-    let mut panes = Vec::new();
-    for (_, _, pane) in initial_layout.contexts() {
-        let terminal = match get_terminal(&pane.terminal) {
+    let terminals: Vec<&str> = initial_layout
+        .contexts()
+        .map(|(_, _, pane)| pane.terminal.as_str())
+        .collect();
+    if terminals.is_empty() {
+        return Ok(Vec::new());
+    }
+    let raw_results: Vec<Result<Value, String>> = if terminals.len() == 1 {
+        vec![get_terminal(terminals[0])]
+    } else {
+        let worker_count = terminals.len().min(MAX_PROBE_CONCURRENCY);
+        let next = AtomicUsize::new(0);
+        let mut ordered: Vec<Option<Result<Value, String>>> =
+            (0..terminals.len()).map(|_| None).collect();
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..worker_count)
+                .map(|_| {
+                    let terminals = &terminals;
+                    let next = &next;
+                    let get_terminal = &get_terminal;
+                    scope.spawn(move || {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next.fetch_add(1, Ordering::Relaxed);
+                            if idx >= terminals.len() {
+                                break;
+                            }
+                            local.push((idx, get_terminal(terminals[idx])));
+                        }
+                        local
+                    })
+                })
+                .collect();
+            for handle in handles {
+                if let Ok(chunk) = handle.join() {
+                    for (idx, result) in chunk {
+                        ordered[idx] = Some(result);
+                    }
+                }
+            }
+        });
+        ordered
+            .into_iter()
+            .map(|entry| entry.unwrap_or_else(|| Err("Herdr terminal probe panicked".into())))
+            .collect()
+    };
+
+    let mut panes = Vec::with_capacity(terminals.len());
+    let mut refreshed_layout: Option<Layout> = None;
+    for (address, result) in terminals.into_iter().zip(raw_results) {
+        let terminal = match result {
             Ok(terminal) => terminal,
             Err(error) => {
                 // A terminal may close between the layout snapshot and hc get.
                 // Ignore only a confirmed removal; preserve real backend errors.
-                let current_layout = refresh_layout().map_err(|refresh_error| {
-                    format!("{error}; could not refresh Herdr layout: {refresh_error}")
-                })?;
-                if current_layout.context(&pane.terminal).is_err() {
+                let current_layout = match &refreshed_layout {
+                    Some(layout) => layout,
+                    None => {
+                        let layout = refresh_layout().map_err(|refresh_error| {
+                            format!("{error}; could not refresh Herdr layout: {refresh_error}")
+                        })?;
+                        refreshed_layout.insert(layout)
+                    }
+                };
+                if current_layout.context(address).is_err() {
                     continue;
                 }
                 return Err(error);
             }
         };
-        if let Some(cwd) = terminal_cwd(terminal, &pane.terminal)? {
-            panes.push((pane.terminal.clone(), cwd));
+        if let Some(cwd) = terminal_cwd(terminal, address)? {
+            panes.push((address.to_owned(), cwd));
         }
     }
     Ok(panes)

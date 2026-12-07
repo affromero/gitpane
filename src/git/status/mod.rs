@@ -365,16 +365,23 @@ pub(crate) fn watched_symlinks(
     Ok(WatchedSymlinkStatuses { files, fallback })
 }
 
-/// Validate a scoped descendant separately because libgit2 may suppress errors
-/// while computing its parent's submodule status.
-pub(crate) fn validate_initialized_submodule(
-    path: &Path,
-    sub_cfg: &SubmoduleConfig,
-) -> color_eyre::Result<()> {
-    let repo = Repository::open(path)?;
+/// Validate a scoped descendant's repository metadata (index, config, HEAD)
+/// without duplicating the parent's full working-tree status scan.
+pub(crate) fn validate_initialized_submodule_repo(repo: &Repository) -> color_eyre::Result<()> {
+    repo.config()?;
     repo.index()?;
-    collect_change_summary(&repo, path, false, sub_cfg, true)?;
-    Ok(())
+    match repo.head() {
+        Ok(_) => Ok(()),
+        Err(error)
+            if matches!(
+                error.code(),
+                git2::ErrorCode::NotFound | git2::ErrorCode::UnbornBranch
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Status query with `git fetch` first. Used by explicit user refresh (`r` key).

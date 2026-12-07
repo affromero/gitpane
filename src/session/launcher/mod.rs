@@ -375,14 +375,15 @@ pub(crate) fn parse_tmux_windows(output: &str) -> Vec<(String, String)> {
 /// tmux windows across all sessions as `(label, target)`. Empty when tmux is
 /// absent or errors.
 pub(crate) fn tmux_windows() -> Vec<(String, String)> {
-    let output = std::process::Command::new("tmux")
-        .args([
-            "list-windows",
-            "-a",
-            "-F",
-            "#{window_id}\t#{session_name}:#{window_index} #{window_name}",
-        ])
-        .output();
+    let mut command = std::process::Command::new("tmux");
+    command.args([
+        "list-windows",
+        "-a",
+        "-F",
+        "#{window_id}\t#{session_name}:#{window_index} #{window_name}",
+    ]);
+    let output =
+        crate::session::liveness::probe_output(&mut command, std::time::Duration::from_secs(5));
     match output {
         Ok(o) if o.status.success() => parse_tmux_windows(&String::from_utf8_lossy(&o.stdout)),
         _ => Vec::new(),
@@ -585,13 +586,11 @@ pub(crate) fn forward_right_click_in_herdr() {
     if !reachable {
         return;
     }
-    let status = std::process::Command::new("herdr")
-        .args(["pane", "input", "--current", "--right-click", "pane"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-    if let Err(e) = status {
+    let mut command = std::process::Command::new("herdr");
+    command.args(["pane", "input", "--current", "--right-click", "pane"]);
+    if let Err(e) =
+        crate::session::liveness::probe_output(&mut command, std::time::Duration::from_secs(3))
+    {
         tracing::debug!("could not forward right-click to herdr: {e}");
     }
 }

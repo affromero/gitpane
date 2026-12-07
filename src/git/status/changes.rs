@@ -67,6 +67,14 @@ impl From<&SubmoduleInfo> for SubmoduleDetails {
 }
 
 impl ChangeRecord {
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub(crate) fn group(&self) -> &'static str {
+        self.group
+    }
+
     pub(crate) fn matches(&self, path: &str, group: &str) -> bool {
         self.path == path && self.group == group
     }

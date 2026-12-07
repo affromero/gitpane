@@ -70,10 +70,7 @@ fn repository_error(error: impl std::fmt::Display) -> BridgeError {
 }
 
 fn identity(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    crate::hash::is_sha256_hex(value)
 }
 
 fn entry(path: &str, mode: u32, oid: git2::Oid) -> Result<Value, BridgeError> {

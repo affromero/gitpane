@@ -91,21 +91,14 @@ fn validate(request: &Request) -> Result<(), BridgeError> {
     if request.version != 1 || !request.git_executable.is_absolute() {
         return Err(invalid("Invalid worker version or Git executable."));
     }
-    if request.expected_repo_identity.len() != 64
-        || !request
-            .expected_repo_identity
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+    if !crate::hash::is_sha256_hex(&request.expected_repo_identity) {
         return Err(invalid("Invalid repository identity."));
     }
     match &request.operation {
         Operation::GraphStats { oids } => {
             if oids.is_empty()
                 || oids.len() > crate::git::graph::MAX_COMMITS
-                || !oids
-                    .iter()
-                    .all(|oid| oid.len() == 40 && changes::blob::commit_oid(oid))
+                || !oids.iter().all(|oid| crate::hash::is_lower_oid_hex(oid))
             {
                 return Err(invalid("Invalid graph statistics commit IDs."));
             }
@@ -143,8 +136,10 @@ fn check_scope(request: &Request) -> Result<(), BridgeError> {
         }
         None => workspace,
     };
-    let repo = scope.repository(&request.repo)?;
-    if changes::RepositoryIdentity::read(&repo)?.fingerprint()? != request.expected_repo_identity {
+    let (repo, opened) = scope.repository_open(&request.repo)?;
+    if changes::RepositoryIdentity::read_opened(&repo, &opened)?.fingerprint()?
+        != request.expected_repo_identity
+    {
         return Err(BridgeError::new(
             "stale_target",
             "Repository changed; refresh and try again.",
@@ -191,6 +186,7 @@ fn exec() -> Result<(), BridgeError> {
                 serde_json::json!({"additions": stat.additions, "deletions": stat.deletions}))).collect();
             check_scope(&request)?;
             serde_json::to_writer(io::stdout(), &result).map_err(failure)?;
+            return Ok(());
         }
         Operation::WorkingMetadata { path } | Operation::WorkingContent { path } => {
             let repo = request.repo.canonicalize().map_err(failure)?;
@@ -206,6 +202,7 @@ fn exec() -> Result<(), BridgeError> {
             } else {
                 io::stdout().write_all(&bytes).map_err(failure)?;
             }
+            return Ok(());
         }
         Operation::Content { reference, path } => runner::content(&request, reference, path)?,
         Operation::VerifiedContent {
@@ -219,7 +216,9 @@ fn exec() -> Result<(), BridgeError> {
             if bytes.len() > MAX_RESPONSE_BYTES {
                 return Err(failure("Metadata response exceeds the size limit."));
             }
+            check_scope(&request)?;
             io::stdout().write_all(&bytes).map_err(failure)?;
+            return Ok(());
         }
     }
     check_scope(&request)

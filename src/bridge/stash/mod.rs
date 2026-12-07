@@ -28,7 +28,7 @@ pub(in crate::bridge) struct ContentRequest {
 }
 
 fn valid_oid(oid: &str) -> bool {
-    oid.len() == 40 && oid.bytes().all(|byte| byte.is_ascii_hexdigit())
+    crate::hash::is_oid_hex(oid)
 }
 
 fn repository_error(error: color_eyre::Report) -> BridgeError {
@@ -78,11 +78,7 @@ pub(in crate::bridge) fn content(
     request: ContentRequest,
 ) -> Result<Value, BridgeError> {
     if !valid_oid(&request.oid)
-        || request.expected_repo_identity.len() != 64
-        || !request
-            .expected_repo_identity
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || !crate::hash::is_sha256_hex(&request.expected_repo_identity)
         || !super::changes::blob::valid_path(&request.path)
     {
         return Err(BridgeError::new(

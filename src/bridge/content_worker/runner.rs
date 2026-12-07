@@ -53,6 +53,7 @@ pub(super) fn git(
     run(request, args, input, max_output, remove_config, false)
 }
 
+#[cfg(test)]
 pub(super) fn git_probe(
     request: &Request,
     args: &[OsString],

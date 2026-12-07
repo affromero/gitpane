@@ -28,7 +28,7 @@ struct Snapshot<'repo> {
 }
 
 fn full_oid(value: &str) -> Result<Oid> {
-    if value.len() != 40 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !crate::hash::is_oid_hex(value) {
         bail!("A full 40-character stash object ID is required.");
     }
     Ok(Oid::from_str(value)?)

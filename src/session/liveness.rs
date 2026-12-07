@@ -47,31 +47,33 @@ fn cancellation_error() -> std::io::Error {
 #[path = "liveness_worker_tests.rs"]
 mod worker_tests;
 
+fn canonicalize_checked_panes(
+    panes: Vec<(String, PathBuf)>,
+) -> color_eyre::Result<Vec<(String, PathBuf)>> {
+    panes
+        .into_iter()
+        .map(|(name, cwd)| {
+            let cwd = cwd
+                .canonicalize()
+                .map_err(|_| color_eyre::eyre::eyre!("Cannot resolve a session directory"))?;
+            Ok((name, cwd))
+        })
+        .collect()
+}
+
 /// Probe the selected host multiplexer without hiding process or parse errors.
 pub(crate) fn checked_pane_sessions(kind: &str) -> color_eyre::Result<Vec<(String, PathBuf)>> {
     if kind == "herdr-core" {
-        return super::herdr_core::pane_sessions()
-            .map_err(|message| color_eyre::eyre::eyre!(message))?
-            .into_iter()
-            .map(|(terminal, cwd)| {
-                let cwd = cwd
-                    .canonicalize()
-                    .map_err(|_| color_eyre::eyre::eyre!("Cannot resolve a session directory"))?;
-                Ok((terminal, cwd))
-            })
-            .collect();
+        return canonicalize_checked_panes(
+            super::herdr_core::pane_sessions()
+                .map_err(|message| color_eyre::eyre::eyre!(message))?,
+        );
     }
     if kind == "herdr-app" {
-        return super::herdr_app::pane_sessions()
-            .map_err(|message| color_eyre::eyre::eyre!(message))?
-            .into_iter()
-            .map(|(terminal, cwd)| {
-                let cwd = cwd
-                    .canonicalize()
-                    .map_err(|_| color_eyre::eyre::eyre!("Cannot resolve a session directory"))?;
-                Ok((terminal, cwd))
-            })
-            .collect();
+        return canonicalize_checked_panes(
+            super::herdr_app::pane_sessions()
+                .map_err(|message| color_eyre::eyre::eyre!(message))?,
+        );
     }
     checked_pane_sessions_with(kind, std::process::Command::new(kind))
 }
@@ -111,21 +113,21 @@ fn checked_pane_sessions_with(
     } else {
         parse_herdr_panes(text).map_err(|message| color_eyre::eyre::eyre!(message))?
     };
-    panes
-        .into_iter()
-        .map(|(name, cwd)| {
-            let cwd = cwd
-                .canonicalize()
-                .map_err(|_| color_eyre::eyre::eyre!("Cannot resolve a session directory"))?;
-            Ok((name, cwd))
-        })
-        .collect()
+    canonicalize_checked_panes(panes)
 }
 
 /// Run a session probe or explicit goto with a process-group deadline.
 #[cfg(unix)]
 pub(crate) fn bounded_output(
     command: &mut std::process::Command,
+) -> std::io::Result<std::process::Output> {
+    bounded_output_with_timeout(command, std::time::Duration::from_secs(15))
+}
+
+#[cfg(unix)]
+pub(crate) fn bounded_output_with_timeout(
+    command: &mut std::process::Command,
+    timeout: std::time::Duration,
 ) -> std::io::Result<std::process::Output> {
     use std::process::Stdio;
     command
@@ -138,9 +140,25 @@ pub(crate) fn bounded_output(
     ensure_child_reaping_enabled()?;
     let mut child = crate::git::process::spawn_killable(command)?;
     let pid = child.id() as i32;
-    let result = capture_session_output(&mut child, std::time::Duration::from_secs(15));
+    let result = capture_session_output(&mut child, timeout);
     crate::git::process::unregister_killable_pid(pid);
     result
+}
+
+/// Run a best-effort TUI multiplexer probe with a process-group timeout on Unix.
+pub(crate) fn probe_output(
+    command: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    #[cfg(unix)]
+    {
+        bounded_output_with_timeout(command, timeout)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = timeout;
+        command.stdin(std::process::Stdio::null()).output()
+    }
 }
 
 #[cfg(unix)]
@@ -325,14 +343,14 @@ pub(crate) fn bounded_output(
 /// `(session_name, pane_cwd)` for every tmux pane across all sessions, via a
 /// single `tmux list-panes -a` call. Empty when tmux is absent or errors.
 pub(crate) fn tmux_pane_sessions() -> Vec<(String, PathBuf)> {
-    let output = std::process::Command::new("tmux")
-        .args([
-            "list-panes",
-            "-a",
-            "-F",
-            "#{pane_current_path}\t#{session_name}",
-        ])
-        .output();
+    let mut command = std::process::Command::new("tmux");
+    command.args([
+        "list-panes",
+        "-a",
+        "-F",
+        "#{pane_current_path}\t#{session_name}",
+    ]);
+    let output = probe_output(&mut command, std::time::Duration::from_secs(5));
     match output {
         Ok(o) if o.status.success() => parse_pane_sessions(&String::from_utf8_lossy(&o.stdout))
             .into_iter()
@@ -407,9 +425,9 @@ fn parse_pane_sessions(output: &str) -> Vec<(String, PathBuf)> {
 /// agent is actually working in) over the pane's label cwd. Empty when herdr
 /// is absent or errors.
 pub(crate) fn herdr_live_panes() -> Vec<(String, PathBuf)> {
-    let output = std::process::Command::new("herdr")
-        .args(["pane", "list"])
-        .output();
+    let mut command = std::process::Command::new("herdr");
+    command.args(["pane", "list"]);
+    let output = probe_output(&mut command, std::time::Duration::from_secs(5));
     match output {
         Ok(o) if o.status.success() => {
             match parse_herdr_panes(&String::from_utf8_lossy(&o.stdout)) {

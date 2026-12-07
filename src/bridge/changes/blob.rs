@@ -51,10 +51,7 @@ fn repository_error(error: impl std::fmt::Display) -> BridgeError {
 }
 
 pub(in crate::bridge) fn commit_oid(reference: &str) -> bool {
-    reference.len() == 40
-        && reference
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    crate::hash::is_lower_oid_hex(reference)
 }
 
 fn valid_reference(reference: &str) -> bool {
@@ -62,10 +59,7 @@ fn valid_reference(reference: &str) -> bool {
 }
 
 fn valid_identity(identity: &str) -> bool {
-    identity.len() == 64
-        && identity
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    crate::hash::is_sha256_hex(identity)
 }
 
 pub(in crate::bridge) fn valid_path(path: &str) -> bool {
@@ -187,31 +181,38 @@ pub(in crate::bridge) fn metadata(
     {
         return Err(invalid("Invalid Git content request."));
     }
-    let repo_path = scope.repository(&request.repo)?;
-    let identity = RepositoryIdentity::read(&repo_path)?;
+    let (repo_path, repo) = scope.repository_open(&request.repo)?;
+    let identity = RepositoryIdentity::read_opened(&repo_path, &repo)?;
     if identity.fingerprint()? != request.expected_repo_identity {
         return Err(stale());
     }
-    let repo = git2::Repository::open(&repo_path).map_err(repository_error)?;
     let odb = repo.odb().map_err(repository_error)?;
-    let result = blob_value(&repo, &odb, &request.reference, &request.path, None);
-    // A missing entry must not mask a repository replacement while it was
-    // looked up. Preserve the distinct identity failure for document guards.
-    if scope.repository(&request.repo)? != repo_path
-        || RepositoryIdentity::read(&repo_path)? != identity
-    {
-        return Err(stale());
-    }
-    let first = result?;
-    if scope.repository(&request.repo)? != repo_path
-        || RepositoryIdentity::read(&repo_path)? != identity
-        || blob_value(&repo, &odb, &request.reference, &request.path, None).map_err(|error| {
+    let first = match blob_value(&repo, &odb, &request.reference, &request.path, None) {
+        Ok(value) => value,
+        Err(error) => {
+            // A missing entry must not mask a repository replacement while it was
+            // looked up. Preserve the distinct identity failure for document guards.
+            let (rechecked_path, rechecked_repo) = scope.repository_open(&request.repo)?;
+            if rechecked_path != repo_path
+                || RepositoryIdentity::read_opened(&repo_path, &rechecked_repo)? != identity
+            {
+                return Err(stale());
+            }
+            return Err(error);
+        }
+    };
+    let second =
+        blob_value(&repo, &odb, &request.reference, &request.path, None).map_err(|error| {
             if error.code == "content_not_found" {
                 stale()
             } else {
                 error
             }
-        })? != first
+        })?;
+    let (rechecked_path, rechecked_repo) = scope.repository_open(&request.repo)?;
+    if second != first
+        || rechecked_path != repo_path
+        || RepositoryIdentity::read_opened(&repo_path, &rechecked_repo)? != identity
     {
         return Err(stale());
     }
@@ -286,16 +287,16 @@ pub(in crate::bridge) fn metadata_batch(
             "A valid repository identity and 1 to 128 Git content items within the request limit are required.",
         ));
     }
-    let repo_path = scope.repository(&request.repo)?;
-    let identity = RepositoryIdentity::read(&repo_path)?;
+    let (repo_path, repo) = scope.repository_open(&request.repo)?;
+    let identity = RepositoryIdentity::read_opened(&repo_path, &repo)?;
     if identity.fingerprint()? != request.expected_repo_identity {
         return Err(stale());
     }
-    let repo = git2::Repository::open(&repo_path).map_err(repository_error)?;
     let first = batch_pass(&repo, &request.items)?;
     let second = batch_pass(&repo, &request.items)?;
-    if scope.repository(&request.repo)? != repo_path
-        || RepositoryIdentity::read(&repo_path)? != identity
+    let (rechecked_path, rechecked_repo) = scope.repository_open(&request.repo)?;
+    if rechecked_path != repo_path
+        || RepositoryIdentity::read_opened(&repo_path, &rechecked_repo)? != identity
     {
         return Err(stale());
     }

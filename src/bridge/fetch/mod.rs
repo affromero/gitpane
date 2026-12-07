@@ -40,10 +40,7 @@ fn stale() -> BridgeError {
 }
 
 fn valid_token(token: &str) -> bool {
-    token.len() == 64
-        && token
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    crate::hash::is_sha256_hex(token)
 }
 
 fn symbolic_head(repo: &Path) -> Result<Option<String>, BridgeError> {
