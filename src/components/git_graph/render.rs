@@ -129,6 +129,11 @@ impl GitGraph {
             return;
         }
 
+        let total_rows = self.display_rows().len();
+        let (visible_range, mut local_state) =
+            crate::components::list_viewport_window(total_rows, block.inner(area), &mut self.state);
+        let t = &self.theme.graph;
+
         let label_max_len = self.graph_options.label_max_len;
         let max_width = area.width.saturating_sub(2) as usize; // 2 for borders
         let has_search = !self.search.input.is_empty() && !self.search.matches.is_empty();
@@ -143,12 +148,12 @@ impl GitGraph {
         // is rebuilt each frame. Take the cache out of `self` so the closure
         // can mutate it while `display_rows` is still borrowed.
         let mut render_cache = std::mem::take(&mut self.render_cache);
-        let items: Vec<ListItem> = self
-            .display_rows()
+        let items: Vec<ListItem> = self.display_rows()[visible_range.clone()]
             .iter()
             .enumerate()
-            .map(|(i, row)| {
-                let dimmed = has_search && !self.search.matches.contains(&i);
+            .map(|(offset, row)| {
+                let i = visible_range.start + offset;
+                let dimmed = has_search && self.search.matches.binary_search(&i).is_err();
                 let is_collapsed = row.collapsed.is_some();
 
                 let key = RowRenderKey {
@@ -184,13 +189,14 @@ impl GitGraph {
             .collect();
         self.render_cache = render_cache;
 
+        let selection_bg = self.theme.graph.selection_bg;
         let list = List::new(items).block(block).highlight_style(
             Style::default()
-                .bg(t.selection_bg)
+                .bg(selection_bg)
                 .add_modifier(Modifier::BOLD),
         );
 
-        frame.render_stateful_widget(list, area, &mut self.state);
+        frame.render_stateful_widget(list, area, &mut local_state);
     }
 
     /// Body pane of the commit detail: wrapped message plus a scroll indicator
@@ -262,8 +268,24 @@ impl GitGraph {
             return;
         }
 
-        let items: Vec<ListItem> = detail
-            .files
+        // The block is painted on its own so the list can be inset by the thumb
+        // column, and so the counter (which needs the offset the list settles on)
+        // can be drawn over the top border afterwards. Whether the thumb shows at
+        // all depends only on there being more files than rows, not on the offset.
+        let layout = ScrollLayout::for_list(
+            detail.files.len(),
+            files_block.inner(area),
+            detail.file_state.offset(),
+        );
+        frame.render_widget(files_block, area);
+
+        let (visible_range, mut local_state) = crate::components::list_viewport_window(
+            detail.files.len(),
+            layout.content,
+            &mut detail.file_state,
+        );
+        let query_lower = detail.file_filter.query().to_lowercase();
+        let items: Vec<ListItem> = detail.files[visible_range]
             .iter()
             .map(|(status, path)| {
                 let color = match status.as_str() {
@@ -277,9 +299,9 @@ impl GitGraph {
                     format!(" {} ", status),
                     Style::default().fg(color).add_modifier(Modifier::BOLD),
                 )];
-                spans.extend(crate::components::highlight_matches(
+                spans.extend(crate::components::highlight_matches_lower(
                     path,
-                    detail.file_filter.query(),
+                    &query_lower,
                     Style::default().fg(theme.commit_files_path),
                     Style::default()
                         .fg(theme.commit_files_border)
@@ -289,23 +311,12 @@ impl GitGraph {
             })
             .collect();
 
-        // The block is painted on its own so the list can be inset by the thumb
-        // column, and so the counter (which needs the offset the list settles on)
-        // can be drawn over the top border afterwards. Whether the thumb shows at
-        // all depends only on there being more files than rows, not on the offset.
-        let layout = ScrollLayout::for_list(
-            detail.files.len(),
-            files_block.inner(area),
-            detail.file_state.offset(),
-        );
-        frame.render_widget(files_block, area);
-
         let list = List::new(items).highlight_style(
             Style::default()
                 .bg(theme.selection_bg)
                 .add_modifier(Modifier::BOLD),
         );
-        frame.render_stateful_widget(list, layout.content, &mut detail.file_state);
+        frame.render_stateful_widget(list, layout.content, &mut local_state);
 
         let colors = scroll_bar_colors(theme);
         let settled = ScrollGauge::new(

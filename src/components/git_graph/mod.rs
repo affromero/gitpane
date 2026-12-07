@@ -319,7 +319,7 @@ impl GitGraph {
             }
             self.filter_branches.extend(cached.filter_branches);
             self.filter_authors.extend(cached.filter_authors);
-            self.set_rows(cached.rows);
+            self.apply_rows(cached.rows, false);
             return;
         }
 
@@ -437,7 +437,11 @@ impl GitGraph {
         self.reload_pending();
     }
 
-    pub fn set_rows(&mut self, mut rows: Vec<GraphRow>) {
+    pub fn set_rows(&mut self, rows: Vec<GraphRow>) {
+        self.apply_rows(rows, true);
+    }
+
+    fn apply_rows(&mut self, mut rows: Vec<GraphRow>, cache_snapshot: bool) {
         if let Some(key) = self.in_flight_key.take()
             && key != self.cache_key(&key.path)
         {
@@ -484,7 +488,8 @@ impl GitGraph {
         self.recompute_collapsed_rows();
         // Cache the freshly built graph so switching back to this repo (with
         // the same options) restores it instantly instead of rebuilding.
-        if let Some(path) = &self.repo_path {
+        // On a cache hit, the snapshot is already stored in `graph_cache`.
+        if cache_snapshot && let Some(path) = &self.repo_path {
             self.graph_cache.insert(
                 self.cache_key(path),
                 CachedGraph {

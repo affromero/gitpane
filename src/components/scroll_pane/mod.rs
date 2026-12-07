@@ -165,12 +165,22 @@ impl ScrollLayout {
     }
 }
 
+/// True when every byte is printable ASCII (0x20..=0x7e): no newlines, tabs,
+/// control characters, or multi-byte UTF-8 glyphs, so byte length equals
+/// terminal display width and a line within `width` cannot wrap.
+fn is_printable_ascii(s: &str) -> bool {
+    s.bytes().all(|b| (0x20..=0x7e).contains(&b))
+}
+
 /// Wrapped row count of `text` at `width`, using the same display-width word
 /// wrapping `Paragraph` renders with — so wide (CJK) glyphs count as two cells
 /// and the content end stays reachable.
 pub(crate) fn wrapped_rows(text: &str, width: u16) -> usize {
     if width == 0 {
         return 0;
+    }
+    if text.len() <= usize::from(width) && is_printable_ascii(text) {
+        return 1;
     }
     Paragraph::new(text)
         .wrap(Wrap { trim: false })
@@ -256,15 +266,18 @@ const CHUNK_ROWS: usize = 1024;
 /// `Paragraph` scrolls in `u16` rows, so the deepest chunk starts at
 /// `u16::MAX` and carries the extraction through one full viewport. Rows
 /// below that cannot be reached through any offset the gauge can produce.
+#[cfg(test)]
 fn wrapped_rows_exact(line: &str, width: u16, cap_rows: usize) -> Vec<String> {
-    wrapped_rows_exact_for_viewport(line, width, cap_rows, CHUNK_ROWS)
+    let mut scratch = None;
+    wrapped_rows_exact_with_scratch(line, width, cap_rows, CHUNK_ROWS, &mut scratch)
 }
 
-fn wrapped_rows_exact_for_viewport(
+fn wrapped_rows_exact_with_scratch(
     line: &str,
     width: u16,
     cap_rows: usize,
     viewport: usize,
+    scratch: &mut Option<Buffer>,
 ) -> Vec<String> {
     if line.is_empty() {
         // The composer yields one empty row for an empty line.
@@ -292,11 +305,16 @@ fn wrapped_rows_exact_for_viewport(
         // when the buffer ends at the width. The scratch buffer carries a
         // spare column for the overhang; the render area keeps the wrapping
         // width, and the scan below never reads past it.
-        let mut buf = Buffer::empty(Rect::new(0, 0, width.saturating_add(1), take));
+        let buf_area = Rect::new(0, 0, width.saturating_add(1), take);
+        let buf = scratch.get_or_insert_with(|| Buffer::empty(buf_area));
+        if buf.area != buf_area {
+            buf.resize(buf_area);
+        }
+        buf.reset();
         Paragraph::new(styled.clone())
             .wrap(Wrap { trim: false })
             .scroll((start as u16, 0))
-            .render(area, &mut buf);
+            .render(area, buf);
         let mut painted = false;
         for y in 0..take {
             // A row is exactly its sentinel-styled cells: hidden continuation
@@ -329,7 +347,7 @@ pub(crate) fn row_index(text: &str, width: u16) -> RowIndex {
     row_index_for_viewport(text, width, CHUNK_ROWS)
 }
 
-fn row_index_for_viewport(text: &str, width: u16, viewport: usize) -> RowIndex {
+fn row_index_counts(text: &str, width: u16) -> (RowIndex, Vec<usize>) {
     let mut cum = Vec::with_capacity(text.lines().count().saturating_add(2));
     let mut starts = Vec::with_capacity(cum.capacity());
     cum.push(0);
@@ -337,38 +355,62 @@ fn row_index_for_viewport(text: &str, width: u16, viewport: usize) -> RowIndex {
         // `Paragraph` renders the empty text as one blank row while `lines()`
         // yields none — match it so totals agree everywhere.
         cum.push(1);
-        return RowIndex {
-            cum,
-            starts,
-            huge: HashMap::new(),
-            width,
-        };
+        return (
+            RowIndex {
+                cum,
+                starts,
+                huge: HashMap::new(),
+                width,
+            },
+            Vec::new(),
+        );
     }
     let base = text.as_ptr() as usize;
     let mut total: u32 = 0;
-    let mut huge: HashMap<u32, Vec<String>> = HashMap::new();
+    let mut huge_lines = Vec::new();
     for (i, line) in text.lines().enumerate() {
         starts.push(u32::try_from(line.as_ptr() as usize - base).unwrap_or(u32::MAX));
         let count = wrapped_rows(line, width);
         if count >= HUGE_LINE_ROWS {
-            // Keep enough rows past the maximum offset for one full viewport.
-            huge.insert(
-                u32::try_from(i).unwrap_or(u32::MAX),
-                wrapped_rows_exact_for_viewport(line, width, count, viewport),
-            );
+            huge_lines.push(i);
         }
         total = total.saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
         cum.push(total);
     }
-    RowIndex {
-        cum,
-        starts,
-        huge,
-        width,
-    }
+    (
+        RowIndex {
+            cum,
+            starts,
+            huge: HashMap::new(),
+            width,
+        },
+        huge_lines,
+    )
+}
+
+fn row_index_for_viewport(text: &str, width: u16, viewport: usize) -> RowIndex {
+    let (mut index, huge_lines) = row_index_counts(text, width);
+    index.populate_huge(text, &huge_lines, viewport);
+    index
 }
 
 impl RowIndex {
+    fn populate_huge(&mut self, text: &str, huge_lines: &[usize], viewport: usize) {
+        if huge_lines.is_empty() {
+            return;
+        }
+        let mut scratch = None;
+        for &line_idx in huge_lines {
+            let line = self.line_slice(text, line_idx);
+            let count = self.line_row_count(line_idx);
+            // Keep enough rows past the maximum offset for one full viewport.
+            self.huge.insert(
+                u32::try_from(line_idx).unwrap_or(u32::MAX),
+                wrapped_rows_exact_with_scratch(line, self.width, count, viewport, &mut scratch),
+            );
+        }
+    }
+
     /// The document's wrapped row count at this index's width.
     pub(crate) fn total(&self) -> usize {
         self.cum.last().map_or(0, |&c| c as usize)
@@ -449,10 +491,11 @@ pub(crate) struct PaneRows {
 /// The [`PaneRows`] for `text` in a pane whose inner area is `inner_width`
 /// cells wide and `visible` rows tall.
 pub(crate) fn pane_rows(text: &str, inner_width: u16, visible: usize) -> PaneRows {
-    // Exact count at the full inner width: the thumb decision. For content
-    // that fits, the full width IS the content width and this index serves
-    // both; the extra wrap only happens once per (content, width).
-    let total_at_full_width = wrapped_rows(text, inner_width);
+    // Count at the full inner width in one pass without pre-wrapping huge lines
+    // until we know full width is actually kept (avoids double-wrapping fitting
+    // panes and avoids wasting huge-line pre-wraps when a scrollbar narrows it).
+    let (mut full, full_huge) = row_index_counts(text, inner_width);
+    let total_at_full_width = if inner_width == 0 { 0 } else { full.total() };
     let cached_visible = visible.max(CHUNK_ROWS);
     if total_at_full_width > visible && inner_width >= 2 {
         let narrow = row_index_for_viewport(text, inner_width - 1, cached_visible);
@@ -460,7 +503,8 @@ pub(crate) fn pane_rows(text: &str, inner_width: u16, visible: usize) -> PaneRow
         let index = if total_at_narrow_width > visible {
             narrow
         } else {
-            row_index_for_viewport(text, inner_width, cached_visible)
+            full.populate_huge(text, &full_huge, cached_visible);
+            full
         };
         PaneRows {
             index,
@@ -469,8 +513,9 @@ pub(crate) fn pane_rows(text: &str, inner_width: u16, visible: usize) -> PaneRow
             cached_visible,
         }
     } else {
+        full.populate_huge(text, &full_huge, cached_visible);
         PaneRows {
-            index: row_index_for_viewport(text, inner_width, cached_visible),
+            index: full,
             total_at_full_width,
             total_at_narrow_width: None,
             cached_visible,
@@ -727,35 +772,65 @@ pub(crate) fn window_lines(
     height: usize,
     line_style: impl Fn(&str) -> Style,
 ) -> Vec<Line<'static>> {
+    window_lines_indexed(text, index, offset, height, |_, line| line_style(line))
+}
+
+/// Like [`window_lines`], also passing the 0-based source-line index to
+/// `line_style` for panes whose styling depends on line section (e.g. headers
+/// vs body vs diff lines).
+pub(crate) fn window_lines_indexed(
+    text: &str,
+    index: &RowIndex,
+    offset: u16,
+    height: usize,
+    line_style: impl Fn(usize, &str) -> Style,
+) -> Vec<Line<'static>> {
     if text.is_empty() {
         // `Paragraph` would render the empty text as one blank row; match it.
-        return vec![Line::from(Span::styled("", line_style("")))];
+        return vec![Line::from(Span::styled("", line_style(0, "")))];
     }
+    let width = index.index_width();
     let (start, line_count, mut skip) = index.window_range(usize::from(offset), height);
     let mut budget = height;
     let mut rows: Vec<Line> = Vec::with_capacity(height + 1);
+    let mut scratch: Option<Buffer> = None;
     for k in 0..line_count {
         if budget == 0 {
             break;
         }
-        let line = index.line_slice(text, start + k);
-        let style = line_style(line);
-        if let Some(pre) = index.huge_rows(start + k) {
+        let line_idx = start + k;
+        let line = index.line_slice(text, line_idx);
+        let style = line_style(line_idx, line);
+        if let Some(pre) = index.huge_rows(line_idx) {
             // Pre-wrapped at index build: slice the viewport's rows directly.
             for row in pre.iter().skip(skip).take(budget) {
                 rows.push(Line::from(Span::styled(row.clone(), style)));
             }
             budget -= (pre.len() - skip).min(budget);
         } else {
-            // A normal line: the viewport covers at most its whole wrapped
-            // output, so wrapping it here costs at most the viewport.
-            let count = index.line_row_count(start + k);
-            let take = count.saturating_sub(skip).min(budget);
-            let extracted = wrapped_rows_exact(line, index.index_width(), skip + take);
-            for row in extracted.into_iter().skip(skip) {
-                rows.push(Line::from(Span::styled(row, style)));
+            let count = index.line_row_count(line_idx);
+            if count == 1
+                && skip == 0
+                && line.len() <= usize::from(width)
+                && is_printable_ascii(line)
+            {
+                rows.push(Line::from(Span::styled(line.to_owned(), style)));
+                budget -= 1;
+            } else {
+                // A normal wrapped line: reuse one scratch buffer across the viewport.
+                let take = count.saturating_sub(skip).min(budget);
+                let extracted = wrapped_rows_exact_with_scratch(
+                    line,
+                    width,
+                    skip + take,
+                    CHUNK_ROWS,
+                    &mut scratch,
+                );
+                for row in extracted.into_iter().skip(skip) {
+                    rows.push(Line::from(Span::styled(row, style)));
+                }
+                budget -= take;
             }
-            budget -= take;
         }
         skip = 0;
     }

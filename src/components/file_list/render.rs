@@ -74,11 +74,22 @@ impl FileList {
             return;
         }
 
-        let items: Vec<ListItem> = self
-            .files
+        let has_no_match_footer = self.filter.is_active() && self.filter.count() == 0;
+        let total_items = self.files.len() + usize::from(has_no_match_footer);
+        let (visible_range, mut local_state) = crate::components::list_viewport_window(
+            total_items,
+            block.inner(area),
+            &mut self.state,
+        );
+        let query_lower = self.filter.query().to_lowercase();
+        let file_end = visible_range.end.min(self.files.len());
+        let file_start = visible_range.start.min(file_end);
+
+        let mut items: Vec<ListItem> = self.files[file_start..file_end]
             .iter()
             .enumerate()
-            .map(|(file_index, entry)| {
+            .map(|(offset, entry)| {
+                let file_index = file_start + offset;
                 let mut item_style = Style::default();
                 if self.filter.is_active() && self.filter.position_of(file_index).is_some() {
                     item_style = item_style.add_modifier(Modifier::BOLD);
@@ -131,9 +142,9 @@ impl FileList {
                     t.regular_path
                 };
                 let path_str = &self.path_strings[file_index];
-                spans.extend(crate::components::highlight_matches(
+                spans.extend(crate::components::highlight_matches_lower(
                     path_str,
-                    self.filter.query(),
+                    &query_lower,
                     Style::default().fg(path_color),
                     Style::default()
                         .fg(t.border_focused)
@@ -145,23 +156,19 @@ impl FileList {
             .collect();
 
         // No-matches note when the filter hides everything (very large lists).
-        let list = if self.filter.is_active() && self.filter.count() == 0 {
-            let mut items = items;
+        if has_no_match_footer && visible_range.contains(&self.files.len()) {
             items.push(ListItem::new(Line::from(Span::styled(
                 "  no matching files ",
                 Style::default().fg(t.empty_text),
             ))));
-            List::new(items).block(block)
-        } else {
-            List::new(items).block(block)
-        };
-        let list = list.highlight_style(
+        }
+        let list = List::new(items).block(block).highlight_style(
             Style::default()
                 .bg(t.selection_bg)
                 .add_modifier(Modifier::BOLD),
         );
 
-        frame.render_stateful_widget(list, area, &mut self.state);
+        frame.render_stateful_widget(list, area, &mut local_state);
 
         // Bottom input line: makes the typing mode unmistakable even while the
         // query is still empty (it would otherwise look like nothing happened).

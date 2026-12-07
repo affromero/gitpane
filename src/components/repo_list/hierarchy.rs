@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
-use super::{DisplayRow, NESTED_CONNECTOR, RepoEntry, RepoId, RepoList, RowId, middle_ellipsize};
+use super::{DisplayRow, NESTED_CONNECTOR, RepoEntry, RepoList, RowId, middle_ellipsize};
 use crate::git::status::SubmoduleInfo;
 use ratatui::{
     style::{Modifier, Style},
@@ -16,21 +17,80 @@ const CHILD_INDENT: &str = "  ";
 const WORKTREE_PREFIX: &str = "  ⎇ ";
 const WORKTREE_MATCH_PREFIX: &str = "› ⎇ ";
 
-fn checkout_indent(repos: &[RepoEntry], entry: &RepoEntry) -> &'static str {
-    if parent(repos, entry).is_some() {
-        CHILD_INDENT
-    } else {
-        ""
-    }
+fn checkout_indent_nested(nested: bool) -> &'static str {
+    if nested { CHILD_INDENT } else { "" }
 }
 
 impl RepoList {
+    pub(super) fn is_repo_nested(&self, repo_idx: usize) -> bool {
+        self.is_nested.get(repo_idx).copied().unwrap_or(false)
+    }
+
+    pub(super) fn compute_rows_signature(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.repos.len().hash(&mut hasher);
+        self.expand_worktrees.hash(&mut hasher);
+        self.reverse_submodules.hash(&mut hasher);
+        for entry in &self.repos {
+            entry.path.hash(&mut hasher);
+            entry.gitlink.hash(&mut hasher);
+            self.worktrees_expanded_path(&entry.path).hash(&mut hasher);
+            self.stashes_expanded_path(&entry.path).hash(&mut hasher);
+            self.submodules_expanded(&entry.path).hash(&mut hasher);
+            match &entry.status {
+                Some(status) => {
+                    true.hash(&mut hasher);
+                    status.stashes.len().hash(&mut hasher);
+                    status.checkout_submodules.len().hash(&mut hasher);
+                    for sub in &status.checkout_submodules {
+                        sub.path.hash(&mut hasher);
+                    }
+                    status.worktree_info.len().hash(&mut hasher);
+                    for wt in &status.worktree_info {
+                        wt.path.hash(&mut hasher);
+                        self.submodules_expanded(&wt.path).hash(&mut hasher);
+                        wt.checkout_submodules.len().hash(&mut hasher);
+                        for sub in &wt.checkout_submodules {
+                            sub.path.hash(&mut hasher);
+                        }
+                    }
+                }
+                None => false.hash(&mut hasher),
+            }
+        }
+        hasher.finish()
+    }
+
+    /// Recompute `display_rows` only when the underlying repo/expansion layout
+    /// has changed since the last rebuild.
+    pub(super) fn ensure_display_rows(&mut self) {
+        let sig = self.compute_rows_signature();
+        if self.rows_signature != Some(sig) {
+            self.rebuild_display_rows_with_signature(sig);
+        }
+    }
+
+    /// Recompute display_rows from repos + expansion state.
+    pub(super) fn rebuild_display_rows(&mut self) {
+        let sig = self.compute_rows_signature();
+        self.rebuild_display_rows_with_signature(sig);
+    }
+
+    fn rebuild_display_rows_with_signature(&mut self, sig: u64) {
+        let parents = parents_for(&self.repos);
+        self.is_nested = parents.iter().map(Option::is_some).collect();
+        self.submodule_counts = child_counts_with_parents(&self.repos, &parents);
+        self.display_rows = rows_with_parents(self, &parents);
+        self.rows_signature = Some(sig);
+    }
+
     pub(crate) fn forget_submodule_disclosures(&mut self, repo: &Path) {
         self.collapsed_submodules.retain(|_, owner| owner != repo);
     }
 
     pub(super) fn render_worktree_item(
         &self,
+        repo_idx: usize,
         entry: &RepoEntry,
         wt_idx: usize,
         width: u16,
@@ -55,7 +115,10 @@ impl RepoList {
                 Style::default().fg(t.worktree_subtree_branch),
             )
         };
-        let mut spans = vec![Span::raw(checkout_indent(&self.repos, entry)), marker];
+        let mut spans = vec![
+            Span::raw(checkout_indent_nested(self.is_repo_nested(repo_idx))),
+            marker,
+        ];
         if wt.is_dirty {
             spans.push(Span::styled("* ", Style::default().fg(t.dirty_marker)));
         } else {
@@ -313,7 +376,7 @@ impl RepoList {
             return ListItem::new("");
         };
         let theme = &self.theme.repo_list;
-        let indent = checkout_indent(&self.repos, &self.repos[repo]);
+        let indent = checkout_indent_nested(self.is_repo_nested(repo));
         let depth = 1 + usize::from(worktree.is_some());
         let marker = if submodule.state.is_some() {
             "* "
@@ -335,15 +398,48 @@ impl RepoList {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Parent {
     Repo(usize),
     Worktree(usize, usize),
 }
 
+pub(super) fn parents_for(repos: &[RepoEntry]) -> Vec<Option<Parent>> {
+    if !repos.iter().any(|entry| entry.gitlink) {
+        return vec![None; repos.len()];
+    }
+    let mut parents: Vec<_> = repos.iter().map(|entry| parent(repos, entry)).collect();
+    for index in 0..parents.len() {
+        if parents[index].is_none() {
+            continue;
+        }
+        let mut seen = HashSet::new();
+        let mut current = index;
+        while seen.insert(current) {
+            current = match parents[current] {
+                Some(Parent::Repo(owner) | Parent::Worktree(owner, _)) => owner,
+                None => break,
+            };
+        }
+        if parents[current].is_some() && seen.contains(&current) {
+            parents[current] = None;
+        }
+    }
+    parents
+}
+
+#[cfg(test)]
 pub(super) fn child_counts(repos: &[RepoEntry]) -> HashMap<std::path::PathBuf, usize> {
+    let parents = parents_for(repos);
+    child_counts_with_parents(repos, &parents)
+}
+
+pub(super) fn child_counts_with_parents(
+    repos: &[RepoEntry],
+    parents: &[Option<Parent>],
+) -> HashMap<std::path::PathBuf, usize> {
     let mut paths: HashMap<std::path::PathBuf, HashSet<std::path::PathBuf>> = HashMap::new();
-    for entry in repos {
+    for (index, entry) in repos.iter().enumerate() {
         if let Some(status) = &entry.status {
             for sub in &status.checkout_submodules {
                 paths
@@ -360,7 +456,7 @@ pub(super) fn child_counts(repos: &[RepoEntry]) -> HashMap<std::path::PathBuf, u
                 }
             }
         }
-        if let Some(owner) = parent(repos, entry) {
+        if let Some(owner) = parents.get(index).copied().flatten() {
             let path = match owner {
                 Parent::Repo(i) => &repos[i].path,
                 Parent::Worktree(i, w) => &repos[i].status.as_ref().unwrap().worktree_info[w].path,
@@ -416,33 +512,39 @@ pub(super) fn parent(repos: &[RepoEntry], entry: &RepoEntry) -> Option<Parent> {
     best
 }
 
-pub(super) fn rows(list: &RepoList) -> Vec<DisplayRow> {
+pub(super) fn rows_with_parents(list: &RepoList, parents: &[Option<Parent>]) -> Vec<DisplayRow> {
     fn append_children(
         owner: Parent,
         path: &Path,
         submodules: &[SubmoduleInfo],
         list: &RepoList,
-        parents: &[Option<Parent>],
+        children_by_parent: &HashMap<Parent, Vec<usize>>,
         rows: &mut Vec<DisplayRow>,
     ) {
         if !list.submodules_expanded(path) {
+            return;
+        }
+        let pinned_children = children_by_parent
+            .get(&owner)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if pinned_children.is_empty() && submodules.is_empty() {
             return;
         }
         let (index, worktree) = match owner {
             Parent::Repo(index) => (index, None),
             Parent::Worktree(index, worktree) => (index, Some(worktree)),
         };
-        let mut pinned = HashSet::new();
-        let mut children = Vec::new();
-        for (child, entry) in list.repos.iter().enumerate() {
-            if parents[child] == Some(owner) {
-                pinned.insert(&entry.path);
-                children.push((entry.path.clone(), DisplayRow::Repo(child)));
-            }
+        let mut pinned = HashSet::with_capacity(pinned_children.len());
+        let mut children = Vec::with_capacity(pinned_children.len() + submodules.len());
+        for &child in pinned_children {
+            let entry = &list.repos[child];
+            pinned.insert(entry.path.as_path());
+            children.push((entry.path.clone(), DisplayRow::Repo(child)));
         }
         for (sub, info) in submodules.iter().enumerate() {
             let child_path = path.join(&info.path);
-            if !pinned.contains(&child_path) {
+            if !pinned.contains(child_path.as_path()) {
                 children.push((child_path, DisplayRow::Submodule(index, worktree, sub)));
             }
         }
@@ -455,7 +557,7 @@ pub(super) fn rows(list: &RepoList) -> Vec<DisplayRow> {
         }
         for (_, row) in children {
             match row {
-                DisplayRow::Repo(child) => append(child, list, parents, rows),
+                DisplayRow::Repo(child) => append(child, list, children_by_parent, rows),
                 _ => rows.push(row),
             }
         }
@@ -464,7 +566,7 @@ pub(super) fn rows(list: &RepoList) -> Vec<DisplayRow> {
     fn append(
         index: usize,
         list: &RepoList,
-        parents: &[Option<Parent>],
+        children_by_parent: &HashMap<Parent, Vec<usize>>,
         rows: &mut Vec<DisplayRow>,
     ) {
         rows.push(DisplayRow::Repo(index));
@@ -477,12 +579,11 @@ pub(super) fn rows(list: &RepoList) -> Vec<DisplayRow> {
                 .as_ref()
                 .map_or(&[], |status| status.checkout_submodules.as_slice()),
             list,
-            parents,
+            children_by_parent,
             rows,
         );
         let Some(status) = &entry.status else { return };
-        let id = RepoId(entry.path.clone());
-        if list.worktrees_expanded(&id) {
+        if list.worktrees_expanded_path(&entry.path) {
             for (j, worktree) in status.worktree_info.iter().enumerate() {
                 rows.push(DisplayRow::Worktree(index, j));
                 append_children(
@@ -490,36 +591,28 @@ pub(super) fn rows(list: &RepoList) -> Vec<DisplayRow> {
                     &worktree.path,
                     &worktree.checkout_submodules,
                     list,
-                    parents,
+                    children_by_parent,
                     rows,
                 );
             }
         }
-        if list.expanded_stashes.contains(&id) {
+        if list.stashes_expanded_path(&entry.path) {
             for j in 0..status.stashes.len() {
                 rows.push(DisplayRow::Stash(index, j));
             }
         }
     }
-    let repos = &list.repos;
-    let mut parents: Vec<_> = repos.iter().map(|entry| parent(repos, entry)).collect();
-    for index in 0..parents.len() {
-        let mut seen = HashSet::new();
-        let mut current = index;
-        while seen.insert(current) {
-            current = match parents[current] {
-                Some(Parent::Repo(owner) | Parent::Worktree(owner, _)) => owner,
-                None => break,
-            };
-        }
-        if parents[current].is_some() && seen.contains(&current) {
-            parents[current] = None;
+
+    let mut children_by_parent: HashMap<Parent, Vec<usize>> = HashMap::new();
+    for (child, &owner) in parents.iter().enumerate() {
+        if let Some(owner) = owner {
+            children_by_parent.entry(owner).or_default().push(child);
         }
     }
-    let mut result = Vec::new();
+    let mut result = Vec::with_capacity(list.repos.len());
     for (index, parent) in parents.iter().enumerate() {
         if parent.is_none() {
-            append(index, list, &parents, &mut result);
+            append(index, list, &children_by_parent, &mut result);
         }
     }
     result

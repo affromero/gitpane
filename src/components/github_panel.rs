@@ -11,9 +11,20 @@ use std::sync::Arc;
 
 use crate::action::Action;
 use crate::components::Component;
+use crate::components::scroll_pane::{self, BarColors};
 use crate::git::github::{CheckState, GhItem, ItemDetail};
 use crate::repo_id::RepoId;
 use crate::theme::Theme;
+
+/// Visual section for each source line in the cached GitHub detail text.
+#[derive(Clone, Copy)]
+enum DetailLineKind {
+    Author,
+    Body,
+    CommentHeader,
+    DiffHeader,
+    DiffLine,
+}
 
 /// One selectable row: either an issue or a pull request.
 struct PanelRow {
@@ -56,6 +67,10 @@ pub(crate) struct GithubPanel {
     /// pane. `None` with `detail_loading`/`detail_error` covers the in-flight
     /// and failed states.
     detail: Option<ItemDetail>,
+    /// Flattened detail text and per-line section tags, built once per loaded item.
+    detail_text: Option<(String, Vec<DetailLineKind>)>,
+    /// Memoized wrapped-row index for `detail_text`, keyed by `(detail_generation, inner_width)`.
+    detail_rows: Option<(u64, u16, scroll_pane::PaneRows)>,
     detail_loading: bool,
     detail_error: Option<String>,
     detail_scroll: u16,
@@ -81,6 +96,8 @@ impl GithubPanel {
             list_area: Rect::default(),
             detail_area: Rect::default(),
             detail: None,
+            detail_text: None,
+            detail_rows: None,
             detail_loading: false,
             detail_error: None,
             detail_scroll: 0,
@@ -195,6 +212,8 @@ impl GithubPanel {
     pub fn close_detail(&mut self) {
         self.detail_generation = self.detail_generation.wrapping_add(1);
         self.detail = None;
+        self.detail_text = None;
+        self.detail_rows = None;
         self.detail_loading = false;
         self.detail_error = None;
         self.detail_scroll = 0;
@@ -207,13 +226,17 @@ impl GithubPanel {
             return;
         }
         self.detail_loading = false;
+        self.detail_rows = None;
+        self.detail_scroll = 0;
         match result {
             Ok(detail) => {
+                self.detail_text = Some(format_detail(&detail));
                 self.detail = Some(detail);
                 self.detail_error = None;
             }
             Err(e) => {
                 self.detail = None;
+                self.detail_text = None;
                 self.detail_error = Some(e);
             }
         }
@@ -227,6 +250,8 @@ impl GithubPanel {
         self.detail_generation = self.detail_generation.wrapping_add(1);
         self.detail_loading = true;
         self.detail = None;
+        self.detail_text = None;
+        self.detail_rows = None;
         self.detail_error = None;
         self.detail_scroll = 0;
         Some(Action::ShowGithubItem {
@@ -234,6 +259,46 @@ impl GithubPanel {
             is_pr: row.is_pr,
             generation: self.detail_generation,
         })
+    }
+
+    fn ensure_detail_rows(&mut self, pane: Rect) -> bool {
+        let Some((text, _)) = self.detail_text.as_ref() else {
+            return false;
+        };
+        let inner = scroll_pane::bordered_inner(pane);
+        let visible = usize::from(inner.height);
+        let generation = self.detail_generation;
+        let hit =
+            matches!(&self.detail_rows, Some((g, w, _)) if *g == generation && *w == inner.width);
+        if hit {
+            let (_, _, rows) = self.detail_rows.as_mut().expect("hit");
+            rows.retarget(text, inner.width, visible);
+        } else {
+            self.detail_rows = Some((
+                generation,
+                inner.width,
+                scroll_pane::pane_rows(text, inner.width, visible),
+            ));
+        }
+        true
+    }
+
+    fn step_detail_scroll(&mut self, delta: i16) {
+        let next = self.detail_scroll.saturating_add_signed(delta);
+        if !self.ensure_detail_rows(self.detail_area) {
+            self.detail_scroll = 0;
+            return;
+        }
+        let inner = scroll_pane::bordered_inner(self.detail_area);
+        self.detail_scroll = self
+            .detail_rows
+            .as_ref()
+            .map(|(_, _, rows)| {
+                scroll_pane::pane_scroll_layout(inner, rows, next)
+                    .gauge
+                    .offset()
+            })
+            .unwrap_or(0);
     }
 
     fn select_next(&mut self) {
@@ -258,27 +323,26 @@ impl GithubPanel {
         self.state.select(Some(i));
     }
 
-    fn row_line(&self, row: &PanelRow) -> Line<'static> {
+    fn row_line<'a>(&self, row: &'a PanelRow) -> Line<'a> {
         let f = &self.theme.file_list;
         let g = &self.theme.graph;
         let r = &self.theme.repo_list;
 
         let (tag, tag_color) = if row.is_pr {
             if row.item.is_draft {
-                ("PR draft", f.empty_text)
+                ("PR draft ", f.empty_text)
             } else {
-                ("PR", r.ahead)
+                ("PR ", r.ahead)
             }
         } else {
-            ("issue", f.status_modified)
+            ("issue ", f.status_modified)
         };
 
         let date = row
             .item
             .updated_at
             .get(..10)
-            .unwrap_or(&row.item.updated_at)
-            .to_string();
+            .unwrap_or(&row.item.updated_at);
 
         let mut spans = vec![
             Span::styled(
@@ -287,7 +351,7 @@ impl GithubPanel {
                     .fg(g.commit_id)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(format!("{tag} "), Style::default().fg(tag_color)),
+            Span::styled(tag, Style::default().fg(tag_color)),
         ];
         // CI/checks glyph for PRs: ✓ green passed, ✗ red failed, ● yellow
         // running. Reuses the file-status palette for consistent semantics.
@@ -309,7 +373,7 @@ impl GithubPanel {
             spans.push(Span::styled(label, Style::default().fg(color)));
         }
         spans.push(Span::styled(
-            row.item.title.clone(),
+            row.item.title.as_str(),
             Style::default().fg(f.regular_path),
         ));
         spans.push(Span::styled(
@@ -356,19 +420,24 @@ impl GithubPanel {
             return;
         }
 
-        let items: Vec<ListItem> = self
-            .rows
+        let (visible_range, mut local_state) = crate::components::list_viewport_window(
+            self.rows.len(),
+            block.inner(area),
+            &mut self.state,
+        );
+        let items: Vec<ListItem> = self.rows[visible_range]
             .iter()
             .map(|row| ListItem::new(self.row_line(row)))
             .collect();
 
+        let selection_bg = self.theme.file_list.selection_bg;
         let list = List::new(items).block(block).highlight_style(
             Style::default()
-                .bg(f.selection_bg)
+                .bg(selection_bg)
                 .add_modifier(Modifier::BOLD),
         );
 
-        frame.render_stateful_widget(list, area, &mut self.state);
+        frame.render_stateful_widget(list, area, &mut local_state);
     }
 
     fn draw_detail(&mut self, frame: &mut Frame, area: Rect) {
@@ -385,79 +454,112 @@ impl GithubPanel {
             .borders(Borders::ALL)
             .border_style(Style::default().fg(f.diff_border));
 
-        let lines: Vec<Line> = if self.detail_loading {
-            vec![Line::from(Span::styled(
+        if self.detail_loading {
+            let paragraph = Paragraph::new(Line::from(Span::styled(
                 "Loading\u{2026}",
                 Style::default().fg(f.empty_text),
-            ))]
-        } else if let Some(e) = &self.detail_error {
-            vec![Line::from(Span::styled(
-                e.clone(),
-                Style::default().fg(g.error_text),
-            ))]
-        } else if let Some(d) = &self.detail {
-            self.detail_lines(d)
-        } else {
-            Vec::new()
-        };
-
-        let paragraph = Paragraph::new(lines)
+            )))
             .block(block)
-            .wrap(Wrap { trim: false })
-            .scroll((self.detail_scroll, 0));
-        frame.render_widget(paragraph, area);
-    }
-
-    /// Body + comment thread of an item as styled, wrappable lines.
-    fn detail_lines(&self, d: &ItemDetail) -> Vec<Line<'static>> {
+            .wrap(Wrap { trim: false });
+            frame.render_widget(paragraph, area);
+            return;
+        }
+        if let Some(e) = &self.detail_error {
+            let paragraph = Paragraph::new(Line::from(Span::styled(
+                e.as_str(),
+                Style::default().fg(g.error_text),
+            )))
+            .block(block)
+            .wrap(Wrap { trim: false });
+            frame.render_widget(paragraph, area);
+            return;
+        }
+        if !self.ensure_detail_rows(area) {
+            frame.render_widget(block, area);
+            return;
+        }
+        let inner = scroll_pane::bordered_inner(area);
+        let Some((text, kinds)) = self.detail_text.as_ref() else {
+            return;
+        };
+        let Some((_, _, rows)) = self.detail_rows.as_ref() else {
+            return;
+        };
+        let layout = scroll_pane::pane_scroll_layout(inner, rows, self.detail_scroll);
         let f = &self.theme.file_list;
         let g = &self.theme.graph;
-        let mut lines: Vec<Line> = vec![
-            Line::from(Span::styled(
-                format!("@{}", d.author),
-                Style::default().fg(g.time),
-            )),
-            Line::from(""),
-        ];
-        for line in d.body.lines() {
-            lines.push(Line::from(Span::styled(
-                line.to_string(),
-                Style::default().fg(f.regular_path),
-            )));
-        }
-        for c in &d.comments {
-            lines.push(Line::from(""));
-            let date = c.created_at.get(..10).unwrap_or(&c.created_at);
-            lines.push(Line::from(Span::styled(
-                format!("\u{2500}\u{2500} @{} \u{00b7} {}", c.author, date),
-                Style::default().fg(g.commit_id),
-            )));
-            for line in c.body.lines() {
-                lines.push(Line::from(Span::styled(
-                    line.to_string(),
-                    Style::default().fg(f.regular_path),
-                )));
-            }
-        }
-        // PR file changes (unified diff), colored like the changes-panel diff.
-        if let Some(diff) = &d.diff {
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
-                "\u{2500}\u{2500} Files changed \u{2500}\u{2500}",
-                Style::default()
+        let lines = scroll_pane::window_lines_indexed(
+            text,
+            rows.index(),
+            layout.gauge.offset(),
+            usize::from(layout.content.height),
+            |line_idx, line| match kinds.get(line_idx).copied().unwrap_or(DetailLineKind::Body) {
+                DetailLineKind::Author => Style::default().fg(g.time),
+                DetailLineKind::Body => Style::default().fg(f.regular_path),
+                DetailLineKind::CommentHeader => Style::default().fg(g.commit_id),
+                DetailLineKind::DiffHeader => Style::default()
                     .fg(f.diff_border)
                     .add_modifier(Modifier::BOLD),
-            )));
-            for line in diff.lines() {
-                lines.push(diff_line(line, f));
-            }
-        }
-        lines
+                DetailLineKind::DiffLine => diff_line_style(line, f),
+            },
+        );
+        let colors = BarColors {
+            thumb: f.diff_scrollbar_thumb,
+            track: f.diff_scrollbar_track,
+        };
+        let gauge = scroll_pane::render_window_pane(frame, area, block, lines, layout, colors);
+        self.detail_scroll = gauge.offset();
     }
 }
 
+/// Flatten body, comments, and optional PR diff once so `scroll_pane` can
+/// virtualize and index rows without rebuilding lines on every frame.
+fn format_detail(d: &ItemDetail) -> (String, Vec<DetailLineKind>) {
+    let mut text = String::new();
+    let mut kinds = Vec::new();
+    let mut push = |line: &str, kind: DetailLineKind| {
+        if !kinds.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(line);
+        kinds.push(kind);
+    };
+    push(&format!("@{}", d.author), DetailLineKind::Author);
+    push("", DetailLineKind::Body);
+    for line in d.body.lines() {
+        push(line, DetailLineKind::Body);
+    }
+    for c in &d.comments {
+        push("", DetailLineKind::Body);
+        let date = c.created_at.get(..10).unwrap_or(&c.created_at);
+        push(
+            &format!("\u{2500}\u{2500} @{} \u{00b7} {}", c.author, date),
+            DetailLineKind::CommentHeader,
+        );
+        for line in c.body.lines() {
+            push(line, DetailLineKind::Body);
+        }
+    }
+    if let Some(diff) = &d.diff {
+        push("", DetailLineKind::Body);
+        push(
+            "\u{2500}\u{2500} Files changed \u{2500}\u{2500}",
+            DetailLineKind::DiffHeader,
+        );
+        for line in diff.lines() {
+            push(line, DetailLineKind::DiffLine);
+        }
+    }
+    if text.ends_with('\n') {
+        // `str::lines()` drops a single trailing newline; add one so a final
+        // empty separator line keeps a 1:1 index with `kinds`.
+        text.push('\n');
+    }
+    (text, kinds)
+}
+
 /// Style one unified-diff line by its prefix (matches the changes panel).
-fn diff_line(line: &str, f: &crate::theme::FileListTheme) -> Line<'static> {
+fn diff_line_style(line: &str, f: &crate::theme::FileListTheme) -> Style {
     let color = if line.starts_with("+++")
         || line.starts_with("---")
         || line.starts_with("diff ")
@@ -473,7 +575,7 @@ fn diff_line(line: &str, f: &crate::theme::FileListTheme) -> Line<'static> {
     } else {
         f.diff_context
     };
-    Line::from(Span::styled(line.to_string(), Style::default().fg(color)))
+    Style::default().fg(color)
 }
 
 impl Component for GithubPanel {
@@ -486,10 +588,10 @@ impl Component for GithubPanel {
                     self.close_detail();
                 }
                 KeyCode::Char('j') | KeyCode::Down => {
-                    self.detail_scroll = self.detail_scroll.saturating_add(1);
+                    self.step_detail_scroll(1);
                 }
                 KeyCode::Char('k') | KeyCode::Up => {
-                    self.detail_scroll = self.detail_scroll.saturating_sub(1);
+                    self.step_detail_scroll(-1);
                 }
                 KeyCode::Enter => return Ok(self.selected_url().map(Action::OpenUrl)),
                 _ => {}
@@ -539,7 +641,7 @@ impl Component for GithubPanel {
             }
             MouseEventKind::ScrollUp => {
                 if self.has_detail() {
-                    self.detail_scroll = self.detail_scroll.saturating_sub(1);
+                    self.step_detail_scroll(-1);
                 } else {
                     self.select_prev();
                 }
@@ -547,7 +649,7 @@ impl Component for GithubPanel {
             }
             MouseEventKind::ScrollDown => {
                 if self.has_detail() {
-                    self.detail_scroll = self.detail_scroll.saturating_add(1);
+                    self.step_detail_scroll(1);
                 } else {
                     self.select_next();
                 }
@@ -609,7 +711,8 @@ mod tests {
         let glyph_for = |state: Option<CheckState>| -> String {
             let mut item = item(5);
             item.checks = state;
-            let line = p.row_line(&PanelRow { is_pr: true, item });
+            let row = PanelRow { is_pr: true, item };
+            let line = p.row_line(&row);
             line.spans.iter().map(|s| s.content.as_ref()).collect()
         };
         assert!(glyph_for(Some(CheckState::Success)).contains('\u{2713}')); // ✓
@@ -685,7 +788,7 @@ mod tests {
     fn diff_line_colors_by_prefix() {
         let f = crate::theme::FileListTheme::default();
         // File headers are meta, not additions/removals, despite the +/- prefix.
-        let meta = |l: &str| diff_line(l, &f).spans[0].style.fg.unwrap();
+        let meta = |l: &str| diff_line_style(l, &f).fg.unwrap();
         assert_eq!(meta("+++ b/x"), f.diff_meta);
         assert_eq!(meta("--- a/x"), f.diff_meta);
         assert_eq!(meta("+added"), f.diff_added);
@@ -827,5 +930,57 @@ mod tests {
                 "expected {needle:?} in render: {text:?}"
             );
         }
+    }
+
+    #[test]
+    fn detail_scroll_clamps_to_content_end_and_renders_cached_sections() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut p = panel();
+        p.set_data(vec![item(7)], vec![], "repo", "open");
+        let Some(Action::ShowGithubItem { generation, .. }) =
+            p.handle_key_event(KeyCode::Enter.into()).unwrap()
+        else {
+            panic!("expected detail request");
+        };
+        let body = (0..12)
+            .map(|i| format!("body line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let item_detail = ItemDetail {
+            number: 7,
+            title: "long item".into(),
+            author: "alice".into(),
+            body,
+            comments: vec![crate::git::github::GhComment {
+                author: "bob".into(),
+                body: "looks good".into(),
+                created_at: "2026-01-03T00:00:00Z".into(),
+            }],
+            diff: Some("+added line\n-removed line".into()),
+        };
+        let (text, kinds) = format_detail(&item_detail);
+        assert_eq!(text.lines().count(), kinds.len());
+
+        p.set_detail(generation, Ok(item_detail));
+        let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+        terminal.draw(|f| p.draw(f, f.area()).unwrap()).unwrap();
+        for _ in 0..200 {
+            p.handle_key_event(KeyCode::Char('j').into()).unwrap();
+        }
+        assert!(
+            p.detail_scroll < 30,
+            "detail scroll must clamp to content end, got {}",
+            p.detail_scroll
+        );
+        terminal.draw(|f| p.draw(f, f.area()).unwrap()).unwrap();
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(rendered.contains("+added line"));
     }
 }
