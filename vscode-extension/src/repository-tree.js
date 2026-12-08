@@ -1,7 +1,6 @@
 'use strict';
 
 const vscode = require('vscode');
-const fs = require('node:fs');
 const path = require('node:path');
 const { groups } = require('./model');
 const { relativeFile } = require('./change-pager');
@@ -10,57 +9,19 @@ const { DEFAULT_REFRESH_INTERVAL } = require('./settings');
 const { SubmoduleHierarchy } = require('./submodule-hierarchy');
 const { SubmoduleDiscovery } = require('./submodule-discovery');
 const { compareSubmodulePaths } = require('./external-submodules');
-
-function directoryIdentity(value) {
-  try {
-    const real = fs.realpathSync.native(value);
-    const stat = fs.statSync(real, { bigint: true });
-    if (!stat.isDirectory()) return undefined;
-    return { path: process.platform === 'win32' ? real.toLowerCase() : real, dev: stat.dev, ino: stat.ino };
-  } catch { return undefined; }
-}
-
-function sameIdentity(a, b) {
-  return !!a && !!b && a.path === b.path && a.dev === b.dev && a.ino === b.ino;
-}
-
-function identityKey(identity) {
-  return identity && `${identity.path}\0${identity.dev}\0${identity.ino}`;
-}
-
-function inside(parent, child) {
-  const relative = path.relative(parent, child);
-  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-}
-
-function compareWorktreeAnchors(a, b) {
-  return Number(a.kind === 'worktree') - Number(b.kind === 'worktree') ||
-    a.rootUri.fsPath.localeCompare(b.rootUri.fsPath);
-}
-
-async function parallel(items, limit, action) {
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const item = items[next++];
-      await action(item);
-    }
-  }));
-}
-
-function validBackendStatus(status) {
-  const count = value => Number.isSafeInteger(value) && value >= 0;
-  return status && typeof status.common_dir === 'string' && path.isAbsolute(status.common_dir) &&
-    typeof status.branch === 'string' && typeof status.is_dirty === 'boolean' &&
-    count(status.ahead) && count(status.behind) && Array.isArray(status.stashes) &&
-    Array.isArray(status.worktrees) && status.worktrees.every(item => item && typeof item.path === 'string' && path.isAbsolute(item.path)) &&
-    (status.external_worktrees === undefined || (Array.isArray(status.external_worktrees) &&
-      status.external_worktrees.every(item => item && typeof item.path === 'string' && path.isAbsolute(item.path) &&
-        /^[a-f0-9]{64}$/.test(item.identity || '')))) &&
-    typeof status.has_dirty_submodules === 'boolean' && typeof status.has_unpushed_submodules === 'boolean' &&
-    Array.isArray(status.files) && Array.isArray(status.watched_errors) &&
-    count(status.file_count_lower_bound) && typeof status.files_truncated === 'boolean';
-}
+const { runWithConcurrency: parallel, sameOrInside: inside } = require('./shared');
+const {
+  buildFetchTargets,
+  buildPresentationView,
+  buildSessionTargets,
+  buildWorkspaceView,
+  compareWorktreeAnchors,
+  directoryIdentity,
+  identityKey,
+  isFetchTargetCurrent,
+  sameIdentity,
+  validBackendStatus
+} = require('./repository-identity');
 
 const SORT_ORDERS = new Set(['workspace', 'alphabetical', 'reverse', 'dirty']);
 
@@ -401,98 +362,9 @@ class RepositoryTree {
     await discovery;
   }
 
-  workspaceView() {
-    const identities = new Map();
-    const identify = value => {
-      if (!identities.has(value)) identities.set(value, directoryIdentity(value));
-      return identities.get(value);
-    };
-    const roots = [...this.workspaceIdentities].flatMap(([source, identity]) =>
-      sameIdentity(identity, identify(source)) ? [identity] : []);
-    const insideWorkspace = identity => !!identity && roots.some(root => inside(root.path, identity.path));
-    const records = [];
-    const byIdentity = new Map();
-    const groups = new Map();
-    for (const repo of this.git.repositories) {
-      if (repo.rootUri.scheme !== 'file') continue;
-      const key = repo.rootUri.toString();
-      const identity = identify(repo.rootUri.fsPath);
-      if (!sameIdentity(identity, this.repositoryIdentities.get(key)) || !insideWorkspace(identity)) continue;
-      const status = this.backendStatuses.get(key);
-      const common = typeof status?.common_dir === 'string' && path.isAbsolute(status.common_dir)
-        ? identify(status.common_dir) : undefined;
-      const explicit = roots.some(root => sameIdentity(root, identity));
-      const record = { repo, key, identity, status, common, explicit };
-      records.push(record);
-      if (!byIdentity.has(identityKey(identity))) byIdentity.set(identityKey(identity), record);
-      if (common) {
-        const key = identityKey(common);
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(record);
-      }
-    }
-    for (const group of groups.values()) group.sort((a, b) => compareWorktreeAnchors(a.repo, b.repo));
-    const worktrees = new Map();
-    const children = new Map();
-    const nested = new Set();
-    for (const record of records) {
-      if (!record.status?.worktrees.length || (record.common && groups.get(identityKey(record.common))[0] !== record)) continue;
-      const seen = new Set();
-      for (const item of record.status.worktrees) {
-        const identity = identify(item.path);
-        const key = identityKey(identity);
-        if (!insideWorkspace(identity) || sameIdentity(identity, record.identity) || seen.has(key)) continue;
-        seen.add(key);
-        const candidate = byIdentity.get(key);
-        const child = candidate && sameIdentity(record.common, candidate.common) ? candidate : undefined;
-        if (child?.explicit) continue;
-        if (!worktrees.has(record.key)) worktrees.set(record.key, []);
-        worktrees.get(record.key).push(item);
-        if (child) {
-          if (!children.has(record.key)) children.set(record.key, new Map());
-          children.get(record.key).set(item.path, child.repo);
-          nested.add(child.key);
-        }
-      }
-    }
-    return { records, worktrees, children, nested };
-  }
+  workspaceView() { return buildWorkspaceView(this); }
 
-  presentationView() {
-    const view = this.workspaceView();
-    if (!this.hiddenRepositories) return this.withSubmodules(view);
-    const verifiedToken = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) ? value : undefined;
-    const identities = new Map();
-    for (const items of view.worktrees.values()) for (const item of items) {
-      const identity = directoryIdentity(item.path);
-      const token = verifiedToken(item.repo_identity);
-      if (identity && token) identities.set(identityKey(identity), token);
-    }
-    let pendingHidden = false;
-    const records = view.records.filter(record => {
-      const token = verifiedToken(record.status?.repo_identity) || identities.get(identityKey(record.identity));
-      const hidden = this.hiddenRepositories.isHidden(record.identity, token);
-      if (hidden && token === undefined) pendingHidden = true;
-      return !hidden;
-    });
-    const visible = new Set(records.map(record => record.key));
-    const worktrees = new Map();
-    const nested = new Set();
-    for (const record of records) {
-      const items = (view.worktrees.get(record.key) || []).filter(item => {
-        const token = verifiedToken(item.repo_identity);
-        const hidden = this.hiddenRepositories.isHidden(directoryIdentity(item.path), token);
-        if (hidden && token === undefined) pendingHidden = true;
-        return !hidden;
-      });
-      worktrees.set(record.key, items);
-      for (const item of items) {
-        const child = view.children.get(record.key)?.get(item.path);
-        if (child && visible.has(child.rootUri.toString())) nested.add(child.rootUri.toString());
-      }
-    }
-    return this.withSubmodules({ ...view, records, worktrees, nested, pendingHidden });
-  }
+  presentationView() { return buildPresentationView(this); }
 
   withSubmodules(view) {
     const visible = new Map(view.records.map(record => [record.key, record.repo.rootUri.fsPath]));
@@ -528,65 +400,31 @@ class RepositoryTree {
   }
 
   explicitWorktreeAnchor(repo, view = this.workspaceView()) {
-    const target = view.records.find(record => record.repo.rootUri.toString() === repo.rootUri.toString());
+    const identify = view.identify || directoryIdentity;
+    const target = view.recordsByKey?.get(repo.rootUri.toString()) ||
+      view.records.find(record => record.repo.rootUri.toString() === repo.rootUri.toString());
     if (!target?.explicit || !target.common) return undefined;
     const anchors = view.records.filter(record => record !== target && sameIdentity(record.common, target.common) &&
       Array.isArray(record.status?.worktrees)).sort((a, b) => compareWorktreeAnchors(a.repo, b.repo));
     for (const anchor of anchors) {
       const item = anchor.status.worktrees.find(worktree => typeof worktree.path === 'string' &&
-        typeof worktree.branch === 'string' && sameIdentity(directoryIdentity(worktree.path), target.identity));
+        typeof worktree.branch === 'string' && sameIdentity(identify(worktree.path), target.identity));
       if (item) return { anchor: anchor.repo, path: item.path, branch: item.branch,
         commonIdentity: identityKey(target.common) };
     }
     return undefined;
   }
 
-  sessionTargets(view = this.workspaceView()) {
-    const entries = new Map();
-    const add = (identity, reference) => {
-      if (!identity) return;
-      if (!entries.has(identity.path)) entries.set(identity.path, []);
-      entries.get(identity.path).push(reference);
-    };
-    for (const record of view.records) {
-      add(record.identity, ['repo', record.key, this.repositoryToken(record.repo), identityKey(record.identity)]);
-      for (const worktree of view.worktrees.get(record.key) || []) {
-        const identity = directoryIdentity(worktree.path);
-        add(identity, ['worktree', record.key, this.repositoryToken(record.repo), worktree.path, worktree.branch, identityKey(identity)]);
-      }
-    }
-    return [...entries].sort(([a], [b]) => a.localeCompare(b)).map(([target, references]) => ({
-      path: target, references: references.map(value => JSON.stringify(value)).sort()
-    }));
-  }
+  sessionTargets(view = this.workspaceView()) { return buildSessionTargets(this, view); }
 
-  fetchTargets(view = this.workspaceView()) {
-    const entries = new Map();
-    for (const record of view.records) {
-      const commonDir = record.status?.common_dir;
-      const key = identityKey(record.identity);
-      entries.set(key, { path: record.identity.path, commonDir, repoIdentity: record.status?.repo_identity,
-        commonIdentity: identityKey(record.common),
-        guard: JSON.stringify(['repo', record.key, this.repositoryToken(record.repo), key,
-          identityKey(record.common), record.status?.repo_identity, record.status?.branch]) });
-    }
-    for (const record of view.records) {
-      for (const worktree of view.worktrees.get(record.key) || []) {
-        const identity = directoryIdentity(worktree.path);
-        const key = identityKey(identity);
-        if (!identity || entries.has(key)) continue;
-        entries.set(key, { path: identity.path, commonDir: record.status?.common_dir, repoIdentity: worktree.repo_identity,
-          commonIdentity: identityKey(record.common),
-          guard: JSON.stringify(['worktree', record.key, this.repositoryToken(record.repo), key,
-            identityKey(record.common), worktree.repo_identity, worktree.path, worktree.branch]) });
-      }
-    }
-    return [...entries.values()].sort((a, b) => a.path.localeCompare(b.path));
-  }
+  fetchTargets(view = this.workspaceView()) { return buildFetchTargets(this, view); }
 
-  sessionLive(value) {
-    const identity = directoryIdentity(value);
-    return !!identity && this.liveness?.live.get(identity.path) === true;
+  isFetchTargetCurrent(target) { return isFetchTargetCurrent(this, target); }
+
+  sessionLive(value, identity) {
+    if (!this.liveness?.live.size) return false;
+    const resolved = identity || directoryIdentity(value);
+    return !!resolved && this.liveness.live.get(resolved.path) === true;
   }
 
   changed() {
@@ -637,14 +475,19 @@ class RepositoryTree {
       if (!Array.isArray(indices) || indices.length !== nodes.length || new Set(indices).size !== nodes.length ||
           indices.some(index => !Number.isSafeInteger(index) || index < 0 || index >= nodes.length) ||
           nodes.some((node, index) => !this.isCurrentRepository(node.repo, tokens[index]))) throw new Error('Gitpane returned an invalid repository order.');
-      this.sortRanks = new Map(indices.map((index, rank) => [nodes[index].repo.rootUri.toString(), rank]));
+      const nextRanks = new Map(indices.map((index, rank) => [nodes[index].repo.rootUri.toString(), rank]));
+      const changed = this.sortError !== undefined || this.sortRanks.size !== nextRanks.size ||
+        [...nextRanks].some(([key, rank]) => this.sortRanks.get(key) !== rank);
+      this.sortRanks = nextRanks;
       this.sortError = undefined;
-      this.emitter.fire();
+      if (changed) this.emitter.fire();
     } catch (error) {
       if (!current()) return;
-      this.sortError = `Could not sort repositories: ${error.message}`;
+      const nextError = `Could not sort repositories: ${error.message}`;
+      const changed = this.sortError !== nextError;
+      this.sortError = nextError;
       this.output.appendLine(this.sortError);
-      this.emitter.fire();
+      if (changed) this.emitter.fire();
     }
   }
 
@@ -732,6 +575,7 @@ class RepositoryTree {
 
   configureView({ refreshInterval, showSessionLiveness, showOutsideWorktrees, autoDiscoverSubmodules, fetchInterval }) {
     this.workspaceFetch?.configureView({ fetchInterval });
+    this.pins?.configureView?.({ refreshInterval });
     const intervalChanged = this.refreshInterval !== refreshInterval;
     const livenessChanged = this.showSessionLiveness !== showSessionLiveness;
     const outsideChanged = this.showOutsideWorktrees !== !!showOutsideWorktrees;
@@ -777,9 +621,28 @@ class RepositoryTree {
     }, this.refreshInterval);
   }
 
+  reconcileSignature(repos) {
+    return JSON.stringify({
+      pollError: this.pollError,
+      roots: this.workspacePaths.map(folder => identityKey(directoryIdentity(folder))),
+      repos: repos.map(repo => {
+        const key = repo.rootUri.toString();
+        const status = this.backendStatuses.get(key);
+        const body = status ? { ...status, submoduleWarningRevision: undefined, watchTokens: undefined } : null;
+        return [key, repo.state?.HEAD?.name, repo.state?.HEAD?.commit, body,
+          !!status && status.submoduleWarningRevision === this.contentRevision(repo),
+          this.backendErrors.get(key), this.statusErrors.get(key), this.failedStatuses.has(key)];
+      }),
+      discoveryError: this.submoduleDiscovery.error,
+      hierarchyError: this.submoduleHierarchy.error,
+      hierarchyEdges: [...this.submoduleHierarchy.edges].map(([child, edge]) => [child, edge.parent]).sort()
+    });
+  }
+
   async reconcile() {
     if (this.busy || this.disposed || !this.visible) return;
     const repos = this.git.repositories.filter(repo => this.isVisible(repo));
+    const before = this.reconcileSignature(repos);
     const cycle = { generation: this.backendGeneration,
       tokens: new Map(repos.map(repo => [repo.rootUri.toString(), this.repositoryToken(repo)])),
       visible: new Set(repos.map(repo => identityKey(this.repositoryIdentities.get(repo.rootUri.toString())))), groups: new Map() };
@@ -787,7 +650,9 @@ class RepositoryTree {
     await this.submoduleDiscovery.refresh();
     await this.submoduleHierarchy.refresh();
     this.pollError = undefined;
-    this.scheduleChanged();
+    const after = this.reconcileSignature(this.git.repositories.filter(repo => this.isVisible(repo)));
+    if (after !== before) this.scheduleChanged();
+    else this.onIdleReconcile?.();
   }
 
   isVisible(repo) {

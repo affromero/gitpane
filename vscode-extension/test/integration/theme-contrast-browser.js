@@ -16,6 +16,7 @@ const view = fs.readFileSync(path.join(extension, 'src/webview/view.js'), 'utf8'
 const fileMenu = fs.readFileSync(path.join(extension, 'src/webview/file-menu.js'), 'utf8');
 const stashFiles = fs.readFileSync(path.join(extension, 'src/webview/stash-files.js'), 'utf8');
 const repositoryLabel = fs.readFileSync(path.join(extension, 'src/webview/repository-label.js'), 'utf8');
+const rowsClient = fs.readFileSync(path.join(extension, 'src/webview/rows.js'), 'utf8');
 const columnResize = fs.readFileSync(path.join(extension, 'src/webview/column-resize.js'), 'utf8');
 const graphCss = fs.readFileSync(path.join(extension, 'src/graph/styles.css'), 'utf8');
 const graphComparison = fs.readFileSync(path.join(extension, 'src/graph/comparison.js'), 'utf8');
@@ -197,7 +198,7 @@ function run(mode) {
 <style nonce="test">:root {${colors}}\n${css}</style></head><body class="${bodyClass}">
 <div id="messages" aria-live="polite"></div><div class="search-toolbar"><button id="start-search" type="button">⌕</button><div id="search-box" hidden><input id="file-search" type="search"><button id="search-prev" type="button" disabled>↑</button><button id="search-next" type="button" disabled>↓</button><div id="search-status" role="status"></div></div></div><div id="repositories" role="tree" aria-label="Gitpane repositories"></div>
 <script nonce="test">window.acquireVsCodeApi=()=>({postMessage(){},getState(){return {}},setState(){}});</script>
-<script nonce="test">${theme}</script><script nonce="test">${fileMenu}</script><script nonce="test">${stashFiles}</script><script nonce="test">${repositoryLabel}</script><script nonce="test">${columnResize}</script><script nonce="test">${view}</script>
+<script nonce="test">${theme}</script><script nonce="test">${fileMenu}</script><script nonce="test">${stashFiles}</script><script nonce="test">${repositoryLabel}</script><script nonce="test">${rowsClient}</script><script nonce="test">${columnResize}</script><script nonce="test">${view}</script>
 <script nonce="test">${scenario.replace('EXPECT_FORCED', String(forced))}</script></body></html>`;
   const fixture = path.join(temporary, `${mode}.html`);
   fs.writeFileSync(fixture, html);

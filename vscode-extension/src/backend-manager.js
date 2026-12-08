@@ -4,10 +4,12 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { BridgeClient, BridgeError } = require('./bridge-client');
 const { openChangesSession } = require('./changes-session');
+const { openPinValidationSession, openPreviewFetchSession, readExternalStatus, validatePointerBatch } = require('./backend-workers');
 const { MutationManager } = require('./mutation-manager');
 const { GitContentWorkers, captureGitEnvironment } = require('./git-content-worker');
 const { GitMetadataBatches } = require('./git-metadata-batches');
 const { visibleRepository } = require('./model');
+const { UTF8_DECODER, isSha256Hex } = require('./shared');
 
 function normalizeWorkspacePath(value, platform = process.platform) {
   if (platform !== 'win32') return value;
@@ -51,6 +53,8 @@ class BackendManager {
     this.verifyClients = new Set();
     this.externalStatusClients = new Set();
     this.launcherClients = new Set();
+    this.fetchClients = new Set();
+    this.sessionListClients = new Set();
     this.pointerClients = new Set();
     this.pointerChecks = new Map();
     this.pointerEpoch = 0;
@@ -106,6 +110,10 @@ class BackendManager {
     this.cancelPointerChecks();
     this.cancelSessionLiveness();
     for (const client of this.launcherClients) client.dispose({ immediate: true });
+    for (const client of this.fetchClients) client.dispose({ immediate: true });
+    this.fetchClients.clear();
+    for (const client of this.sessionListClients) client.dispose({ immediate: true });
+    this.sessionListClients.clear();
     for (const client of this.verifyClients) client.dispose({ immediate: true });
     this.verifyClients.clear();
     for (const client of this.externalStatusClients) client.dispose({ immediate: true });
@@ -201,7 +209,7 @@ class BackendManager {
         const result = await client.workspaceRootIdentities();
         if (!result || !Array.isArray(result.roots) || result.roots.length !== roots.length || result.roots.some((item, index) =>
           !item || typeof item.path !== 'string' || normalizeWorkspacePath(item.path) !== roots[index] || item.source !== sources[index] ||
-          typeof item.identity !== 'string' || !/^[a-f0-9]{64}$/.test(item.identity))) {
+          !isSha256Hex(item.identity))) {
           throw new BridgeError('protocol_error', 'Gitpane returned invalid workspace identities. Update the backend and try again.');
         }
         const current = await this.workspaceRoots(generation);
@@ -285,7 +293,7 @@ class BackendManager {
     }
     if (!this.gitSideCurrent(session)) throw new BridgeError('workspace_changed', 'Gitpane workspace or Git environment changed.');
     if (operation.kind === 'content' || operation.kind === 'verified_content' || operation.kind === 'working_content') return bytes;
-    try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+    try { return JSON.parse(UTF8_DECODER.decode(bytes)); }
     catch { throw new BridgeError('protocol_error', 'Gitpane returned invalid Git file metadata.'); }
   }
 
@@ -562,49 +570,7 @@ class BackendManager {
     } finally { this.activeValidations--; }
   }
 
-  async openPinValidationSession() {
-    if (this.activeValidations >= 4 || this.pinValidationClient) throw new BridgeError('busy', 'A pinned submodule check is already running.');
-    this.activeValidations++;
-    const epoch = this.validationEpoch;
-    const pinEpoch = this.pinValidationEpoch;
-    let client;
-    let closing;
-    const close = () => {
-      if (closing) return closing;
-      closing = (async () => {
-        if (client) await client.shutdown({ immediate: true, closeStreams: true });
-        if (this.pinValidationClient === client) this.pinValidationClient = undefined;
-        this.activeValidations--;
-      })();
-      return closing;
-    };
-    try {
-      const snapshot = await this.mutationSnapshot();
-      if (this.disposed || epoch !== this.validationEpoch || pinEpoch !== this.pinValidationEpoch) {
-        throw new BridgeError('workspace_changed', 'Submodule pin validation was cancelled.');
-      }
-      if (this.pinValidationClient) throw new BridgeError('busy', 'A pinned submodule check is already running.');
-      client = this.createClient(snapshot.executable, { onStderr: chunk => this.output?.append(chunk), timeoutMs: 30000 });
-      this.pinValidationClient = client;
-      await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
-      const current = () => !closing && !this.disposed && epoch === this.validationEpoch && pinEpoch === this.pinValidationEpoch &&
-        client === this.pinValidationClient && snapshot.generation === this.generation;
-      if (!current()) throw new BridgeError('workspace_changed', 'Submodule pin validation was cancelled.');
-      return { close, validate: async (root, chain) => {
-        if (typeof root !== 'string' || !path.isAbsolute(root) || !Array.isArray(chain) || !chain.length || chain.length > 32) {
-          throw new BridgeError('invalid_request', 'Invalid submodule pin.');
-        }
-        const resolved = await this.realpath(root);
-        if (!current() || !this.isCurrentMutation(snapshot, resolved)) throw new BridgeError('workspace_changed', 'Workspace changed before validating the submodule pin.');
-        const result = await client.validateSubmodulePin(root, chain);
-        const after = await this.realpath(root);
-        if (!current() || !this.isCurrentMutation(snapshot, resolved) || after !== resolved) {
-          throw new BridgeError('workspace_changed', 'Workspace changed while validating the submodule pin.');
-        }
-        return result;
-      } };
-    } catch (error) { await close(); throw error; }
-  }
+  openPinValidationSession() { return openPinValidationSession(this); }
 
   async openChangesSession(repo) {
     return openChangesSession(this, repo);
@@ -627,47 +593,7 @@ class BackendManager {
     for (const client of this.pointerClients) client.dispose({ immediate: true, closeStreams: true });
   }
 
-  validatePointerBatch(repo, identity, snapshots) {
-    if (typeof repo !== 'string' || !path.isAbsolute(repo) || !/^[a-f0-9]{64}$/.test(identity || '') ||
-        !Array.isArray(snapshots) || !snapshots.length || snapshots.length > 128) {
-      return Promise.reject(new BridgeError('invalid_request', 'Invalid submodule pointer batch.'));
-    }
-    const key = JSON.stringify([repo, identity, snapshots, this.pointerEpoch]);
-    const existing = this.pointerChecks.get(key);
-    if (existing) return existing;
-    if (this.activePointerChecks >= 2) return Promise.reject(new BridgeError('busy', 'Too many submodule pointer checks are running. Try again.'));
-    this.activePointerChecks++;
-    const epoch = this.pointerEpoch;
-    const pending = (async () => {
-      let client;
-      try {
-        const snapshot = await this.mutationSnapshot();
-        const resolved = await this.realpath(repo);
-        if (this.disposed || epoch !== this.pointerEpoch || !this.isCurrentMutation(snapshot, resolved)) throw new BridgeError('workspace_changed', 'Workspace changed before checking submodule pointers.');
-        client = this.createClient(snapshot.executable, { onStderr: chunk => this.output?.append(chunk), timeoutMs: 30000 });
-        this.pointerClients.add(client);
-        await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
-        if (this.disposed || epoch !== this.pointerEpoch || !this.isCurrentMutation(snapshot, resolved)) throw new BridgeError('workspace_changed', 'Workspace changed before checking submodule pointers.');
-        const result = await client.submodulePointerValidateBatch(repo, identity, snapshots);
-        if (this.disposed || epoch !== this.pointerEpoch || !this.isCurrentMutation(snapshot, resolved) ||
-            await this.realpath(repo) !== resolved || !this.isCurrentMutation(snapshot, resolved)) {
-          throw new BridgeError('workspace_changed', 'Workspace changed while checking submodule pointers.');
-        }
-        if (!result || !Array.isArray(result.results) || result.results.length !== snapshots.length ||
-            result.results.some(item => !item || typeof item.valid !== 'boolean' ||
-              (!item.valid && (typeof item.code !== 'string' || typeof item.message !== 'string')))) {
-          throw new BridgeError('protocol_error', 'Gitpane returned invalid submodule pointer checks.');
-        }
-        return result;
-      } finally {
-        if (client) { await client.shutdown({ immediate: true, closeStreams: true }); this.pointerClients.delete(client); }
-        this.activePointerChecks--;
-      }
-    })();
-    this.pointerChecks.set(key, pending);
-    pending.finally(() => { if (this.pointerChecks.get(key) === pending) this.pointerChecks.delete(key); }).catch(() => {});
-    return pending;
-  }
+  validatePointerBatch(repo, identity, snapshots) { return validatePointerBatch(this, repo, identity, snapshots); }
 
   status(repo, includeWorktrees, options) { return this.request('status', repo, { includeWorktrees, options }); }
 
@@ -681,28 +607,22 @@ class BackendManager {
     return this.request('changes_search', repo, { snapshot, query, direction, position });
   }
 
-  releaseChanges(repo, snapshot) { return this.request('changes_release', repo, snapshot); }
+  releaseChanges(repo, snapshot) {
+    if (!this.changesClient && !this.changesConfiguration) return Promise.resolve();
+    return this.request('changes_release', repo, snapshot);
+  }
 
   sortRepositories(order, repositories) { return this.request('sort_repositories', undefined, { order, repositories }); }
 
   fileActionPreview(repo, path, operation) { return this.request('file_action_preview', repo, { path, operation }); }
 
   async previewFetch(repo) {
-    const snapshot = await this.mutationSnapshot();
-    const repoPath = await this.realpath(repo);
-    if (!this.isCurrentMutation(snapshot, repoPath)) throw new BridgeError('workspace_changed', 'Workspace changed before checking fetch.');
-    const client = this.createClient(snapshot.executable, { onStderr: chunk => this.output?.append(chunk), timeoutMs: 45000 });
-    try {
-      await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
-      if (!this.isCurrentMutation(snapshot, repoPath)) throw new BridgeError('workspace_changed', 'Workspace changed before checking fetch.');
-      const result = await client.previewFetch(repoPath);
-      const currentPath = await this.realpath(repo);
-      if (!this.isCurrentMutation(snapshot, repoPath) || currentPath !== repoPath) {
-        throw new BridgeError('workspace_changed', 'Workspace changed while checking fetch.');
-      }
-      return result;
-    } finally { await client.shutdown(); }
+    const session = await this.openPreviewFetchSession();
+    try { return await session.preview(repo); }
+    finally { await session.close(); }
   }
+
+  openPreviewFetchSession() { return openPreviewFetchSession(this); }
 
   previewWorktreeRemoval(repo, path) { return this.request('worktree_remove_preview', repo, path); }
 
@@ -729,27 +649,7 @@ class BackendManager {
       () => this.externalSelections.get(repo) === external && external.guard());
   }
 
-  async readExternalStatus(repo, selection, current) {
-    const snapshot = await this.mutationSnapshot();
-    if (this.externalStatusClients.size >= 4) throw new BridgeError('busy', 'Too many worktree checks are running. Try again.');
-    const client = this.createClient(snapshot.executable, { onStderr: chunk => this.output?.append(chunk), abortOnTimeout: true });
-    this.externalStatusClients.add(client);
-    try {
-      await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
-      if (snapshot.generation !== this.generation || !current()) {
-        throw new BridgeError('stale_target', 'Worktree is no longer available.');
-      }
-      const result = await client.request('external_worktree_read', { selection, method: 'status',
-        params: { repo, include_worktrees: false, summary_only: true, watched_paths: [] } });
-      if (snapshot.generation !== this.generation || !current()) {
-        throw new BridgeError('stale_target', 'Worktree is no longer available.');
-      }
-      return result;
-    } finally {
-      this.externalStatusClients.delete(client);
-      client.dispose({ immediate: true });
-    }
-  }
+  readExternalStatus(repo, selection, current) { return readExternalStatus(this, repo, selection, current); }
 
   branchReview(repo) { return this.request('branch_review', repo); }
 
@@ -831,6 +731,7 @@ class BackendManager {
     const repoPath = await this.realpath(repo);
     if (!this.isCurrentMutation(snapshot, repoPath)) throw new BridgeError('workspace_changed', 'Workspace changed before finding sessions.');
     const client = this.createClient(snapshot.executable, { onStderr: chunk => this.output?.append(chunk) });
+    this.sessionListClients.add(client);
     try {
       await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
       if (!this.isCurrentMutation(snapshot, repoPath)) throw new BridgeError('workspace_changed', 'Workspace changed before finding sessions.');
@@ -839,7 +740,10 @@ class BackendManager {
         throw new BridgeError('workspace_changed', 'Workspace changed while finding sessions.');
       }
       return result;
-    } finally { client.dispose(); }
+    } finally {
+      this.sessionListClients.delete(client);
+      client.dispose();
+    }
   }
 
   async gotoSession(repo, backend, session, validateTarget) {
@@ -951,6 +855,10 @@ class BackendManager {
     this.disposed = true;
     this.cancelSessionLiveness();
     for (const client of this.launcherClients) client.dispose({ immediate: true });
+    for (const client of this.fetchClients) client.dispose({ immediate: true });
+    this.fetchClients.clear();
+    for (const client of this.sessionListClients) client.dispose({ immediate: true });
+    this.sessionListClients.clear();
     this.generation++;
     for (const subscription of this.subscriptions) subscription.dispose();
     this.client?.dispose();

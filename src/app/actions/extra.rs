@@ -1,4 +1,4 @@
-use super::*;
+use super::super::*;
 
 /// How long the graph's file highlight must sit still before its diff is read.
 /// Walking the file list is a per-row `Repository::open` plus a tree-to-tree
@@ -6,7 +6,7 @@ use super::*;
 const COMMIT_DIFF_DEBOUNCE: Duration = Duration::from_millis(200);
 
 impl App {
-    pub(super) fn handle_action_rest(&mut self, action: Action) -> Result<()> {
+    pub(in crate::app) fn handle_action_rest(&mut self, action: Action) -> Result<()> {
         if self.file_list.is_stash() && action.is_workspace_file_action() {
             self.action_tx.send(Action::Error(
                 "Stash preview is read-only; return to the working tree to change files"
@@ -15,6 +15,56 @@ impl App {
             return Ok(());
         }
         match action {
+            Action::WorktreeFilesLoaded {
+                ref repo_id,
+                ref worktree_path,
+                ref name,
+                ref status,
+                check_graph,
+            } => {
+                // Only apply if this worktree is still selected
+                if self
+                    .active_worktree
+                    .as_ref()
+                    .is_some_and(|aw| aw.path == *worktree_path && aw.repo_id == *repo_id)
+                {
+                    let graph_changed = check_graph
+                        && graph_status_changed(
+                            self.active_worktree
+                                .as_ref()
+                                .and_then(|aw| aw.last_status.as_ref()),
+                            status,
+                            self.git_graph.graph_options.branch_filter,
+                        );
+                    if let Some(active) = self.active_worktree.as_mut() {
+                        active.refresh_in_flight = false;
+                        active.submodules.clone_from(&status.submodules);
+                        active.last_status = Some((**status).clone());
+                    }
+                    self.file_list
+                        .set_files(status.files.clone(), name, repo_id.clone());
+                    if let Some(action) = self.file_list.refresh_diff() {
+                        self.action_tx.send(action)?;
+                    }
+                    if graph_changed {
+                        self.git_graph.invalidate_repo(worktree_path);
+                        if self.git_graph.has_detail() {
+                            self.git_graph.set_needs_reload();
+                        } else {
+                            self.git_graph.load_repo(worktree_path.clone(), name);
+                        }
+                    }
+                }
+            }
+            Action::WorktreeRefreshDone(ref worktree_path) => {
+                if let Some(active) = self
+                    .active_worktree
+                    .as_mut()
+                    .filter(|aw| aw.path == *worktree_path)
+                {
+                    active.refresh_in_flight = false;
+                }
+            }
             Action::RepoStatusUpdated { ref id, ref status } => {
                 self.pending_status.remove(id);
                 self.last_refresh.insert(id.clone(), Instant::now());
@@ -32,6 +82,9 @@ impl App {
                         .is_some_and(|s| s.is_dirty);
                     let status_clone = status.clone();
                     self.repo_list.update_status(idx, status_clone);
+                    if self.has_active_git_op(id) {
+                        self.repo_list.repos[idx].git_op = true;
+                    }
                     if matches!(
                         selection,
                         Some(crate::components::repo_list::RowId::Submodule(_, _))
@@ -320,20 +373,12 @@ impl App {
             }
             Action::CopyFilePath(ref id, ref path) => {
                 if let Some(abs) = self.file_op_dir(id).map(|d| d.join(path)) {
-                    let path_str = abs.to_string_lossy().to_string();
-                    use std::io::Write;
-                    let encoded = base64_encode(path_str.as_bytes());
-                    let _ = write!(std::io::stdout(), "\x1b]52;c;{}\x1b\\", encoded);
-                    let _ = std::io::stdout().flush();
+                    emit_osc52_copy(&abs.to_string_lossy());
                 }
             }
             Action::CopyPath(ref id) => {
                 if let Some(target) = self.repo_list.resolve_target(id) {
-                    let path_str = target.exec_path.to_string_lossy().to_string();
-                    use std::io::Write;
-                    let encoded = base64_encode(path_str.as_bytes());
-                    let _ = write!(std::io::stdout(), "\x1b]52;c;{}\x1b\\", encoded);
-                    let _ = std::io::stdout().flush();
+                    emit_osc52_copy(&target.exec_path.to_string_lossy());
                 }
             }
             Action::GitPush(ref id)
@@ -342,10 +387,6 @@ impl App {
             | Action::GitPullSubmodules(ref id) => {
                 if let Some(target) = self.repo_list.resolve_target(id) {
                     let branch = target.branch.clone();
-                    // Subcommand only; the remote and branch are resolved
-                    // inside the blocking thread (reading the repo's remotes
-                    // is I/O) so the command targets the right remote even
-                    // when the workspace has no `origin` (e.g. Gerrit).
                     let git_op: Vec<String> = match action {
                         Action::GitPush(_) => vec!["push".into()],
                         Action::GitPull(_) => vec!["pull".into()],
@@ -357,62 +398,13 @@ impl App {
                         }
                         _ => unreachable!(),
                     };
-                    // The op runs in `exec_path` (the worktree's own
-                    // directory when a worktree is targeted) but the
-                    // parent repo's row shows the spinner and is
-                    // refreshed afterward.
                     let parent_id = RepoId(self.repo_list.repos[target.parent_index].path.clone());
-                    self.repo_list.repos[target.parent_index].git_op = true;
                     let path = target.exec_path.clone();
                     let is_push = matches!(action, Action::GitPush(_));
-                    let tx = self.action_tx.clone();
-                    // Created before scheduling: a quit processed between
-                    // scheduling and closure start must still see the op in
-                    // flight — the counter gates the run loop's exit.
-                    let guard = GitOpGuard::new(parent_id.clone(), tx.clone());
-                    tokio::task::spawn_blocking(move || {
-                        // Resolve the remote here (blocking I/O) and append
-                        // `<remote> <branch>` so pull/push work without an
-                        // upstream configured. Runs bare when git can resolve
-                        // the destination itself (configured upstream / push
-                        // remote) or the repo has no remote. `"HEAD"` is the
-                        // git2 shorthand for a detached HEAD — no branch to
-                        // sync, so run bare and let git report it.
-                        let git_args = crate::git::sync_arguments(&path, &branch, is_push, git_op);
-                        let output = crate::git::process::run_git_op_capturing(&path, &git_args);
-                        match output {
-                            Ok(o) if o.status.success() => {
-                                guard.complete();
-                                let _ = tx.send(Action::GitOpComplete {
-                                    id: parent_id,
-                                    message: format!("git {} succeeded", git_args.join(" ")),
-                                });
-                            }
-                            Ok(o) => {
-                                guard.complete();
-                                let stderr = String::from_utf8_lossy(&o.stderr);
-                                let first_line = stderr
-                                    .lines()
-                                    .find(|l| !l.trim().is_empty())
-                                    .unwrap_or("unknown error")
-                                    .trim();
-                                let _ = tx.send(Action::Error(format!(
-                                    "git {} failed: {}",
-                                    git_args.join(" "),
-                                    first_line
-                                )));
-                                let _ = tx.send(Action::RefreshRepo(parent_id));
-                            }
-                            Err(e) => {
-                                guard.complete();
-                                let _ = tx.send(Action::Error(format!(
-                                    "git {} failed: {}",
-                                    git_args.join(" "),
-                                    crate::git::describe_spawn_error(&e)
-                                )));
-                                let _ = tx.send(Action::RefreshRepo(parent_id));
-                            }
-                        }
+                    self.spawn_prepared_git_op(path, parent_id, move |exec_path| {
+                        Ok(crate::git::sync_arguments(
+                            exec_path, &branch, is_push, git_op,
+                        ))
                     });
                 }
             }
@@ -420,7 +412,6 @@ impl App {
             | Action::GitSubmoduleSync(ref id)
             | Action::GitSubmoduleUpdateLatest(ref id) => {
                 if let Some(idx) = self.repo_list.resolve_index(id) {
-                    let entry = &mut self.repo_list.repos[idx];
                     let git_args: Vec<String> = match action {
                         Action::GitSubmoduleUpdate(_) => {
                             ["submodule", "update", "--init", "--recursive"]
@@ -432,68 +423,22 @@ impl App {
                             .iter()
                             .map(|s| s.to_string())
                             .collect(),
-                        Action::GitSubmoduleUpdateLatest(_) => {
-                            // foreach runs the command through sh, so the
-                            // subshell picks each submodule's own remote
-                            // instead of a hard-coded `origin` (absent in
-                            // Gerrit/mirror workspaces): the branch's
-                            // configured upstream remote when set, else the
-                            // first listed remote (detached HEAD makes the
-                            // config lookup fail and take the fallback).
-                            [
-                                "submodule",
-                                "foreach",
-                                "git pull \"$(git config --get branch.$(git symbolic-ref -q --short HEAD).remote 2>/dev/null || git remote | head -n1)\" HEAD",
-                            ]
-                            .iter()
-                            .map(|s| s.to_string())
-                            .collect()
-                        }
+                        Action::GitSubmoduleUpdateLatest(_) => [
+                            "submodule",
+                            "foreach",
+                            "git pull \"$(git config --get branch.$(git symbolic-ref -q --short HEAD).remote 2>/dev/null || git remote | head -n1)\" HEAD",
+                        ]
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
                         _ => unreachable!(),
                     };
-                    entry.git_op = true;
-                    let path = entry.path.clone();
-                    let repo_id = id.clone();
-                    let tx = self.action_tx.clone();
-                    // Pre-scheduling for the same quit-race reason as above.
-                    let guard = GitOpGuard::new(repo_id.clone(), tx.clone());
-                    tokio::task::spawn_blocking(move || {
-                        let output = crate::git::process::run_git_op_capturing(&path, &git_args);
-                        match output {
-                            Ok(o) if o.status.success() => {
-                                guard.complete();
-                                let _ = tx.send(Action::GitOpComplete {
-                                    id: repo_id,
-                                    message: format!("git {} succeeded", git_args.join(" ")),
-                                });
-                            }
-                            Ok(o) => {
-                                guard.complete();
-                                let stderr = String::from_utf8_lossy(&o.stderr);
-                                let first_line = stderr
-                                    .lines()
-                                    .find(|l| !l.trim().is_empty())
-                                    .unwrap_or("unknown error")
-                                    .trim();
-                                let _ = tx.send(Action::Error(format!(
-                                    "git {} failed: {}",
-                                    git_args.join(" "),
-                                    first_line
-                                )));
-                                let _ = tx.send(Action::RefreshRepo(repo_id));
-                            }
-                            Err(e) => {
-                                guard.complete();
-                                let _ = tx.send(Action::Error(format!(
-                                    "git {} failed: {}",
-                                    git_args.join(" "),
-                                    crate::git::describe_spawn_error(&e)
-                                )));
-                                let _ = tx.send(Action::RefreshRepo(repo_id));
-                            }
-                        }
-                    });
+                    let path = self.repo_list.repos[idx].path.clone();
+                    self.spawn_git_op_in(path, id.clone(), git_args);
                 }
+            }
+            Action::GitOpFinished(ref id) => {
+                self.finish_git_op(id);
             }
             Action::GitOpComplete {
                 ref id,
@@ -511,7 +456,7 @@ impl App {
                     .as_ref()
                     .is_some_and(|aw| aw.repo_id == *id)
                 {
-                    self.refresh_active_worktree();
+                    self.refresh_active_worktree(false);
                 }
             }
             Action::ShowDiff(ref id, ref file_path) => {
@@ -848,6 +793,14 @@ impl App {
                 self.github_selection_settled(generation);
             }
             Action::WorkflowLoaded(generation, page) => self.workflow_loaded(generation, page),
+            Action::GitHubRemoteResolved {
+                repo_id,
+                gh_available,
+                owner_repo,
+                force,
+            } => {
+                self.github_remote_resolved(repo_id, gh_available, owner_repo, force);
+            }
             Action::GitHubFetched {
                 repo_id,
                 generation,
@@ -936,13 +889,19 @@ impl App {
                         // persisted field.
                         self.config.runtime_theme_override = None;
                         self.config.theme_name = name.clone();
+                        let prev_pinned = self.config.pinned_repos.clone();
+                        let prev_excluded = self.config.excluded_repos.clone();
                         if let Err(e) = self.config.save() {
                             tracing::warn!("failed to persist theme: {e}");
                             self.error_message =
                                 Some((format!("save failed: {e}"), Instant::now()));
                         } else {
                             self.success_message = Some((format!("theme: {name}"), Instant::now()));
-                            self.handle_repo_admin(Action::DiscoverNewRepos)?;
+                            if self.config.pinned_repos != prev_pinned
+                                || self.config.excluded_repos != prev_excluded
+                            {
+                                self.handle_repo_admin(Action::DiscoverNewRepos)?;
+                            }
                         }
                     }
                     Err(e) => {

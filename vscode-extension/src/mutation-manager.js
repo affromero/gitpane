@@ -5,6 +5,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { BridgeError } = require('./bridge-client');
 const { visibleRepository } = require('./model');
+const { UTF8_DECODER, isAnyCaseOidHex, isSha256Hex } = require('./shared');
 
 const MAX_LINE_BYTES = 1024 * 1024;
 const OPERATIONS = new Set(['stage', 'unstage', 'discard', 'delete_untracked']);
@@ -20,10 +21,10 @@ function normalizeAction(method, params) {
   if (method === 'launcher_execute') {
     if (!['tmux', 'herdr', 'herdr-core', 'herdr-app'].includes(params.backend) ||
       typeof params.id !== 'string' || !params.id || params.id.includes('\0') ||
-      typeof params.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(params.fingerprint) ||
-      typeof params.expected_repo_identity !== 'string' || !/^[a-f0-9]{64}$/.test(params.expected_repo_identity) ||
+      !isSha256Hex(params.fingerprint) ||
+      !isSha256Hex(params.expected_repo_identity) ||
       typeof params.choice !== 'string' || !params.choice || params.choice.includes('\0') ||
-      typeof params.context_token !== 'string' || !/^[a-f0-9]{64}$/.test(params.context_token) ||
+      !isSha256Hex(params.context_token) ||
       (params.expected_base_ref !== undefined && params.expected_base_ref !== null &&
         (typeof params.expected_base_ref !== 'string' || params.expected_base_ref.includes('\0')))) {
       throw new BridgeError('invalid_request', 'A current launcher placement and context are required.');
@@ -33,19 +34,19 @@ function normalizeAction(method, params) {
       choice: params.choice, context_token: params.context_token,
       ...(params.expected_base_ref !== undefined ? { expected_base_ref: params.expected_base_ref } : {}) };
   }
-  if (method === 'repo_fetch' && typeof params.expected_repo_identity === 'string' && /^[a-f0-9]{64}$/.test(params.expected_repo_identity) &&
-    typeof params.expected_fetch_token === 'string' && /^[a-f0-9]{64}$/.test(params.expected_fetch_token)) {
+  if (method === 'repo_fetch' && isSha256Hex(params.expected_repo_identity) &&
+    isSha256Hex(params.expected_fetch_token)) {
     return { repo: params.repo, expected_repo_identity: params.expected_repo_identity, expected_fetch_token: params.expected_fetch_token };
   }
   if (method === 'repo_sync' && ['push', 'pull', 'pull_rebase'].includes(params.operation) &&
     (params.expected_branch === null || typeof params.expected_branch === 'string') &&
-    typeof params.expected_head === 'string' && /^[a-f0-9]{40,64}$/i.test(params.expected_head)) {
+    isAnyCaseOidHex(params.expected_head)) {
     return { repo: params.repo, operation: params.operation,
       expected_branch: params.expected_branch, expected_head: params.expected_head };
   }
   if (method === 'submodule_action' && ['sync', 'update', 'pull_latest', 'pull_with_submodules'].includes(params.operation) &&
     (params.expected_branch === null || typeof params.expected_branch === 'string') &&
-    typeof params.expected_head === 'string' && /^[a-f0-9]{40,64}$/i.test(params.expected_head)) {
+    isAnyCaseOidHex(params.expected_head)) {
     return { repo: params.repo, operation: params.operation,
       expected_branch: params.expected_branch, expected_head: params.expected_head };
   }
@@ -54,7 +55,7 @@ function normalizeAction(method, params) {
   }
   if (method === 'file_action' && OPERATIONS.has(params.operation)) {
     const destructive = ['discard', 'delete_untracked'].includes(params.operation);
-    if (destructive && (typeof params.expected_token !== 'string' || !/^[a-f0-9]{64}$/.test(params.expected_token))) {
+    if (destructive && !isSha256Hex(params.expected_token)) {
       throw new BridgeError('invalid_request', 'Destructive file actions require a current confirmation.');
     }
     return { repo: params.repo, path: params.path, operation: params.operation,
@@ -64,8 +65,8 @@ function normalizeAction(method, params) {
     return { repo: params.repo, path: params.path, branch: params.branch };
   }
   if (method === 'worktree_remove' && path.isAbsolute(params.path) &&
-    /^[a-f0-9]{64}$/.test(params.expected_repo_identity || '') &&
-    /^[a-f0-9]{64}$/.test(params.expected_worktree_identity || '')) {
+    isSha256Hex(params.expected_repo_identity) &&
+    isSha256Hex(params.expected_worktree_identity)) {
     return { repo: params.repo, path: params.path, expected_repo_identity: params.expected_repo_identity,
       expected_worktree_identity: params.expected_worktree_identity };
   }
@@ -122,7 +123,7 @@ class MutationWorker {
       if (newline < 0) return;
       let response;
       try {
-        const line = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(this.parts, this.bytes));
+        const line = UTF8_DECODER.decode(Buffer.concat(this.parts, this.bytes));
         response = JSON.parse(line);
       } catch {
         this.failTransport(new Error('Service returned invalid JSON or UTF-8.'));
@@ -219,7 +220,7 @@ class MutationManager {
       !Array.isArray(context.rootSources) || context.rootSources.length !== context.roots.length ||
       context.rootSources.some(source => typeof source !== 'string' || !path.isAbsolute(source)) ||
       !Array.isArray(context.rootIdentities) || context.rootIdentities.length !== context.roots.length ||
-      context.rootIdentities.some(identity => typeof identity !== 'string' || !/^[a-f0-9]{64}$/.test(identity))) {
+      context.rootIdentities.some(identity => !isSha256Hex(identity))) {
       throw new BridgeError('invalid_workspace', 'Gitpane workspace scope is unavailable.');
     }
     const snapshot = { executable: context.executable, roots: [...context.roots], rootSources: [...context.rootSources], rootIdentities: [...context.rootIdentities], generation: context.generation };
@@ -285,7 +286,7 @@ class MutationManager {
   async executeTheme(params, validateTarget) {
     if (this.disposed) throw new BridgeError('disposed', 'Gitpane actions are unavailable.');
     if (!params || typeof params.name !== 'string' || !params.name || typeof params.expected_current !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(params.preview_token || '') || typeof validateTarget !== 'function') {
+      !isSha256Hex(params.preview_token) || typeof validateTarget !== 'function') {
       throw new BridgeError('invalid_request', 'A current theme preview is required.');
     }
     const snapshot = await this.getSnapshot();

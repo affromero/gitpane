@@ -1,10 +1,11 @@
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Scope, Snapshots, repository_error, stale};
+use super::{Scope, Snapshots, repository_error};
 use crate::bridge::BridgeError;
 
 #[derive(Deserialize)]
@@ -25,6 +26,34 @@ enum Direction {
     Previous,
 }
 
+#[derive(Deserialize)]
+struct PathOnly<'a> {
+    #[serde(borrow)]
+    path: Cow<'a, str>,
+}
+
+#[derive(Deserialize)]
+struct PathAndGroup<'a> {
+    #[serde(borrow)]
+    path: Cow<'a, str>,
+    #[serde(borrow)]
+    group: Cow<'a, str>,
+}
+
+fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle_lower.as_bytes();
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|window| {
+        window
+            .iter()
+            .zip(n.iter())
+            .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+    })
+}
+
 impl Snapshots {
     pub(in crate::bridge) fn search(
         &mut self,
@@ -35,16 +64,21 @@ impl Snapshots {
             return Err(BridgeError::new("invalid_request", "invalid search query"));
         }
         self.expire();
-        let repo = scope.repository(&input.repo)?;
-        scope.validate_status_submodules(&repo)?;
+        let (repo, opened) = scope.repository_open(&input.repo)?;
+        scope.validate_status_submodules_opened(&repo, &opened, |_, _| Ok(()))?;
         let snapshot = self.current(&repo, &input.snapshot)?;
 
         let query = input.query.to_lowercase();
+        let query_ascii = query.is_ascii();
         let mut matches = Vec::new();
         for (index, encoded) in snapshot.records.iter().enumerate() {
-            let record: Value = serde_json::from_slice(encoded).map_err(repository_error)?;
-            let path = record["path"].as_str().ok_or_else(stale)?;
-            if path.to_lowercase().contains(&query) {
+            let record: PathOnly<'_> = serde_json::from_slice(encoded).map_err(repository_error)?;
+            let matched = if query_ascii && record.path.is_ascii() {
+                contains_ascii_case_insensitive(&record.path, &query)
+            } else {
+                record.path.to_lowercase().contains(&query)
+            };
+            if matched {
                 matches.push(index);
             }
         }
@@ -72,15 +106,13 @@ impl Snapshots {
                 .page_starts
                 .partition_point(|start| *start <= index)
                 - 1;
-            let record: Value =
+            let record: PathAndGroup<'_> =
                 serde_json::from_slice(&snapshot.records[index]).map_err(repository_error)?;
-            let path = record["path"].as_str().ok_or_else(stale)?.to_owned();
-            let group = record["group"].as_str().ok_or_else(stale)?.to_owned();
             (
                 Some(snapshot.page_starts[page]),
                 Some(page),
-                Some(path),
-                Some(group),
+                Some(record.path.into_owned()),
+                Some(record.group.into_owned()),
             )
         } else {
             (None, None, None, None)

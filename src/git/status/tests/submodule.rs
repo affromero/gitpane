@@ -1,5 +1,5 @@
+use super::super::*;
 use super::test_support::*;
-use super::*;
 use git2::Repository;
 use std::{fs, path::Path};
 
@@ -225,7 +225,8 @@ fn direct_child_observations_match_git_submodule_ignore_modes() {
             SubmoduleIgnore::All,
         ] {
             let expected = parent.submodule_status("my-sub", ignore).unwrap();
-            let observed = super::submodule::observe_child(&child, Some(recorded), ignore).unwrap();
+            let observed =
+                super::super::submodule::observe_child(&child, Some(recorded), ignore).unwrap();
             assert_eq!(
                 observed.status & mask,
                 expected & mask,
@@ -937,4 +938,52 @@ fn test_no_merge_warning_when_pinned_on_default_branch() {
     assert!(!sub.warn.needs_merge_to_default);
     assert!(sub.warn.is_clean());
     assert!(!status.has_unpushed_submodules);
+}
+
+#[test]
+fn recorded_gitlinks_detected_across_ignore_all_and_replaced_directory() {
+    let (_tmp, repo) = init_temp_repo();
+    let head = repo.head().unwrap().peel_to_commit().unwrap();
+    let pointer = head.id();
+    let mut sub_tree = repo.treebuilder(None).unwrap();
+    sub_tree.insert("sub", pointer, 0o160000).unwrap();
+    let dir_oid = sub_tree.write().unwrap();
+    let mut root_tree = repo.treebuilder(None).unwrap();
+    root_tree.insert("top", pointer, 0o160000).unwrap();
+    root_tree.insert("dir", dir_oid, 0o040000).unwrap();
+    let tree = repo.find_tree(root_tree.write().unwrap()).unwrap();
+    let sig = git2::Signature::now("Test", "test@example.invalid").unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "gitlinks", &tree, &[&head])
+        .unwrap();
+
+    // Configure diff.ignoreSubmodules=all, delete `top`, and replace `dir` with a file.
+    repo.config()
+        .unwrap()
+        .set_str("diff.ignoreSubmodules", "all")
+        .unwrap();
+    let blob = repo.blob(b"file replacing dir").unwrap();
+    let mut index = repo.index().unwrap();
+    index.clear().unwrap();
+    index
+        .add(&git2::IndexEntry {
+            ctime: git2::IndexTime::new(0, 0),
+            mtime: git2::IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode: 0o100644,
+            uid: 0,
+            gid: 0,
+            file_size: 18,
+            id: blob,
+            flags: 0,
+            flags_extended: 0,
+            path: b"dir".to_vec(),
+        })
+        .unwrap();
+    index.write().unwrap();
+
+    let regs = submodule_registrations(&repo).unwrap();
+    let paths: Vec<PathBuf> = regs.into_iter().map(|r| r.path).collect();
+    assert!(paths.contains(&PathBuf::from("top")), "got: {paths:?}");
+    assert!(paths.contains(&PathBuf::from("dir/sub")), "got: {paths:?}");
 }

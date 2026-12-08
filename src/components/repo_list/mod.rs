@@ -142,6 +142,10 @@ pub(crate) struct RepoList {
     live_panes: Vec<(String, PathBuf)>,
     /// Computed mapping from visual row → data
     display_rows: Vec<DisplayRow>,
+    /// Precomputed nesting flag parallel to `repos`, updated alongside `display_rows`.
+    is_nested: Vec<bool>,
+    /// Structural signature of `repos` + expansion state at the last `display_rows` rebuild.
+    rows_signature: Option<u64>,
     pub(crate) reverse_submodules: bool,
     /// Focus mode: dim every row except the selected one. Toggled with `f`.
     pub focus_mode: bool,
@@ -188,8 +192,13 @@ pub(crate) fn submodule_parent<'a>(
 /// nested submodules show connector + basename, everything else shows the
 /// breadcrumb. Shared by `row_layout` and `render_repo_item` so column math
 /// and hit-testing agree.
+#[cfg(test)]
 pub(crate) fn row_label<'a>(repos: &[RepoEntry], entry: &'a RepoEntry) -> (bool, &'a str) {
-    if hierarchy::parent(repos, entry).is_some() {
+    row_label_with_nested(hierarchy::parent(repos, entry).is_some(), entry)
+}
+
+pub(super) fn row_label_with_nested(nested: bool, entry: &RepoEntry) -> (bool, &str) {
+    if nested {
         (true, &entry.name)
     } else {
         (false, &entry.display)
@@ -290,6 +299,8 @@ impl RepoList {
             expanded_stashes: HashSet::new(),
             live_panes: Vec::new(),
             display_rows: Vec::new(),
+            is_nested: Vec::new(),
+            rows_signature: None,
             reverse_submodules: false,
             focus_mode: true,
             theme,
@@ -308,12 +319,6 @@ impl RepoList {
     /// canonicalized roots as every row already in the list.
     pub fn display_for(&self, path: &Path) -> String {
         display_path(path, &self.roots)
-    }
-
-    /// Recompute display_rows from repos + expansion state.
-    fn rebuild_display_rows(&mut self) {
-        self.submodule_counts = hierarchy::child_counts(&self.repos);
-        self.display_rows = hierarchy::rows(self);
     }
 
     /// Returns the parent repo index for the current selection.
@@ -785,7 +790,15 @@ impl RepoList {
     /// Whether this repo's worktree subrows show: the configured default,
     /// flipped for repos the user has toggled this session.
     fn worktrees_expanded(&self, id: &RepoId) -> bool {
-        self.expand_worktrees != self.worktrees_toggled.contains(id)
+        self.worktrees_expanded_path(&id.0)
+    }
+
+    pub(super) fn worktrees_expanded_path(&self, path: &Path) -> bool {
+        self.expand_worktrees != self.worktrees_toggled.contains(path)
+    }
+
+    pub(super) fn stashes_expanded_path(&self, path: &Path) -> bool {
+        self.expanded_stashes.contains(path)
     }
 
     fn set_worktrees_expanded(&mut self, id: &RepoId, expanded: bool) {
@@ -810,7 +823,12 @@ impl RepoList {
         self.restore_selection(prev);
     }
 
-    fn render_repo_item(&self, entry: &RepoEntry, layout: &RowLayout) -> ListItem<'static> {
+    fn render_repo_item(
+        &self,
+        repo_idx: usize,
+        entry: &RepoEntry,
+        layout: &RowLayout,
+    ) -> ListItem<'static> {
         let t = &self.theme.repo_list;
         let mut spans = Vec::new();
 
@@ -829,8 +847,9 @@ impl RepoList {
         // their rails. Nested submodules draw a dim connector before the
         // name; only the name ellipsizes, so the connector survives narrow
         // panels. The connector width is part of the measured label
-        // (`row_label` + `row_layout`), keeping the rails aligned.
-        let (nested, label) = row_label(&self.repos, entry);
+        // (`row_label_with_nested` + `row_layout_with_nested`), keeping the
+        // rails aligned.
+        let (nested, label) = row_label_with_nested(self.is_repo_nested(repo_idx), entry);
         let mut x = 2u16;
         if nested {
             let connector_w = NESTED_CONNECTOR.chars().count() as u16;
@@ -883,11 +902,10 @@ impl RepoList {
                 spans.push(Span::styled(branch, Style::default().fg(color)));
             }
 
-            let id = RepoId(entry.path.clone());
             for (text, kind) in attention_cells(
                 status,
-                self.expanded_stashes.contains(&id),
-                self.worktrees_expanded(&id),
+                self.stashes_expanded_path(&entry.path),
+                self.worktrees_expanded_path(&entry.path),
             ) {
                 let color = match kind {
                     AttentionCell::Stash => t.stash,

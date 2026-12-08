@@ -40,36 +40,128 @@ pub(crate) struct SubmoduleRegistration {
     pub(crate) configured_index_oid: Option<git2::Oid>,
 }
 
-fn recorded_gitlink_paths(
+fn walk_tree_for_gitlinks(
     repo: &Repository,
+    prefix: PathBuf,
+    tree: git2::Tree<'_>,
+    paths: &mut std::collections::BTreeSet<PathBuf>,
+) -> Result<(), git2::Error> {
+    let mut pending = vec![(prefix, tree)];
+    while let Some((root, tree)) = pending.pop() {
+        for entry in &tree {
+            if entry.filemode() == 0o160000 {
+                paths.insert(root.join(candidate_path(entry.name_bytes())?));
+            } else if entry.kind() == Some(git2::ObjectType::Tree) {
+                let next = root.join(candidate_path(entry.name_bytes())?);
+                pending.push((next, repo.find_tree(entry.id())?));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn recorded_gitlink_paths_with(
+    repo: &Repository,
+    index: &git2::Index,
+    head_tree: Option<&git2::Tree<'_>>,
     include_conflicts: bool,
 ) -> Result<std::collections::BTreeSet<PathBuf>, git2::Error> {
     let mut paths = std::collections::BTreeSet::new();
-    for entry in repo.index()?.iter() {
+    for entry in index.iter() {
         if entry.mode == 0o160000 && (include_conflicts || entry.flags & 0x3000 == 0) {
             paths.insert(candidate_path(&entry.path)?);
         }
     }
-    match repo.head().and_then(|head| head.peel_to_tree()) {
-        Ok(tree) => {
-            let mut pending = vec![(PathBuf::new(), tree)];
-            while let Some((root, tree)) = pending.pop() {
-                for entry in &tree {
-                    let path = root.join(candidate_path(entry.name_bytes())?);
-                    if entry.filemode() == 0o160000 {
-                        paths.insert(path);
-                    } else if entry.kind() == Some(git2::ObjectType::Tree) {
-                        pending.push((path, repo.find_tree(entry.id())?));
+    if let Some(tree) = head_tree {
+        // Any gitlink present in HEAD that is still a stage-0 gitlink in the
+        // index was already captured above. A tree-to-index diff surfaces every
+        // deleted or type-changed gitlink in O(staged changes) without opening
+        // every subdirectory tree in HEAD.
+        let mut opts = git2::DiffOptions::new();
+        opts.include_typechange(true)
+            .include_typechange_trees(true)
+            .ignore_submodules(false);
+        let diff = repo.diff_tree_to_index(Some(tree), Some(index), Some(&mut opts))?;
+        for delta in diff.deltas() {
+            let old = delta.old_file();
+            match old.mode() {
+                git2::FileMode::Commit => {
+                    if let Some(path) = old.path_bytes() {
+                        paths.insert(candidate_path(path)?);
                     }
                 }
+                git2::FileMode::Tree => {
+                    // A directory in HEAD replaced by a non-tree in the index:
+                    // scan only that replaced subtree for nested gitlinks.
+                    if let Some(path) = old.path_bytes() {
+                        let prefix = candidate_path(path)?;
+                        let subtree_oid = if old.id().is_zero() {
+                            tree.get_path(&prefix)?.id()
+                        } else {
+                            old.id()
+                        };
+                        walk_tree_for_gitlinks(
+                            repo,
+                            prefix,
+                            repo.find_tree(subtree_oid)?,
+                            &mut paths,
+                        )?;
+                    }
+                }
+                _ => {}
             }
         }
-        Err(error)
-            if error.code() == git2::ErrorCode::NotFound
-                || crate::git::is_unborn_head_error(repo, &error) => {}
-        Err(error) => return Err(error),
     }
     Ok(paths)
+}
+
+fn head_tree_optional(repo: &Repository) -> Result<Option<git2::Tree<'_>>, git2::Error> {
+    match repo.head().and_then(|head| head.peel_to_tree()) {
+        Ok(tree) => Ok(Some(tree)),
+        Err(error)
+            if error.code() == git2::ErrorCode::NotFound
+                || crate::git::is_unborn_head_error(repo, &error) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn validate_relative_submodule_path(path: &Path) -> Result<(), git2::Error> {
+    if !path
+        .components()
+        .any(|part| matches!(part, std::path::Component::Normal(_)))
+        || path.components().any(|part| {
+            !matches!(
+                part,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+    {
+        return Err(git2::Error::from_str(
+            "Submodule path must remain inside its parent",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn open_verified_submodule_repo(
+    child_path: &Path,
+) -> color_eyre::Result<(Repository, PathBuf)> {
+    child_path.join(".git").symlink_metadata()?;
+    let inner = Repository::open(child_path)?;
+    let workdir = inner
+        .workdir()
+        .ok_or_else(|| color_eyre::eyre::eyre!("Submodule has no working tree"))?;
+    let actual = workdir.canonicalize()?;
+    let expected = child_path.canonicalize()?;
+    if actual != expected {
+        return Err(color_eyre::eyre::eyre!(
+            "Submodule path does not identify its own repository"
+        ));
+    }
+    Ok((inner, actual))
 }
 
 fn valid_registration_name(name: &[u8]) -> bool {
@@ -129,99 +221,110 @@ fn registration_setting(
 pub(crate) fn submodule_registrations(
     repo: &Repository,
 ) -> Result<Vec<SubmoduleRegistration>, git2::Error> {
+    let index = repo.index()?;
+    submodule_registrations_with_index(repo, &index)
+}
+
+pub(super) fn submodule_registrations_with_index(
+    repo: &Repository,
+    index: &git2::Index,
+) -> Result<Vec<SubmoduleRegistration>, git2::Error> {
     use std::collections::{BTreeMap, BTreeSet};
     let Some(workdir) = repo.workdir() else {
         return Ok(Vec::new());
     };
     let modules = workdir.join(".gitmodules");
-    match modules.symlink_metadata() {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+    let has_gitmodules = match modules.symlink_metadata() {
+        Ok(_) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(git2::Error::from_str(&error.to_string())),
-    }
-    let config = git2::Config::open(&modules)?;
+    };
     let mut registrations = BTreeMap::<Vec<u8>, SubmoduleRegistration>::new();
     let mut aliases = BTreeMap::<Vec<u8>, Vec<u8>>::new();
     let mut configured = BTreeSet::new();
-    type Settings = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
-    let mut settings = BTreeMap::<Vec<u8>, Settings>::new();
-    let mut entries = config.entries(None)?;
-    while let Some(entry) = entries.next() {
-        let entry = entry?;
-        let Some(key) = entry.name_bytes().strip_prefix(b"submodule.") else {
-            continue;
-        };
-        let Some(dot) = key.iter().rposition(|byte| *byte == b'.') else {
-            continue;
-        };
-        let (name, property) = key.split_at(dot);
-        if !valid_registration_name(name) {
-            continue;
-        }
-        let module = registrations
-            .entry(name.to_vec())
-            .or_insert(SubmoduleRegistration {
-                name: name.to_vec(),
-                path: candidate_path(name)?,
-                ignore: git2::SubmoduleIgnore::None,
-                branch: None,
-                head_oid: None,
-                index_oid: None,
-                configured_path: false,
-                configured_index_oid: None,
-            });
-        match property {
-            b".path" => {
-                if !entry.has_value() {
-                    return Err(git2::Error::from_str("Submodule path has no value"));
-                }
-                let value = entry.value_bytes();
-                let path = candidate_path(value)?;
-                if aliases.insert(value.to_vec(), name.to_vec()).is_some() {
-                    return Err(git2::Error::from_str("Duplicated submodule path"));
-                }
-                module.path = if value.starts_with(b"-") {
-                    candidate_path(name)?
-                } else {
-                    path
-                };
-                module.configured_path = !value.starts_with(b"-");
-                configured.insert(name.to_vec());
+    if has_gitmodules {
+        let config = git2::Config::open(&modules)?;
+        type Settings = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
+        let mut settings = BTreeMap::<Vec<u8>, Settings>::new();
+        let mut entries = config.entries(None)?;
+        while let Some(entry) = entries.next() {
+            let entry = entry?;
+            let Some(key) = entry.name_bytes().strip_prefix(b"submodule.") else {
+                continue;
+            };
+            let Some(dot) = key.iter().rposition(|byte| *byte == b'.') else {
+                continue;
+            };
+            let (name, property) = key.split_at(dot);
+            if !valid_registration_name(name) {
+                continue;
             }
-            b".ignore" | b".update" | b".fetchrecursesubmodules" | b".url" | b".branch" => {
-                let value = entry.has_value().then(|| entry.value_bytes().to_vec());
-                settings
-                    .entry(name.to_vec())
-                    .or_default()
-                    .insert(property[1..].to_vec(), value);
+            let module = registrations
+                .entry(name.to_vec())
+                .or_insert(SubmoduleRegistration {
+                    name: name.to_vec(),
+                    path: candidate_path(name)?,
+                    ignore: git2::SubmoduleIgnore::None,
+                    branch: None,
+                    head_oid: None,
+                    index_oid: None,
+                    configured_path: false,
+                    configured_index_oid: None,
+                });
+            match property {
+                b".path" => {
+                    if !entry.has_value() {
+                        return Err(git2::Error::from_str("Submodule path has no value"));
+                    }
+                    let value = entry.value_bytes();
+                    let path = candidate_path(value)?;
+                    if aliases.insert(value.to_vec(), name.to_vec()).is_some() {
+                        return Err(git2::Error::from_str("Duplicated submodule path"));
+                    }
+                    module.path = if value.starts_with(b"-") {
+                        candidate_path(name)?
+                    } else {
+                        path
+                    };
+                    module.configured_path = !value.starts_with(b"-");
+                    configured.insert(name.to_vec());
+                }
+                b".ignore" | b".update" | b".fetchrecursesubmodules" | b".url" | b".branch" => {
+                    let value = entry.has_value().then(|| entry.value_bytes().to_vec());
+                    settings
+                        .entry(name.to_vec())
+                        .or_default()
+                        .insert(property[1..].to_vec(), value);
+                }
+                _ => {}
             }
-            _ => {}
         }
-    }
-    for module in registrations.values_mut() {
-        if let Some(settings) = settings.get(&module.name) {
-            for (property, value) in settings {
-                if property == b"url" {
-                    if !value
-                        .as_deref()
-                        .is_some_and(|value| value.starts_with(b"-"))
-                    {
+        for module in registrations.values_mut() {
+            if let Some(settings) = settings.get(&module.name) {
+                for (property, value) in settings {
+                    if property == b"url" {
+                        if !value
+                            .as_deref()
+                            .is_some_and(|value| value.starts_with(b"-"))
+                        {
+                            configured.insert(module.name.clone());
+                        }
+                    } else if property == b"branch" {
+                        module.branch = Some(value.clone().unwrap_or_default());
+                        configured.insert(module.name.clone());
+                    } else {
+                        let setting = registration_setting(property, value.as_deref())?;
+                        if property == b"ignore" {
+                            module.ignore = setting;
+                        }
                         configured.insert(module.name.clone());
                     }
-                } else if property == b"branch" {
-                    module.branch = Some(value.clone().unwrap_or_default());
-                    configured.insert(module.name.clone());
-                } else {
-                    let setting = registration_setting(property, value.as_deref())?;
-                    if property == b"ignore" {
-                        module.ignore = setting;
-                    }
-                    configured.insert(module.name.clone());
                 }
             }
         }
     }
-    let paths = recorded_gitlink_paths(repo, false)?;
+    let head = head_tree_optional(repo)?;
+    let paths = recorded_gitlink_paths_with(repo, index, head.as_ref(), false)?;
     for path in &paths {
         let path_name = git_path_key(path);
         let name = if registrations.contains_key(&path_name) {
@@ -242,17 +345,9 @@ pub(crate) fn submodule_registrations(
                 configured_index_oid: None,
             });
     }
-    let index = repo.index()?;
-    let head = match repo.head().and_then(|head| head.peel_to_tree()) {
-        Ok(head) => Some(head),
-        Err(error)
-            if error.code() == git2::ErrorCode::NotFound
-                || crate::git::is_unborn_head_error(repo, &error) =>
-        {
-            None
-        }
-        Err(error) => return Err(error),
-    };
+    if registrations.is_empty() {
+        return Ok(Vec::new());
+    }
     for module in registrations.values_mut() {
         // git2's index wrapper panics for paths it cannot convert. Preserve
         // libgit2's case-aware lookup for accepted paths, and leave rejected
@@ -310,49 +405,58 @@ pub(crate) fn submodule_candidate_paths(repo: &Repository) -> Result<Vec<PathBuf
         return Ok(Vec::new());
     };
     let modules_path = workdir.join(".gitmodules");
-    match modules_path.symlink_metadata() {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+    let has_gitmodules = match modules_path.symlink_metadata() {
+        Ok(_) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(git2::Error::from_str(&error.to_string())),
-    }
-    let config = match git2::Config::open(&modules_path) {
-        Ok(config) => config,
-        Err(error) if error.code() == git2::ErrorCode::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
     };
-    let mut names = BTreeMap::<Vec<u8>, Vec<u8>>::new();
-    let mut entries = config.entries(None)?;
-    while let Some(entry) = entries.next() {
-        let entry = entry?;
-        let key = entry.name_bytes();
-        if let Some(key) = key.strip_prefix(b"submodule.")
-            && let Some(dot) = key.iter().rposition(|byte| *byte == b'.')
-        {
-            let (name, property) = key.split_at(dot);
-            if !name.is_empty()
-                && candidate_path(name)?
-                    .components()
-                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+    let mut paths = BTreeSet::new();
+    if has_gitmodules {
+        let config = match git2::Config::open(&modules_path) {
+            Ok(config) => config,
+            Err(error) if error.code() == git2::ErrorCode::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut names = BTreeMap::<Vec<u8>, Vec<u8>>::new();
+        let mut entries = config.entries(None)?;
+        while let Some(entry) = entries.next() {
+            let entry = entry?;
+            let key = entry.name_bytes();
+            if let Some(key) = key.strip_prefix(b"submodule.")
+                && let Some(dot) = key.iter().rposition(|byte| *byte == b'.')
             {
-                let path = names.entry(name.to_vec()).or_insert_with(|| name.to_vec());
-                if property == b".path" {
-                    if !entry.has_value() {
-                        return Err(git2::Error::from_str("Submodule path has no value"));
+                let (name, property) = key.split_at(dot);
+                if !name.is_empty()
+                    && candidate_path(name)?
+                        .components()
+                        .all(|part| matches!(part, std::path::Component::Normal(_)))
+                {
+                    let path = names.entry(name.to_vec()).or_insert_with(|| name.to_vec());
+                    if property == b".path" {
+                        if !entry.has_value() {
+                            return Err(git2::Error::from_str("Submodule path has no value"));
+                        }
+                        *path = if entry.value_bytes().starts_with(b"-") {
+                            name.to_vec()
+                        } else {
+                            entry.value_bytes().to_vec()
+                        };
                     }
-                    *path = if entry.value_bytes().starts_with(b"-") {
-                        name.to_vec()
-                    } else {
-                        entry.value_bytes().to_vec()
-                    };
                 }
             }
         }
+        for path in names.values() {
+            paths.insert(candidate_path(path)?);
+        }
     }
-    let mut paths = BTreeSet::new();
-    for path in names.values() {
-        paths.insert(candidate_path(path)?);
-    }
-    paths.extend(recorded_gitlink_paths(repo, true)?);
+    let index = repo.index()?;
+    let head = head_tree_optional(repo)?;
+    paths.extend(recorded_gitlink_paths_with(
+        repo,
+        &index,
+        head.as_ref(),
+        true,
+    )?);
     Ok(paths.into_iter().collect())
 }
 
@@ -449,15 +553,68 @@ pub(super) fn diff_submodule_ignore(
     }
 }
 
+/// Choose the less restrictive of two ignore levels so a single `observe_child`
+/// pass collects every bit needed by both views, and each view can be masked
+/// with [`mask_submodule_status`].
+pub(super) fn less_restrictive_ignore(
+    a: git2::SubmoduleIgnore,
+    b: git2::SubmoduleIgnore,
+) -> git2::SubmoduleIgnore {
+    use git2::SubmoduleIgnore;
+    let rank = |level: SubmoduleIgnore| match level {
+        SubmoduleIgnore::None | SubmoduleIgnore::Unspecified => 0,
+        SubmoduleIgnore::Untracked => 1,
+        SubmoduleIgnore::Dirty => 2,
+        SubmoduleIgnore::All => 3,
+    };
+    if rank(a) <= rank(b) { a } else { b }
+}
+
+/// Project a child observation captured at a less restrictive ignore level down
+/// to `ignore` without re-diffing the child repository.
+pub(super) fn mask_submodule_status(
+    status: git2::SubmoduleStatus,
+    ignore: git2::SubmoduleIgnore,
+) -> git2::SubmoduleStatus {
+    use git2::{SubmoduleIgnore, SubmoduleStatus};
+    match ignore {
+        SubmoduleIgnore::All => SubmoduleStatus::empty(),
+        SubmoduleIgnore::Dirty => {
+            status
+                & (SubmoduleStatus::WD_ADDED
+                    | SubmoduleStatus::WD_DELETED
+                    | SubmoduleStatus::WD_MODIFIED)
+        }
+        SubmoduleIgnore::Untracked => status - SubmoduleStatus::WD_UNTRACKED,
+        SubmoduleIgnore::None | SubmoduleIgnore::Unspecified => status,
+    }
+}
+
 /// Inspect an already opened checkout independently of the parent's
 /// submodule cache. Match Git's separate child index/workdir dirty signals.
+#[cfg(test)]
 pub(super) fn observe_child(
     child: &Repository,
     recorded: Option<git2::Oid>,
     ignore: git2::SubmoduleIgnore,
 ) -> Result<ChildObservation, git2::Error> {
+    let canonical = child
+        .workdir()
+        .ok_or_else(|| git2::Error::from_str("Submodule has no working tree"))?
+        .canonicalize()
+        .map_err(|error| git2::Error::from_str(&error.to_string()))?;
+    observe_child_with_canonical(child, canonical, recorded, ignore)
+}
+
+pub(super) fn observe_child_with_canonical(
+    child: &Repository,
+    canonical_root: PathBuf,
+    recorded: Option<git2::Oid>,
+    ignore: git2::SubmoduleIgnore,
+) -> Result<ChildObservation, git2::Error> {
     observe_child_inner(
         child,
+        canonical_root,
         recorded,
         ignore,
         0,
@@ -467,6 +624,7 @@ pub(super) fn observe_child(
 
 fn observe_child_inner(
     child: &Repository,
+    canonical: PathBuf,
     recorded: Option<git2::Oid>,
     ignore: git2::SubmoduleIgnore,
     depth: usize,
@@ -476,9 +634,6 @@ fn observe_child_inner(
     let root = child
         .workdir()
         .ok_or_else(|| git2::Error::from_str("Submodule has no working tree"))?;
-    let canonical = root
-        .canonicalize()
-        .map_err(|error| git2::Error::from_str(&error.to_string()))?;
     if depth >= 32 || seen.len() >= 1024 || !seen.insert(canonical) {
         return Err(git2::Error::from_str(
             "Submodule nesting exceeds the inspection limit",
@@ -535,7 +690,7 @@ fn observe_child_inner(
     // checkouts explicitly rather than letting libgit2 populate its cache
     // by following every registered working-tree path.
     let diff_ignore = diff_submodule_ignore(child)?;
-    for nested in submodule_registrations(child)? {
+    for nested in submodule_registrations_with_index(child, &index)? {
         let nested_ignore = if diff_ignore == SubmoduleIgnore::Unspecified {
             nested.ignore
         } else {
@@ -544,20 +699,7 @@ fn observe_child_inner(
         if nested.index_oid.is_none() || nested_ignore == SubmoduleIgnore::All {
             continue;
         }
-        if nested.path.components().any(|part| {
-            !matches!(
-                part,
-                std::path::Component::Normal(_) | std::path::Component::CurDir
-            )
-        }) || !nested
-            .path
-            .components()
-            .any(|part| matches!(part, std::path::Component::Normal(_)))
-        {
-            return Err(git2::Error::from_str(
-                "Submodule path must remain inside its parent",
-            ));
-        }
+        validate_relative_submodule_path(&nested.path)?;
         let path = root.join(&nested.path);
         if path
             .symlink_metadata()
@@ -573,22 +715,11 @@ fn observe_child_inner(
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(git2::Error::from_str(&error.to_string())),
         }
-        let repository = Repository::open(&path)?;
-        let actual = repository
-            .workdir()
-            .ok_or_else(|| git2::Error::from_str("Submodule has no working tree"))?
-            .canonicalize()
+        let (repository, nested_canonical) = open_verified_submodule_repo(&path)
             .map_err(|error| git2::Error::from_str(&error.to_string()))?;
-        let expected = path
-            .canonicalize()
-            .map_err(|error| git2::Error::from_str(&error.to_string()))?;
-        if actual != expected {
-            return Err(git2::Error::from_str(
-                "Submodule path does not identify its own repository",
-            ));
-        }
         let observation = observe_child_inner(
             &repository,
+            nested_canonical,
             nested.index_oid,
             nested_ignore,
             depth + 1,
@@ -670,7 +801,24 @@ fn compute_submodule_warn(
         };
     }
 
-    if !remote_reaches(inner, recorded) {
+    // Check the target remote branch tip first: in the common clean case it
+    // proves reachability from a remote AND no merge needed in one graph check,
+    // avoiding a scan across every remote branch.
+    let target_tip = match branch {
+        Some(branch) => declared_branch_tip(parent, inner, branch),
+        None => default_branch_tip(inner),
+    };
+    if let Some(tip) = target_tip
+        && reaches(inner, tip, recorded)
+    {
+        return SubmoduleWarn {
+            unpushed_commits,
+            pointer_unreachable: false,
+            needs_merge_to_default: false,
+        };
+    }
+
+    if !remote_reaches(inner, recorded, target_tip) {
         // No remote tip reaches `recorded` (or no remotes configured) → must push.
         return SubmoduleWarn {
             unpushed_commits,
@@ -679,15 +827,10 @@ fn compute_submodule_warn(
         };
     }
 
-    let target_tip = match branch {
-        Some(branch) => declared_branch_tip(parent, inner, branch),
-        None => default_branch_tip(inner),
-    };
-
     SubmoduleWarn {
         unpushed_commits,
         pointer_unreachable: false,
-        needs_merge_to_default: target_tip.is_some_and(|tip| !reaches(inner, tip, recorded)),
+        needs_merge_to_default: target_tip.is_some(),
     }
 }
 
@@ -716,38 +859,41 @@ fn reaches(inner: &Repository, tip: git2::Oid, recorded: git2::Oid) -> bool {
     tip == recorded || inner.graph_descendant_of(tip, recorded).unwrap_or(false)
 }
 
-/// Whether `recorded` is reachable from any `refs/remotes/*` branch tip.
-fn remote_reaches(inner: &Repository, recorded: git2::Oid) -> bool {
+/// Whether `recorded` is reachable from any `refs/remotes/*` branch tip,
+/// skipping `already_checked` (which was tested against `recorded` first).
+fn remote_reaches(
+    inner: &Repository,
+    recorded: git2::Oid,
+    already_checked: Option<git2::Oid>,
+) -> bool {
     let Ok(branches) = inner.branches(Some(git2::BranchType::Remote)) else {
         return false;
     };
+    let mut tips = std::collections::HashSet::new();
     for (b, _) in branches.flatten() {
-        if let Some(tip) = b.get().target()
-            && reaches(inner, tip, recorded)
-        {
+        let Some(tip) = b.get().target() else {
+            continue;
+        };
+        if tip == recorded {
             return true;
         }
-    }
-    false
-}
-
-/// Resolve the submodule's default-branch tip: `origin/HEAD`'s symbolic target
-/// first, then `origin/main`, then `origin/master`. `None` when none resolve —
-/// common in submodule clones, where `origin/HEAD` is often absent.
-fn default_branch_tip(inner: &Repository) -> Option<git2::Oid> {
-    if let Ok(head_ref) = inner.find_reference("refs/remotes/origin/HEAD")
-        && let Ok(Some(target_name)) = head_ref.symbolic_target()
-        && let Ok(target_ref) = inner.find_reference(target_name)
-        && let Some(oid) = target_ref.target()
-    {
-        return Some(oid);
-    }
-    for name in ["refs/remotes/origin/main", "refs/remotes/origin/master"] {
-        if let Ok(r) = inner.find_reference(name)
-            && let Some(oid) = r.target()
-        {
-            return Some(oid);
+        if already_checked != Some(tip) {
+            tips.insert(tip);
         }
     }
-    None
+    tips.into_iter()
+        .any(|tip| inner.graph_descendant_of(tip, recorded).unwrap_or(false))
+}
+
+/// Resolve the submodule's default-branch tip using the preferred remote
+/// (`origin` when present, else the first remote alphabetically). `None` when
+/// no default ref resolves.
+fn default_branch_tip(inner: &Repository) -> Option<git2::Oid> {
+    let (branch, _) = super::default_branch_names(inner)?;
+    inner
+        .find_reference(&format!("refs/remotes/{branch}"))
+        .ok()?
+        .resolve()
+        .ok()?
+        .target()
 }

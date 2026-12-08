@@ -1,5 +1,37 @@
 use super::*;
-use std::{fs, io::Write, path::Path};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    time::{Duration, SystemTime},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    dev_ino: (u64, u64),
+}
+
+impl FileStamp {
+    pub(crate) fn from_metadata(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+            #[cfg(unix)]
+            dev_ino: (meta.dev(), meta.ino()),
+        }
+    }
+
+    fn settled(&self) -> bool {
+        self.modified
+            .and_then(|mtime| mtime.elapsed().ok())
+            .is_some_and(|elapsed| elapsed >= Duration::from_secs(2))
+    }
+}
 
 impl Config {
     pub(crate) fn sync_repos_enabled(&self) -> bool {
@@ -25,6 +57,20 @@ impl Config {
             .or_else(|| self.loaded_path.clone())
             .or_else(|| default_write_path(&RealEnv))
             .ok_or_else(|| eyre!("no config path available"))?;
+        let stamp = match fs::metadata(&path) {
+            Ok(meta) => FileStamp::from_metadata(&meta),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        if self
+            .last_disk_stamp
+            .as_ref()
+            .is_some_and(|(cached_path, cached_stamp)| {
+                cached_path == &path && *cached_stamp == stamp && stamp.settled()
+            })
+        {
+            return Ok(false);
+        }
         let Some(disk) = read_config(&path)? else {
             return Ok(false);
         };
@@ -32,14 +78,15 @@ impl Config {
             self.pinned_repos != disk.pinned_repos || self.excluded_repos != disk.excluded_repos;
         // Only advance the baseline for fields adopted from disk. Other
         // settings remain local, so an unrelated save preserves remote edits.
-        if let Some(snapshot) = self.saved_snapshot.as_mut() {
-            let value = toml::Value::try_from(&disk)?;
-            for key in ["pinned_repos", "excluded_repos"] {
-                snapshot[key] = value[key].clone();
+        if changed {
+            if let Some(snapshot) = self.saved_snapshot.as_mut() {
+                snapshot["pinned_repos"] = toml::Value::try_from(&disk.pinned_repos)?;
+                snapshot["excluded_repos"] = toml::Value::try_from(&disk.excluded_repos)?;
             }
+            self.pinned_repos = disk.pinned_repos;
+            self.excluded_repos = disk.excluded_repos;
         }
-        self.pinned_repos = disk.pinned_repos;
-        self.excluded_repos = disk.excluded_repos;
+        self.last_disk_stamp = Some((path, stamp));
         Ok(changed)
     }
 
@@ -78,7 +125,7 @@ impl Config {
             .create(true)
             .truncate(false)
             .open(lock_name)?;
-        fs2::FileExt::lock_exclusive(&lock)?;
+        lock.lock()?;
         let local = toml::Value::try_from(&*self)?;
         let disk_config = read_config(path)?;
         if let Some(expected) = expected_theme
@@ -106,6 +153,9 @@ impl Config {
         temp.write_all(toml::to_string_pretty(&merged)?.as_bytes())?;
         temp.as_file().sync_all()?;
         temp.persist(path)?;
+        if let Ok(meta) = fs::metadata(path) {
+            self.last_disk_stamp = Some((path.to_path_buf(), FileStamp::from_metadata(&meta)));
+        }
         if self.sync_repos_enabled() {
             self.pinned_repos = adopted.pinned_repos;
             self.excluded_repos = adopted.excluded_repos;

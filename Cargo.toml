@@ -16,22 +16,21 @@ all-features = true
 rustdoc-args = ["--deny", "warnings"]
 
 [dependencies]
-ratatui = { version = "0.30", features = ["serde", "unstable"] }
-crossterm = { version = "0.29", features = ["event-stream", "serde"] }
-tokio = { version = "1.23.1", features = ["full"] }
-tokio-util = { version = "0.7", features = ["rt"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache", "underline-color", "serde", "unstable-rendered-line-info"] }
+crossterm = { version = "0.29", features = ["event-stream"] }
+tokio = { version = "1.23.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+tokio-util = { version = "0.7", default-features = false }
 color-eyre = "0.6"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 directories = "6"
-futures = "0.3"
+futures-util = { version = "0.3", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
-git2 = { version = "0.21", features = ["vendored-openssl"] }
+git2 = "0.21"
 walkdir = "2"
 ignore = "0.4"
-dirs = "7"
 notify = "9"
 notify-debouncer-full = "0.8"
 ureq = "3"
@@ -40,7 +39,6 @@ sha2 = "0.11"
 libc = "0.2"
 wait-timeout = "0.2.1"
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
-fs2 = "0.4"
 tempfile = "3"
 getrandom = "0.4"
 ratatui-textarea = "0.9"
@@ -49,4 +47,9 @@ ratatui-textarea = "0.9"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
-tokio = { version = "1.23.1", features = ["full", "test-util"] }
+tokio = { version = "1.23.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "test-util"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

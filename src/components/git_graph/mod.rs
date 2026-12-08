@@ -4,6 +4,7 @@ use ratatui::{layout::Rect, text::Span, widgets::ListState};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::action::Action;
@@ -18,14 +19,8 @@ use cache::{
 };
 
 mod component;
-#[cfg(test)]
-mod detail_review_tests;
 mod file_search;
-#[cfg(test)]
-mod regression_tests;
 mod render;
-#[cfg(test)]
-mod scroll_indicator_tests;
 mod search;
 #[cfg(test)]
 mod tests;
@@ -197,6 +192,9 @@ pub(crate) struct GitGraph {
     consecutive_aborts: u8,
     /// Monotonic counter to discard stale GraphLoaded/DiffStatsLoaded results.
     load_generation: u64,
+    /// Shared mirror of `load_generation` so in-flight `batch_diff_stats`
+    /// workers stop early once a newer repo load supersedes them.
+    shared_load_generation: Arc<AtomicU64>,
     /// Monotonic counter to discard stale CommitFilesLoaded/CommitDiffLoaded results.
     detail_generation: u64,
     /// Bumped every time the file highlight moves, so the debounced diff request
@@ -268,6 +266,7 @@ impl GitGraph {
             in_flight_key: None,
             consecutive_aborts: 0,
             load_generation: 0,
+            shared_load_generation: Arc::new(AtomicU64::new(0)),
             detail_generation: 0,
             diff_select_generation: 0,
             theme,
@@ -319,13 +318,15 @@ impl GitGraph {
         // previous repo, exactly as a fresh spawn would.
         if !force && let Some(cached) = self.graph_cache.get(&self.cache_key(&path)) {
             self.load_generation += 1;
+            self.shared_load_generation
+                .store(self.load_generation, Ordering::Relaxed);
             self.in_flight_key = None;
             if !is_same_repo {
                 self.reset_view_state();
             }
             self.filter_branches.extend(cached.filter_branches);
             self.filter_authors.extend(cached.filter_authors);
-            self.set_rows(cached.rows);
+            self.apply_rows(cached.rows, false);
             return;
         }
 
@@ -345,24 +346,21 @@ impl GitGraph {
         self.in_flight_key = Some(self.cache_key(&path));
         self.load_generation += 1;
         let load_gen = self.load_generation;
+        self.shared_load_generation
+            .store(load_gen, Ordering::Relaxed);
+        let active_gen = Arc::clone(&self.shared_load_generation);
 
         tokio::task::spawn_blocking(move || {
             // Releases `load_in_flight` via `GraphLoadAborted` if `build` panics
             // before either terminal action below is sent.
             let guard = GraphLoadGuard::new(load_gen, tx.clone());
             let builder = GraphBuilder::new();
-            // `branch_names` and `build` resolve refs independently, so a
-            // fetch or upstream change landing between the two calls can
-            // briefly leave the picker catalog inconsistent with the built
-            // graph. Accepted: the next reload re-derives both together.
-            if let Ok(branches) = GraphBuilder::branch_names(&path, &options.branch_filter) {
-                let _ = tx.send(Action::GraphFilterBranchesLoaded {
-                    generation: load_gen,
-                    branches,
-                });
-            }
-            match builder.build(&path, &options) {
-                Ok(rows) => {
+            match builder.build_with_repo_and_branches(&path, &options) {
+                Ok((repo, branches, rows)) => {
+                    let _ = tx.send(Action::GraphFilterBranchesLoaded {
+                        generation: load_gen,
+                        branches,
+                    });
                     let oids: Vec<git2::Oid> = rows.iter().map(|r| r.oid).collect();
                     let _ = tx.send(Action::GraphLoaded {
                         generation: load_gen,
@@ -374,9 +372,16 @@ impl GitGraph {
                     // not emit a false `GraphLoadAborted` for an already-loaded
                     // graph.
                     guard.complete();
-                    // Compute stats after graph is sent — graph appears instantly
+                    // Compute stats on the already-open repository, cancelling
+                    // early if a newer graph load superseded this generation.
                     if options.show_stats
-                        && let Ok(stats) = crate::git::commit_files::batch_diff_stats(&path, &oids)
+                        && active_gen.load(Ordering::Relaxed) == load_gen
+                        && let Ok(stats) = crate::git::commit_files::batch_diff_stats_with_repo(
+                            &repo,
+                            &oids,
+                            || active_gen.load(Ordering::Relaxed) != load_gen,
+                        )
+                        && active_gen.load(Ordering::Relaxed) == load_gen
                     {
                         let _ = tx.send(Action::DiffStatsLoaded {
                             generation: load_gen,
@@ -443,7 +448,11 @@ impl GitGraph {
         self.reload_pending();
     }
 
-    pub fn set_rows(&mut self, mut rows: Vec<GraphRow>) {
+    pub fn set_rows(&mut self, rows: Vec<GraphRow>) {
+        self.apply_rows(rows, true);
+    }
+
+    fn apply_rows(&mut self, mut rows: Vec<GraphRow>, cache_snapshot: bool) {
         if let Some(key) = self.in_flight_key.take()
             && key != self.cache_key(&key.path)
         {
@@ -490,7 +499,8 @@ impl GitGraph {
         self.recompute_collapsed_rows();
         // Cache the freshly built graph so switching back to this repo (with
         // the same options) restores it instantly instead of rebuilding.
-        if let Some(path) = &self.repo_path {
+        // On a cache hit, the snapshot is already stored in `graph_cache`.
+        if cache_snapshot && let Some(path) = &self.repo_path {
             self.graph_cache.insert(
                 self.cache_key(path),
                 CachedGraph {

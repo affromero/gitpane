@@ -332,7 +332,7 @@ class GraphProvider {
       if (current() && repo.externalToken && this.comparison) await this.comparison.refreshExternalStatus();
       if (current()) {
         this.retryBackoff = false;
-        if (revision !== this.revision) await this.loadGraph();
+        if (revision !== this.revision) await this.loadGraph(false, revision);
       }
     } catch (error) {
       if (current()) {
@@ -381,8 +381,9 @@ class GraphProvider {
     try {
       const stats = await this.backend.graphStats(repo.rootUri.fsPath, result.stats_repo_identity, oids, controller.signal);
       if (!current() || !await this.validateGraph(repo) || !current()) return;
+      const oidSet = new Set(oids);
       if (!stats || typeof stats !== 'object' || Array.isArray(stats) || Object.entries(stats).some(([oid, value]) =>
-        !oids.includes(oid) || !Number.isSafeInteger(value?.additions) || value.additions < 0 ||
+        !oidSet.has(oid) || !Number.isSafeInteger(value?.additions) || value.additions < 0 ||
         !Number.isSafeInteger(value?.deletions) || value.deletions < 0)) throw new Error('Invalid commit statistics.');
       for (const row of result.rows) if (stats[row.oid]) row.diff_stat = stats[row.oid];
       delete result.stats_repo_identity;
@@ -394,7 +395,7 @@ class GraphProvider {
     }
   }
 
-  async loadGraph(revisit = false) {
+  async loadGraph(revisit = false, knownRevision) {
     this.statsController?.abort();
     if (this.sidebar && !this.repoKey) return this.invalidate(this.emptyMessage, false, !this.emptyError);
     const repo = this.currentRepo();
@@ -419,19 +420,22 @@ class GraphProvider {
     this.segments.clear();
     this.files.clear();
     const repoName = path.basename(repo.rootUri.fsPath);
-    this.post({ type: 'graph', repoName, rows: previousRows, loading: true, firstParent: this.firstParent,
+    const repoKey = repo.rootUri.toString();
+    const owner = repo.externalToken ?? this.tree.repositoryToken?.(repo);
+    const backendGeneration = this.backend.generation;
+    const options = JSON.stringify([this.firstParent, this.filters, [...this.collapsedSegments]]);
+    const cached = revisit && this.recentGraphs.get(repoKey);
+    const maybeCached = !!cached && cached.options === options &&
+      cached.owner === owner && cached.backendGeneration === backendGeneration;
+    const postLoading = () => this.post({ type: 'graph', repoName, rows: previousRows, loading: true, firstParent: this.firstParent,
       filters: copyFilters(this.filters), collapsedCount: this.collapsedSegments.size });
+    if (!maybeCached) postLoading();
     try {
       if (!await this.validateGraph(repo) || generation !== this.graphGeneration) return;
-      const before = await this.readRevision(repo);
+      const before = knownRevision !== undefined ? knownRevision : await this.readRevision(repo);
       if (generation !== this.graphGeneration || this.panel !== panel || !this.isCurrentRepo(repo) || panel.visible === false) return;
-      const repoKey = repo.rootUri.toString();
-      const owner = repo.externalToken ?? this.tree.repositoryToken?.(repo);
-      const backendGeneration = this.backend.generation;
-      const options = JSON.stringify([this.firstParent, this.filters, [...this.collapsedSegments]]);
-      const cached = revisit && this.recentGraphs.get(repoKey);
-      const hit = cached && cached.revision === before && cached.options === options &&
-        cached.owner === owner && cached.backendGeneration === backendGeneration;
+      const hit = maybeCached && cached.revision === before;
+      if (!hit && maybeCached) postLoading();
       const result = hit ? cached.result :
         await this.backend.graph(repo.rootUri.fsPath, this.firstParent, copyFilters(this.filters), [...this.collapsedSegments]);
       if (generation !== this.graphGeneration || this.panel !== panel || !this.isCurrentRepo(repo) || panel.visible === false) return;
@@ -610,8 +614,10 @@ class GraphProvider {
       repo, repoIdentity: file.repoIdentity, repoToken, side: { gitPath: relative, ref }, current,
       revision: () => this.tree.contentRevision?.(repo), verifyAncestors: persistent?.verifyAncestors,
       ancestorKey: persistent?.ancestorKey, contextKey: persistent?.contextKey });
-    const left = file.status === 'A' || !file.parent ? empty : await makeSide(file.status === 'R' ? file.oldPath : file.path, file.parent);
-    const right = file.status === 'D' ? empty : await makeSide(file.path, file.oid);
+    const [left, right] = await Promise.all([
+      file.status === 'A' || !file.parent ? empty : makeSide(file.status === 'R' ? file.oldPath : file.path, file.parent),
+      file.status === 'D' ? empty : makeSide(file.path, file.oid)
+    ]);
     if (!await this.validateGraph(repo) || this.files.get(id) !== file || !this.isCurrentRepo(repo)) return;
     await vscode.commands.executeCommand('vscode.diff', left, right, `${uri.fsPath} (${file.oid.slice(0, 8)})`);
   }

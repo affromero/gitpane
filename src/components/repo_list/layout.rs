@@ -111,6 +111,52 @@ pub(super) fn packed_width(cells: &[(String, AttentionCell)]) -> u16 {
     glyphs + cells.len().saturating_sub(1) as u16
 }
 
+fn decimal_digits(n: usize) -> u16 {
+    if n == 0 { 1 } else { (n.ilog10() + 1) as u16 }
+}
+
+/// Allocation-free display width of `packed_width(&attention_cells(status, _, _))`.
+pub(super) fn attention_packed_width(status: &RepoStatus) -> u16 {
+    let mut width: u16 = 0;
+    let mut count: u16 = 0;
+    let mut add = |w: u16| {
+        width += w;
+        count += 1;
+    };
+    if !status.stashes.is_empty() {
+        add(2 + decimal_digits(status.stash_count()));
+    }
+    if !status.worktree_info.is_empty() {
+        add(1 + decimal_digits(status.worktree_info.len()));
+    }
+    if status.ahead > 0 {
+        add(1 + decimal_digits(status.ahead));
+    }
+    if status.behind > 0 {
+        add(1 + decimal_digits(status.behind));
+    }
+    for lag in [
+        status.default_branch_lag.as_ref(),
+        status.base_branch_lag.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let branch_w = Span::raw(lag.short_branch.as_str()).width() as u16;
+        add(2 + decimal_digits(lag.behind) + branch_w);
+    }
+    if status.has_dirty_submodules {
+        add(1);
+    }
+    if status.has_unpushed_submodules {
+        add(1);
+    }
+    if status.fetch_failed {
+        add(1);
+    }
+    width + count.saturating_sub(1)
+}
+
 /// A repo sitting on its default branch is the quiet state: the branch still
 /// renders (hiding it read as missing data) but in the dimmed
 /// `branch_default` color, so only deviations carry color.
@@ -153,23 +199,38 @@ impl RowLayout {
 }
 
 /// Compute the shared column widths for the current frame.
+#[cfg(test)]
 pub(super) fn row_layout(
     repos: &[RepoEntry],
     live_panes: &[(String, PathBuf)],
     inner_width: u16,
     submodule_counts: &std::collections::HashMap<PathBuf, usize>,
 ) -> RowLayout {
+    let is_nested: Vec<bool> = super::hierarchy::parents_for(repos)
+        .into_iter()
+        .map(|p| p.is_some())
+        .collect();
+    row_layout_with_nested(repos, &is_nested, live_panes, inner_width, submodule_counts)
+}
+
+/// Compute the shared column widths using precomputed nesting flags.
+pub(super) fn row_layout_with_nested(
+    repos: &[RepoEntry],
+    is_nested: &[bool],
+    live_panes: &[(String, PathBuf)],
+    inner_width: u16,
+    submodule_counts: &std::collections::HashMap<PathBuf, usize>,
+) -> RowLayout {
     let mut l = RowLayout::default();
+    let nested_dressing =
+        (super::NESTED_CONNECTOR.chars().count() + super::NESTED_BADGE.chars().count()) as u16;
     let widest_name = repos
         .iter()
-        .map(|r| {
-            let (nested, label) = super::row_label(repos, r);
-            let dressing = if nested {
-                (super::NESTED_CONNECTOR.chars().count() + super::NESTED_BADGE.chars().count())
-                    as u16
-            } else {
-                0
-            };
+        .enumerate()
+        .map(|(index, r)| {
+            let nested = is_nested.get(index).copied().unwrap_or(false);
+            let (_, label) = super::row_label_with_nested(nested, r);
+            let dressing = if nested { nested_dressing } else { 0 };
             dressing + label.chars().count() as u16
         })
         .max()
@@ -182,19 +243,18 @@ pub(super) fn row_layout(
         let mut tail = u16::from(live);
         if let Some(status) = entry.status.as_ref() {
             l.branch_col = l.branch_col.max(status.branch.chars().count() as u16);
-            let attention = packed_width(&attention_cells(status, false, false));
+            let attention = attention_packed_width(status);
             if attention > 0 {
                 tail += attention + u16::from(tail > 0);
             }
             if !status.files.is_empty() {
-                let count = 2 + status.files.len().to_string().len() as u16;
+                let count = 2 + decimal_digits(status.files.len());
                 tail += count + u16::from(tail > 0);
             }
         }
         let count = submodule_counts.get(&entry.path).copied().unwrap_or(0);
         if count > 0 {
-            tail += super::hierarchy::disclosure(count, true).chars().count() as u16
-                + u16::from(tail > 0);
+            tail += (2 + decimal_digits(count)) + u16::from(tail > 0);
         }
         tail_max = tail_max.max(tail);
     }
@@ -210,4 +270,81 @@ pub(super) fn row_layout(
         .min(inner_width.saturating_sub(2 + 1 + reserved))
         .max(1);
     l
+}
+
+#[cfg(test)]
+mod layout_width_tests {
+    use super::*;
+    use crate::git::status::{RefsFingerprint, StashEntry, WorktreeEntry};
+
+    #[test]
+    fn attention_packed_width_matches_rendered_attention_cells() {
+        let mut status = RepoStatus {
+            branch: "feat".into(),
+            head_oid: None,
+            files: Vec::new(),
+            file_count_lower_bound: 0,
+            ahead: 0,
+            behind: 0,
+            default_branch_lag: None,
+            base_branch_lag: None,
+            is_dirty: false,
+            worktree_info: Vec::new(),
+            has_submodules: false,
+            submodules: Vec::new(),
+            checkout_submodules: Vec::new(),
+            has_dirty_submodules: false,
+            has_unpushed_submodules: false,
+            fetch_failed: false,
+            stashes: Vec::new(),
+            refs: RefsFingerprint::default(),
+        };
+        assert_eq!(
+            attention_packed_width(&status),
+            packed_width(&attention_cells(&status, false, false))
+        );
+
+        status.ahead = 12;
+        status.behind = 345;
+        status.has_dirty_submodules = true;
+        status.has_unpushed_submodules = true;
+        status.fetch_failed = true;
+        status.default_branch_lag = Some(DefaultBranchLag {
+            behind: 9,
+            branch: "main".into(),
+            short_branch: "main".into(),
+        });
+        status.base_branch_lag = Some(Box::new(DefaultBranchLag {
+            behind: 42,
+            branch: "release/中".into(),
+            short_branch: "release/中".into(),
+        }));
+        status.stashes.push(StashEntry {
+            index: 0,
+            oid: "a".repeat(40),
+            message: "wip".into(),
+        });
+        status.worktree_info.push(WorktreeEntry {
+            name: "wt".into(),
+            path: PathBuf::from("/tmp/wt"),
+            branch: "feat".into(),
+            is_dirty: false,
+            ahead: 0,
+            behind: 0,
+            default_branch_lag: None,
+            base_branch_lag: None,
+            has_dirty_submodules: false,
+            has_unpushed_submodules: false,
+            file_count: 0,
+            checkout_submodules: Vec::new(),
+        });
+        assert_eq!(
+            attention_packed_width(&status),
+            packed_width(&attention_cells(&status, false, false))
+        );
+        assert_eq!(
+            attention_packed_width(&status),
+            packed_width(&attention_cells(&status, true, true))
+        );
+    }
 }

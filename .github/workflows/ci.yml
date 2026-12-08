@@ -60,6 +60,7 @@ jobs:
       - name: Test VS Code extension
         working-directory: vscode-extension
         run: |
+          npm run lint
           npm test
           node test/integration/browser.js
           node test/integration/stash-browser.js

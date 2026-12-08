@@ -175,6 +175,9 @@ class GithubProvider {
   dispose() {
     this.disposed = true;
     this.generation++;
+    for (const client of this.clients) {
+      try { client.child?.stdin?.end(); } catch {}
+    }
   }
 }
 

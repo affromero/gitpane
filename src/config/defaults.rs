@@ -102,7 +102,7 @@ impl Default for Git2Config {
 }
 
 pub(super) fn default_root_dirs() -> Vec<PathBuf> {
-    dirs::home_dir()
+    super::home_dir()
         .map(|h| vec![h.join("Code")])
         .unwrap_or_default()
 }
@@ -243,6 +243,8 @@ impl Default for Config {
             loaded_path: None,
             write_target_override: None,
             saved_snapshot: None,
+            loaded_from_env: false,
+            last_disk_stamp: None,
         }
     }
 }

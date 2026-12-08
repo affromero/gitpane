@@ -43,6 +43,8 @@ function fixture() {
     createClient: executable => {
       const client = {
         disposed: false,
+        stdinEnded: false,
+        child: { stdin: { end() { client.stdinEnded = true; } } },
         async initialize(roots) { calls.push(['initialize', executable, roots]); return { version: 1 }; },
         call(method, params) { calls.push(['request', method, params]); return response(method, params); },
         dispose() { this.disposed = true; }
@@ -126,6 +128,7 @@ test('workspace changes ignore an in-flight response without stopping its servic
   f.tree.git.repositories = [];
   f.provider.dispose();
   assert.equal(f.clients[0].disposed, false);
+  assert.equal(f.clients[0].stdinEnded, true);
   release(list());
   await pending;
   assert.equal(f.menus.length, 0);

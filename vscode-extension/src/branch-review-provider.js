@@ -4,6 +4,7 @@ const path = require('node:path');
 const { openGitlinkDiff } = require('./gitlink-diff');
 const { createLiveGitSide } = require('./git-side-documents');
 const { relativeFile } = require('./change-pager');
+const { isOidHex } = require('./shared');
 
 class BranchReviewProvider {
   constructor(tree, backend, git, options = {}) {
@@ -33,8 +34,8 @@ class BranchReviewProvider {
     try {
       const result = await this.backend.branchReview(repo.rootUri.fsPath);
       if (!this.current(repo, generation, result?.head_oid, currentGuard)) throw new Error('Repository or HEAD changed; refresh and try again.');
-      if (!result || typeof result.base_ref !== 'string' || !/^[a-f0-9]{40,64}$/.test(result.base_oid) ||
-        !/^[a-f0-9]{40,64}$/.test(result.head_oid) || !Array.isArray(result.files)) {
+      if (!result || typeof result.base_ref !== 'string' || !isOidHex(result.base_oid) ||
+        !isOidHex(result.head_oid) || !Array.isArray(result.files)) {
         throw new Error('Gitpane returned an invalid branch review.');
       }
       const choices = result.files.map(file => {
@@ -82,8 +83,10 @@ class BranchReviewProvider {
       const makeSide = (relative, ref) => createLiveGitSide({ vscode: this.vscode, links: this.links, backend: this.backend,
         repo, repoIdentity: result.repo_identity, repoToken: token, side: { gitPath: relative, ref }, current: persistent,
         revision: () => this.tree.contentRevision?.(repo), contextKey: worktree?.contextKey });
-      const left = file.status === 'A' ? empty : await makeSide(file.status === 'R' ? file.old_path : file.path, result.base_oid);
-      const right = file.status === 'D' ? empty : await makeSide(file.path, result.head_oid);
+      const [left, right] = await Promise.all([
+        file.status === 'A' ? empty : makeSide(file.status === 'R' ? file.old_path : file.path, result.base_oid),
+        file.status === 'D' ? empty : makeSide(file.path, result.head_oid)
+      ]);
       if (!this.current(repo, generation, result.head_oid, currentGuard)) throw new Error('Repository or HEAD changed; refresh and try again.');
       await this.vscode.commands.executeCommand('vscode.diff', left, right, `${uri.fsPath} (${result.base_ref}...HEAD)`);
     } catch (error) {

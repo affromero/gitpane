@@ -152,6 +152,13 @@ impl RepositoryIdentity {
 
     pub(super) fn read(repo: &Path) -> Result<Self, BridgeError> {
         let repository = git2::Repository::open(repo).map_err(repository_error)?;
+        Self::read_opened(repo, &repository)
+    }
+
+    pub(super) fn read_opened(
+        repo: &Path,
+        repository: &git2::Repository,
+    ) -> Result<Self, BridgeError> {
         Ok(Self {
             worktree: DirectoryIdentity::read(repo)?,
             gitdir: DirectoryIdentity::read(repository.path())?,
@@ -219,21 +226,18 @@ pub(super) fn current_records(
     sub_cfg: &SubmoduleConfig,
     keys: &HashSet<(String, String)>,
 ) -> Result<HashMap<(String, String), Value>, BridgeError> {
+    let key_refs: HashSet<(&str, &str)> = keys
+        .iter()
+        .map(|(path, group)| (path.as_str(), group.as_str()))
+        .collect();
     let mut bytes = 0usize;
-    let mut found = HashMap::new();
+    let mut found = HashMap::with_capacity(keys.len());
     for record in collect_changes(repo, sub_cfg, MAX_RECORDS).map_err(change_error)? {
         let encoded = serde_json::to_vec(&record).map_err(repository_error)?;
         account_record(&mut bytes, encoded.len())?;
-        let value: Value = serde_json::from_slice(&encoded).map_err(repository_error)?;
-        let path = value["path"]
-            .as_str()
-            .ok_or_else(|| repository_error("invalid change path"))?;
-        let group = value["group"]
-            .as_str()
-            .ok_or_else(|| repository_error("invalid change group"))?;
-        let key = (path.to_owned(), group.to_owned());
-        if keys.contains(&key) {
-            found.insert(key, value);
+        if key_refs.contains(&(record.path(), record.group())) {
+            let value: Value = serde_json::from_slice(&encoded).map_err(repository_error)?;
+            found.insert((record.path().to_owned(), record.group().to_owned()), value);
         }
     }
     Ok(found)
@@ -424,16 +428,17 @@ impl Snapshots {
         sub_cfg: &SubmoduleConfig,
     ) -> Result<Value, BridgeError> {
         self.expire();
-        let repo = scope.repository(&input.repo)?;
-        scope.validate_status_submodules(&repo)?;
-        let identity = RepositoryIdentity::read(&repo)?;
-        let repository = git2::Repository::open(&repo).map_err(repository_error)?;
+        let (repo, repository) = scope.repository_open(&input.repo)?;
+        scope.validate_status_submodules_opened(&repo, &repository, |_, _| Ok(()))?;
+        let identity = RepositoryIdentity::read_opened(&repo, &repository)?;
         let changes = collect_changes(&repository, sub_cfg, MAX_RECORDS).map_err(change_error)?;
-        scope.repository(&repo)?;
-        scope.validate_status_submodules(&repo)?;
-        if RepositoryIdentity::read(&repo)? != identity {
+        let (rechecked_path, rechecked_repo) = scope.repository_open(&input.repo)?;
+        if rechecked_path != repo
+            || RepositoryIdentity::read_opened(&repo, &rechecked_repo)? != identity
+        {
             return Err(stale());
         }
+        scope.validate_status_submodules_opened(&repo, &rechecked_repo, |_, _| Ok(()))?;
 
         let mut records = Vec::with_capacity(changes.len());
         let mut sizes = Vec::with_capacity(changes.len());
@@ -511,11 +516,12 @@ impl Snapshots {
             self.entries = table;
         }
         let added = snapshot.bytes;
-        if let Some(previous) = self.entries.insert(repo, snapshot) {
+        if let Some(previous) = self.entries.insert(repo.clone(), snapshot) {
             self.bytes = self.bytes.saturating_sub(previous.bytes);
         }
         self.bytes = self.bytes.saturating_add(added);
-        self.page_by_id(scope, &input.repo, &id, 0)
+        let snapshot = self.entries.get_mut(&repo).ok_or_else(stale)?;
+        Self::render_page(snapshot, &id, 0)
     }
 
     pub(super) fn page(&mut self, scope: &Scope, input: PageRequest) -> Result<Value, BridgeError> {
@@ -524,6 +530,14 @@ impl Snapshots {
     }
 
     pub(super) fn find(&mut self, scope: &Scope, input: FindRequest) -> Result<Value, BridgeError> {
+        #[derive(Deserialize)]
+        struct RecordKey<'a> {
+            #[serde(borrow)]
+            path: std::borrow::Cow<'a, str>,
+            #[serde(borrow)]
+            group: std::borrow::Cow<'a, str>,
+        }
+
         self.expire();
         let path = Path::new(&input.path);
         if path.as_os_str().is_empty()
@@ -541,8 +555,8 @@ impl Snapshots {
                 "invalid change path or group",
             ));
         }
-        let repo = scope.repository(&input.repo)?;
-        scope.validate_status_submodules(&repo)?;
+        let (repo, opened) = scope.repository_open(&input.repo)?;
+        scope.validate_status_submodules_opened(&repo, &opened, |_, _| Ok(()))?;
         let snapshot = self.current(&repo, &input.snapshot)?;
 
         // The canonical collector sorts by path and group. Search the snapshot
@@ -552,14 +566,16 @@ impl Snapshots {
         let mut found = None;
         while lower < upper {
             let middle = lower + (upper - lower) / 2;
-            let record: Value =
+            let key: RecordKey<'_> =
                 serde_json::from_slice(&snapshot.records[middle]).map_err(repository_error)?;
-            let record_path = record["path"].as_str().ok_or_else(stale)?;
-            let record_group = record["group"].as_str().ok_or_else(stale)?;
-            match (record_path, record_group).cmp(&(input.path.as_str(), input.group.as_str())) {
+            match (key.path.as_ref(), key.group.as_ref())
+                .cmp(&(input.path.as_str(), input.group.as_str()))
+            {
                 std::cmp::Ordering::Less => lower = middle + 1,
                 std::cmp::Ordering::Greater => upper = middle,
                 std::cmp::Ordering::Equal => {
+                    let record: Value = serde_json::from_slice(&snapshot.records[middle])
+                        .map_err(repository_error)?;
                     found = Some(record);
                     break;
                 }
@@ -578,10 +594,14 @@ impl Snapshots {
     ) -> Result<Value, BridgeError> {
         let repo = scope.repository(path)?;
         let snapshot = self.current(&repo, id)?;
+        Self::render_page(snapshot, id, cursor)
+    }
+
+    fn render_page(snapshot: &mut Snapshot, id: &str, cursor: usize) -> Result<Value, BridgeError> {
         let index = snapshot
             .page_starts
-            .iter()
-            .position(|start| *start == cursor)
+            .binary_search(&cursor)
+            .ok()
             .ok_or_else(stale)?;
         let end = snapshot
             .page_starts

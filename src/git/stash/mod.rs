@@ -28,7 +28,7 @@ struct Snapshot<'repo> {
 }
 
 fn full_oid(value: &str) -> Result<Oid> {
-    if value.len() != 40 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !crate::hash::is_oid_hex(value) {
         bail!("A full 40-character stash object ID is required.");
     }
     Ok(Oid::from_str(value)?)
@@ -213,11 +213,12 @@ fn content(
         }
         0o100644 | 0o100664 | 0o100755 | 0o120000 => {
             let blob = repo.find_blob(entry.id())?;
-            match std::str::from_utf8(blob.content()) {
-                Ok(text) if !blob.is_binary() => {
-                    (StashContentKind::Text, blob.size(), Some(text.to_string()))
-                }
-                _ => (StashContentKind::Binary, blob.size(), None),
+            if blob.is_binary() {
+                (StashContentKind::Binary, blob.size(), None)
+            } else if let Ok(text) = std::str::from_utf8(blob.content()) {
+                (StashContentKind::Text, blob.size(), Some(text.to_string()))
+            } else {
+                (StashContentKind::Binary, blob.size(), None)
             }
         }
         _ => {
@@ -231,6 +232,64 @@ fn content(
         size,
         text,
     })
+}
+
+fn entry_is_binary(
+    repo: &Repository,
+    tree: Option<&Tree<'_>>,
+    path: Option<&Path>,
+) -> Result<bool> {
+    let Some((tree, path)) = tree.zip(path) else {
+        return Ok(false);
+    };
+    let entry = tree.get_path(path)?;
+    let mode = entry.filemode() as u32;
+    match mode {
+        0o160000 => Ok(false),
+        0o100644 | 0o100664 | 0o100755 | 0o120000 => {
+            let blob = repo.find_blob(entry.id())?;
+            Ok(blob.is_binary() || std::str::from_utf8(blob.content()).is_err())
+        }
+        _ => Err(eyre!("Unsupported stash tree entry mode: {mode:o}.")),
+    }
+}
+
+fn delta_is_binary(
+    repo: &Repository,
+    old_tree: Option<&Tree<'_>>,
+    new_tree: &Tree<'_>,
+    file: &StashFile,
+    delta: &git2::DiffDelta<'_>,
+) -> Result<bool> {
+    let old_binary = entry_is_binary(
+        repo,
+        old_tree,
+        file.old_path.as_ref().and_then(|_| delta.old_file().path()),
+    )?;
+    let new_binary = entry_is_binary(
+        repo,
+        Some(new_tree),
+        file.new_path.as_ref().and_then(|_| delta.new_file().path()),
+    )?;
+    Ok(old_binary || new_binary)
+}
+
+fn delta_matches_path(delta: &git2::DiffDelta<'_>, target: &str) -> Result<bool> {
+    let raw = if delta.status() != Delta::Deleted {
+        delta.new_file().path()
+    } else {
+        delta.old_file().path()
+    };
+    let Some(raw) = raw else {
+        return Ok(false);
+    };
+    const PREFIX: &str = "~gitpane-raw~";
+    if let Some(text) = raw.to_str()
+        && !text.starts_with(PREFIX)
+    {
+        return Ok(text == target);
+    }
+    Ok(encoded_path(raw)? == target)
 }
 
 fn sides(
@@ -270,7 +329,7 @@ pub(crate) fn list_stash_files(path: &Path, oid: &str) -> Result<StashFiles> {
         let diff = tree_diff(&repo, old, new)?;
         for delta in diff.deltas() {
             let mut file = file_entry(&delta, source)?;
-            sides(&repo, old, new, &mut file, &delta)?;
+            file.is_binary = delta_is_binary(&repo, old, new, &file, &delta)?;
             files.push(file);
         }
     }
@@ -310,12 +369,12 @@ fn patch_text(diff: &Diff<'_>, index: usize, file: &StashFile) -> Result<String>
     Ok(String::from_utf8(buffer.to_vec())?)
 }
 
-/// Read both saved sides of exactly one (source, path) returned by list_stash_files.
-pub(crate) fn stash_file_content(
+fn read_stash_file_content(
     path: &Path,
     oid: &str,
     source: StashSource,
     file_path: &str,
+    include_diff: bool,
 ) -> Result<StashFileContent> {
     let oid = full_oid(oid)?;
     if !valid_path(file_path) {
@@ -326,12 +385,19 @@ pub(crate) fn stash_file_content(
     let (old_tree, new_tree) = snapshot.trees(source)?;
     let diff = tree_diff(&repo, old_tree, new_tree)?;
     for (index, delta) in diff.deltas().enumerate() {
+        if !delta_matches_path(&delta, file_path)? {
+            continue;
+        }
         let mut file = file_entry(&delta, source)?;
         if file.path != file_path {
             continue;
         }
         let (old, new) = sides(&repo, old_tree, new_tree, &mut file, &delta)?;
-        let diff = patch_text(&diff, index, &file)?;
+        let diff = if include_diff {
+            patch_text(&diff, index, &file)?
+        } else {
+            String::new()
+        };
         return Ok(StashFileContent {
             oid: snapshot.oid.to_string(),
             file,
@@ -343,6 +409,27 @@ pub(crate) fn stash_file_content(
     bail!("The requested file was not found in this stash source.");
 }
 
+/// Read both saved sides and patch of one (source, path) returned by list_stash_files.
+#[cfg(test)]
+pub(crate) fn stash_file_content(
+    path: &Path,
+    oid: &str,
+    source: StashSource,
+    file_path: &str,
+) -> Result<StashFileContent> {
+    read_stash_file_content(path, oid, source, file_path, true)
+}
+
+/// Read both saved sides of one (source, path) without generating the unified patch.
+pub(crate) fn stash_file_sides(
+    path: &Path,
+    oid: &str,
+    source: StashSource,
+    file_path: &str,
+) -> Result<StashFileContent> {
+    read_stash_file_content(path, oid, source, file_path, false)
+}
+
 /// Return the same object-backed patch used by the bridge for the TUI diff viewer.
 pub(crate) fn stash_file_diff(
     path: &Path,
@@ -350,5 +437,24 @@ pub(crate) fn stash_file_diff(
     source: StashSource,
     file_path: &str,
 ) -> Result<String> {
-    Ok(stash_file_content(path, oid, source, file_path)?.diff)
+    let oid = full_oid(oid)?;
+    if !valid_path(file_path) {
+        bail!("A literal repository-relative stash file path is required.");
+    }
+    let repo = object_repository(path)?;
+    let snapshot = snapshot(&repo, oid)?;
+    let (old_tree, new_tree) = snapshot.trees(source)?;
+    let diff = tree_diff(&repo, old_tree, new_tree)?;
+    for (index, delta) in diff.deltas().enumerate() {
+        if !delta_matches_path(&delta, file_path)? {
+            continue;
+        }
+        let mut file = file_entry(&delta, source)?;
+        if file.path != file_path {
+            continue;
+        }
+        file.is_binary = delta_is_binary(&repo, old_tree, new_tree, &file, &delta)?;
+        return patch_text(&diff, index, &file);
+    }
+    bail!("The requested file was not found in this stash source.");
 }

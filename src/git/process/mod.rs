@@ -106,7 +106,7 @@ pub(crate) fn spawn_killable(
         cmd.process_group(0);
     }
     let child = {
-        let mut pids = killable_pids().lock().unwrap();
+        let mut pids = killable_pids().lock().unwrap_or_else(|e| e.into_inner());
         if SHUTTING_DOWN.load(Ordering::SeqCst) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
@@ -121,7 +121,10 @@ pub(crate) fn spawn_killable(
 }
 
 pub(crate) fn unregister_killable_pid(pid: i32) {
-    killable_pids().lock().unwrap().remove(&pid);
+    killable_pids()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&pid);
 }
 
 /// Kill every in-flight killable git process group, so quitting does not leave an
@@ -140,7 +143,7 @@ pub(crate) fn unregister_killable_pid(pid: i32) {
 pub(crate) fn kill_in_flight_git_ops() {
     SHUTTING_DOWN.store(true, Ordering::SeqCst);
     let pids: Vec<i32> = {
-        let mut pids = killable_pids().lock().unwrap();
+        let mut pids = killable_pids().lock().unwrap_or_else(|e| e.into_inner());
         let snapshot: Vec<i32> = pids.iter().copied().collect();
         pids.clear();
         snapshot
@@ -164,17 +167,59 @@ pub(crate) fn run_git_op_capturing(
     path: &Path,
     args: &[String],
 ) -> std::io::Result<std::process::Output> {
-    capture_git_op(path, args, MUTATING_OP_TIMEOUT, false)
+    capture_git_op(path, args, MUTATING_OP_TIMEOUT, usize::MAX)
 }
 
-/// Run a bounded Git operation without prompting on service stdin.
+/// Run a bounded Git operation without prompting on service stdin, capturing up
+/// to 64 KiB per stream.
 #[cfg(unix)]
 pub(crate) fn run_git_op_noninteractive(
     path: &Path,
     args: &[String],
     timeout: std::time::Duration,
 ) -> std::io::Result<std::process::Output> {
-    capture_git_op(path, args, timeout, true)
+    capture_git_op(path, args, timeout, 64 * 1024)
+}
+
+/// Run a bounded Git operation without prompting on stdin and without truncating
+/// stdout/stderr (for commands such as `git diff` whose full output is needed).
+#[cfg(unix)]
+pub(crate) fn run_git_op_bounded(
+    path: &Path,
+    args: &[String],
+    timeout: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    capture_git_op(path, args, timeout, usize::MAX)
+}
+
+/// Run a bounded Git operation feeding `input` to stdin (e.g. `git commit -F -`),
+/// capturing up to 64 KiB per stream.
+#[cfg(unix)]
+pub(crate) fn run_git_op_with_stdin(
+    path: &Path,
+    args: &[String],
+    input: &[u8],
+    timeout: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut cmd = git_command(path);
+    cmd.args(args)
+        .stdin(Stdio::piped())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = spawn_killable(&mut cmd)?;
+    let pid = child.id() as i32;
+    if let Some(mut stdin) = child.stdin.take() {
+        let bytes = input.to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&bytes);
+        });
+    }
+    let result = capture_with_limit(&mut child, timeout, 64 * 1024);
+    unregister_killable_pid(pid);
+    result
 }
 
 #[cfg(unix)]
@@ -182,21 +227,18 @@ fn capture_git_op(
     path: &Path,
     args: &[String],
     timeout: std::time::Duration,
-    noninteractive: bool,
+    limit: usize,
 ) -> std::io::Result<std::process::Output> {
     use std::process::Stdio;
     let mut cmd = git_command(path);
-    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
-    if noninteractive {
-        cmd.stdin(Stdio::null()).env("GIT_TERMINAL_PROMPT", "0");
-    }
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = spawn_killable(&mut cmd)?;
     let pid = child.id() as i32;
-    let result = if noninteractive {
-        capture_with_limit(&mut child, timeout, 64 * 1024)
-    } else {
-        capture_with_timeout(&mut child, timeout)
-    };
+    let result = capture_with_limit(&mut child, timeout, limit);
     unregister_killable_pid(pid);
     result
 }
@@ -212,7 +254,11 @@ pub(crate) fn run_git_op_capturing(
 ) -> std::io::Result<std::process::Output> {
     use std::process::Stdio;
     let mut cmd = git_command(path);
-    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     cmd.output()
 }
 
@@ -224,14 +270,41 @@ pub(crate) fn run_git_op_noninteractive(
     args: &[String],
     _timeout: std::time::Duration,
 ) -> std::io::Result<std::process::Output> {
+    run_git_op_capturing(path, args)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn run_git_op_bounded(
+    path: &Path,
+    args: &[String],
+    _timeout: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    run_git_op_capturing(path, args)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn run_git_op_with_stdin(
+    path: &Path,
+    args: &[String],
+    input: &[u8],
+    _timeout: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Write;
     use std::process::Stdio;
     let mut cmd = git_command(path);
     cmd.args(args)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    cmd.output()
+    let mut child = cmd.spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let bytes = input.to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&bytes);
+        });
+    }
+    child.wait_with_output()
 }
 
 /// Drain a spawned `child`'s stdout/stderr while waiting at most `timeout`,
@@ -242,7 +315,7 @@ pub(crate) fn run_git_op_noninteractive(
 /// `child` must be in its own process group (spawned by [`spawn_killable`] with
 /// `process_group(0)`, or via `.process_group(0)` in tests) so a timeout kill
 /// targets the git child and its descendants rather than the caller's group.
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 pub(super) fn capture_with_timeout(
     child: &mut std::process::Child,
     timeout: std::time::Duration,
@@ -262,13 +335,13 @@ fn capture_with_limit(
     let mut out = Vec::new();
     let mut err = Vec::new();
     let mut chunk = [0u8; 8192];
+    let mut done = [stdout.is_none(), stderr.is_none()];
 
-    // Drain both pipes while waiting for the child, so a chatty git command can't
-    // fill a pipe and block itself (which would otherwise turn a long op into a
-    // false timeout).
+    // Poll both pipes while waiting for the child: pipe data and exit-induced
+    // EOF wake poll(2) immediately instead of sleeping a fixed 20ms per op, and
+    // alternating reads keeps a chatty stream from filling its pipe or starving
+    // stderr/deadline checks.
     let status = loop {
-        read_ready(stdout.as_mut(), &mut out, &mut chunk, limit);
-        read_ready(stderr.as_mut(), &mut err, &mut chunk, limit);
         match child.try_wait() {
             Ok(Some(st)) => break Some(st),
             Ok(None) => {}
@@ -280,10 +353,26 @@ fn capture_with_limit(
                 return Err(e);
             }
         }
-        if std::time::Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
             break None;
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        if done[0] && done[1] {
+            std::thread::sleep(remaining.min(std::time::Duration::from_millis(5)));
+            continue;
+        }
+        let wait = remaining.min(std::time::Duration::from_millis(20));
+        let timeout_ms = wait.as_millis().clamp(1, i32::MAX as u128) as i32;
+        poll_and_read_once(
+            stdout.as_mut(),
+            stderr.as_mut(),
+            &mut done,
+            &mut out,
+            &mut err,
+            &mut chunk,
+            limit,
+            timeout_ms,
+        );
     };
 
     match status {
@@ -293,9 +382,15 @@ fn capture_with_limit(
             // without killing that (possibly legitimate) descendant — a
             // success-path group kill would. Both pipes are polled together so
             // stderr (which carries error messages) can't be starved.
-            let (o2, e2) = drain_pipes(stdout.as_mut(), stderr.as_mut(), DRAIN_GRACE, limit);
-            out.extend_from_slice(&o2[..o2.len().min(limit.saturating_sub(out.len()))]);
-            err.extend_from_slice(&e2[..e2.len().min(limit.saturating_sub(err.len()))]);
+            drain_pipes(
+                stdout.as_mut(),
+                stderr.as_mut(),
+                done,
+                &mut out,
+                &mut err,
+                DRAIN_GRACE,
+                limit,
+            );
             Ok(std::process::Output {
                 status: st,
                 stdout: out,
@@ -315,120 +410,131 @@ fn capture_with_limit(
     }
 }
 
-/// Read whatever is currently available on a pipe without blocking (unix: poll
-/// with a 0 timeout, then drain). Used to drain a child's output while it is
-/// still running, so a chatty command can't fill the pipe and block. Bounded to
-/// a fixed number of reads per pass so a child streaming stdout without pause
-/// can't starve the stderr drain and the `try_wait`/deadline checks.
+/// Poll whichever of stdout/stderr is still open for up to `timeout_ms` and
+/// read one chunk from each ready descriptor. Returns `true` if `poll` returned
+/// an event (or `EINTR`), `false` on timeout or unrecoverable poll error.
 #[cfg(unix)]
-fn read_ready<R>(r: Option<&mut R>, buf: &mut Vec<u8>, chunk: &mut [u8], limit: usize)
-where
-    R: std::io::Read + std::os::fd::AsRawFd,
-{
-    let Some(r) = r else { return };
-    for _ in 0..64 {
-        let mut pfd = libc::pollfd {
-            fd: r.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
-        if rc <= 0 {
-            break;
-        }
-        match r.read(chunk) {
-            Ok(0) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n.min(limit.saturating_sub(buf.len()))]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        }
-    }
-}
-
-/// Drain a child's stdout and stderr pipes (polling both together) until `grace`
-/// elapses or both hit EOF. A git child that exits cleanly can leave a descendant
-/// holding a pipe write-end; a plain `read_to_end` would block forever, and
-/// draining one then the other can starve the second (losing stderr's error
-/// message). Polling both in one loop bounds the wait and avoids starving either.
-/// Returns whatever was read; the pipes are not killed.
-#[cfg(unix)]
-fn drain_pipes(
-    mut stdout: Option<&mut std::process::ChildStdout>,
-    mut stderr: Option<&mut std::process::ChildStderr>,
-    grace: std::time::Duration,
+#[allow(clippy::too_many_arguments)]
+fn poll_and_read_once(
+    stdout: Option<&mut std::process::ChildStdout>,
+    stderr: Option<&mut std::process::ChildStderr>,
+    done: &mut [bool; 2],
+    out: &mut Vec<u8>,
+    err: &mut Vec<u8>,
+    chunk: &mut [u8],
     limit: usize,
-) -> (Vec<u8>, Vec<u8>) {
+    timeout_ms: i32,
+) -> bool {
     use std::io::Read;
     use std::os::fd::AsRawFd;
-    let deadline = std::time::Instant::now() + grace;
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let mut chunk = [0u8; 8192];
-    let mut done = [false, false];
-    loop {
-        if std::time::Instant::now() >= deadline || (done[0] && done[1]) {
-            break;
-        }
-        let mut fds = [
-            libc::pollfd {
-                fd: -1,
-                events: 0,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: -1,
-                events: 0,
-                revents: 0,
-            },
-        ];
-        if !done[0]
-            && let Some(o) = stdout.as_deref()
-        {
-            fds[0].fd = o.as_raw_fd();
-            fds[0].events = libc::POLLIN;
-        }
-        if !done[1]
-            && let Some(e) = stderr.as_deref()
-        {
-            fds[1].fd = e.as_raw_fd();
-            fds[1].events = libc::POLLIN;
-        }
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        let timeout_ms = remaining.as_millis().min(i32::MAX as u128) as i32;
-        let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) };
-        if rc < 0 {
-            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                continue;
-            }
-            break;
-        }
-        if rc == 0 {
-            break; // grace elapsed, nothing readable
-        }
-        if fds[0].revents != 0 && !done[0] {
-            match stdout.as_deref_mut().map(|o| o.read(&mut chunk)) {
-                Some(Ok(0)) => done[0] = true,
+
+    let mut fds = [
+        libc::pollfd {
+            fd: -1,
+            events: 0,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: -1,
+            events: 0,
+            revents: 0,
+        },
+    ];
+    if !done[0]
+        && let Some(o) = stdout.as_deref()
+    {
+        fds[0].fd = o.as_raw_fd();
+        fds[0].events = libc::POLLIN;
+    }
+    if !done[1]
+        && let Some(e) = stderr.as_deref()
+    {
+        fds[1].fd = e.as_raw_fd();
+        fds[1].events = libc::POLLIN;
+    }
+    let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) };
+    if rc < 0 {
+        return std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR);
+    }
+    if rc == 0 {
+        return false;
+    }
+    if fds[0].revents != 0 && !done[0] {
+        if fds[0].revents & libc::POLLNVAL != 0 {
+            done[0] = true;
+        } else {
+            match stdout.map(|o| o.read(chunk)) {
+                Some(Ok(0)) | None => done[0] = true,
                 Some(Ok(n)) => {
                     out.extend_from_slice(&chunk[..n.min(limit.saturating_sub(out.len()))])
                 }
                 Some(Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Some(Err(_)) => done[0] = true,
-                None => done[0] = true,
             }
         }
-        if fds[1].revents != 0 && !done[1] {
-            match stderr.as_deref_mut().map(|e| e.read(&mut chunk)) {
-                Some(Ok(0)) => done[1] = true,
+    }
+    if fds[1].revents != 0 && !done[1] {
+        if fds[1].revents & libc::POLLNVAL != 0 {
+            done[1] = true;
+        } else {
+            match stderr.map(|e| e.read(chunk)) {
+                Some(Ok(0)) | None => done[1] = true,
                 Some(Ok(n)) => {
                     err.extend_from_slice(&chunk[..n.min(limit.saturating_sub(err.len()))])
                 }
                 Some(Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Some(Err(_)) => done[1] = true,
-                None => done[1] = true,
             }
         }
     }
-    (out, err)
+    true
+}
+
+/// Drain a child's stdout and stderr pipes (polling both together) until `grace`
+/// elapses or both hit EOF, appending directly into `out` and `err`. A git child
+/// that exits cleanly can leave a descendant holding a pipe write-end; a plain
+/// `read_to_end` would block forever, and draining one then the other can starve
+/// the second (losing stderr's error message). Polling both in one loop bounds
+/// the wait and avoids starving either; the pipes are not killed.
+#[cfg(unix)]
+fn drain_pipes(
+    mut stdout: Option<&mut std::process::ChildStdout>,
+    mut stderr: Option<&mut std::process::ChildStderr>,
+    mut done: [bool; 2],
+    out: &mut Vec<u8>,
+    err: &mut Vec<u8>,
+    grace: std::time::Duration,
+    limit: usize,
+) {
+    done[0] |= stdout.is_none();
+    done[1] |= stderr.is_none();
+    if done[0] && done[1] {
+        return;
+    }
+    let deadline = std::time::Instant::now() + grace;
+    let mut chunk = [0u8; 8192];
+    loop {
+        if done[0] && done[1] {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let timeout_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as i32;
+        if !poll_and_read_once(
+            stdout.as_deref_mut(),
+            stderr.as_deref_mut(),
+            &mut done,
+            out,
+            err,
+            &mut chunk,
+            limit,
+            timeout_ms,
+        ) {
+            break;
+        }
+    }
 }
 
 /// Kill the child and everything in its process group.

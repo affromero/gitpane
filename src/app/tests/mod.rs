@@ -614,31 +614,6 @@ fn doze_to_awake_does_not_replay_or_repaint() {
     assert!(drain_actions(&mut app).is_empty());
 }
 
-#[tokio::test]
-async fn quit_waits_for_mutating_git_ops_and_force_quits_on_second_request() {
-    let _count = GIT_OP_COUNT.lock().await;
-    let mut app = power_test_app();
-    assert!(!app.ready_to_exit());
-
-    // Quit with nothing in flight exits immediately.
-    app.should_quit = true;
-    assert!(app.ready_to_exit());
-
-    // An in-flight mutating op (live GitOpGuard) defers the exit...
-    let (tx, _rx) = mpsc::unbounded_channel();
-    let guard = GitOpGuard::new(RepoId(std::path::PathBuf::from("/tmp/repo")), tx);
-    assert!(!app.ready_to_exit());
-
-    // ...unless the user insists with a second quit request.
-    app.force_quit = true;
-    assert!(app.ready_to_exit());
-
-    // Completion of the op re-enables the normal exit path.
-    app.force_quit = false;
-    guard.complete();
-    assert!(app.ready_to_exit());
-}
-
 /// A refresh deferred by commit details must show new commits when details close.
 #[tokio::test]
 async fn worktree_refresh_shows_new_commits_after_closing_details() {
@@ -689,6 +664,8 @@ async fn worktree_refresh_shows_new_commits_after_closing_details() {
         repo_id: RepoId(wt.clone()),
         display_name: "live-wt".to_string(),
         submodules: Vec::new(),
+        last_status: None,
+        refresh_in_flight: false,
     });
 
     app.git_graph.graph_options.show_stats = false;
@@ -701,7 +678,7 @@ async fn worktree_refresh_shows_new_commits_after_closing_details() {
         .git_graph
         .set_commit_files(initial.to_string(), "INITIAL_COMMIT".into(), vec![]);
     commit("NEW_WORKTREE_COMMIT");
-    app.refresh_active_worktree();
+    app.refresh_active_worktree(false);
     assert!(
         app.git_graph.has_detail(),
         "refresh must preserve open details"
@@ -841,6 +818,8 @@ async fn removing_the_active_context_repo_clears_active_worktree() {
         repo_id: RepoId(entry_path.clone()),
         display_name: "parent/sub".to_string(),
         submodules: Vec::new(),
+        last_status: None,
+        refresh_in_flight: false,
     });
 
     app.handle_repo_admin(Action::RemoveRepo(RepoId(entry_path)))

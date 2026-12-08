@@ -165,7 +165,9 @@ test('nested deleted files use the owning repository and retain ancestor guards 
   }
   const changes = new EventEmitter();
   const links = new LinkDocuments({ EventEmitter, workspace: {}, FileType: { File: 1 }, FileChangeType: { Changed: 1 } },
-    { onDidChangeTreeData: changes.event }, {});
+    { onDidChangeTreeData: changes.event }, {
+      async readWorkingSymlink(repo, relative) { return { target: fs.readlinkSync(path.join(repo, relative)) }; }
+    });
   t.after(() => links.dispose());
   const f = fixture(t, links);
   const record = { path: 'blocked/deleted.bin', group: 'working', kind: 'working_deleted',
@@ -859,4 +861,32 @@ test('rejects invalid rename paths before opening any diff', async t => {
   await f.provider.open(f.node);
   assert.match(f.errors[0], /invalid submodule change/i);
   assert.equal(f.commands.length, 0);
+});
+
+test('opens working symlinks inside a submodule without throwing ReferenceError', async t => {
+  class EventEmitter {
+    constructor() { this.listeners = new Set(); this.event = listener => { this.listeners.add(listener); return { dispose: () => this.listeners.delete(listener) }; }; }
+    fire(value) { for (const listener of this.listeners) listener(value); }
+    dispose() { this.listeners.clear(); }
+  }
+  const changes = new EventEmitter();
+  const links = new LinkDocuments({ EventEmitter, workspace: {}, FileType: { File: 1 }, FileChangeType: { Changed: 1 } },
+    { onDidChangeTreeData: changes.event }, {
+      async readWorkingSymlink(repo, relative) { return { target: fs.readlinkSync(path.join(repo, relative)) }; }
+    });
+  t.after(() => links.dispose());
+  const f = fixture(t, links);
+  const linkPath = path.join(f.childPath, 'sym.txt');
+  fs.symlinkSync('dirty.txt', linkPath);
+  const record = { path: 'sym.txt', group: 'working', kind: 'working_modified',
+    original_path: null, conflict_stages: null, is_submodule: false };
+  f.setRecords([record]);
+  f.pick(choices => choices.find(choice => choice.kind === 'change') || choices.find(choice => choice.kind === 'browse'));
+  await f.provider.open(f.node);
+  assert.deepEqual(f.errors, []);
+  const [command, left, right] = f.commands.at(-1);
+  assert.equal(command, 'vscode.diff');
+  assert.equal(left.toString().startsWith('gitpane-blob:'), true);
+  assert.equal(right.toString().startsWith('gitpane-link:'), true);
+  assert.equal(await links.provideTextDocumentContent(right), 'dirty.txt');
 });

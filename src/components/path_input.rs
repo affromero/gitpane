@@ -440,7 +440,7 @@ fn longest_common_prefix(items: &[String]) -> String {
 }
 
 fn expand_tilde(input: &str) -> PathBuf {
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = crate::config::home_dir() {
         if input == "~" {
             return home;
         }
@@ -568,7 +568,7 @@ mod tests {
 
     #[test]
     fn expand_tilde_only_bare_tilde_and_slash() {
-        let home = dirs::home_dir().expect("home dir in test env");
+        let home = crate::config::home_dir().expect("home dir in test env");
         assert_eq!(expand_tilde("~"), home);
         assert_eq!(expand_tilde("~/Code"), home.join("Code"));
         // `~other` must stay literal, not become $HOME/other.

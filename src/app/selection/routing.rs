@@ -6,11 +6,14 @@ impl App {
     pub(in crate::app) fn selection_modal_visible(&self) -> bool {
         self.confirm_dialog.visible
             || self.path_input.visible
+            || self.commit_box.visible
             || self.theme_picker.visible
             || self.graph_filter_picker.visible
             || self.graph_context_menu.visible
             || self.context_menu.visible
             || self.picker.visible
+            || self.workflow.is_open()
+            || self.fetch_diagnostics.is_some()
             || self.show_help
     }
 

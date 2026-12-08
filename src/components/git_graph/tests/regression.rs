@@ -1,4 +1,4 @@
-use super::*;
+use super::super::*;
 use crate::components::Component;
 use git2::{Oid, Repository, Signature};
 use ratatui::{Terminal, backend::TestBackend};

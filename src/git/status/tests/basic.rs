@@ -1,5 +1,5 @@
+use super::super::*;
 use super::test_support::*;
-use super::*;
 use std::{fs, path::Path};
 use tempfile::TempDir;
 
@@ -544,4 +544,85 @@ fn test_default_branch_name_uses_non_origin_remote() {
     repo.reference("refs/remotes/gerrit/main", oid, true, "test")
         .unwrap();
     assert_eq!(default_branch_name(&repo).as_deref(), Some("gerrit/main"));
+}
+
+#[test]
+fn test_submodule_needs_merge_uses_non_origin_remote_default() {
+    let (tmp, _source, _repo) = init_repo_with_submodule();
+    let sub_repo = Repository::open(tmp.path().join("my-sub")).unwrap();
+    // Rename origin to gerrit so no refs/remotes/origin/* exists.
+    sub_repo.remote_rename("origin", "gerrit").unwrap();
+    let base_oid = sub_repo.head().unwrap().target().unwrap();
+    sub_repo
+        .reference("refs/remotes/gerrit/main", base_oid, true, "base")
+        .unwrap();
+    let feature_oid = add_unpushed_commit_in_sub(tmp.path(), "my-sub");
+    sub_repo
+        .reference("refs/remotes/gerrit/feature", feature_oid, true, "feature")
+        .unwrap();
+    // Delete any leftover origin refs so only gerrit remains.
+    let origin_refs: Vec<String> = sub_repo
+        .references_glob("refs/remotes/origin/*")
+        .unwrap()
+        .flatten()
+        .filter_map(|r| r.name().ok().map(str::to_owned))
+        .collect();
+    for name in origin_refs {
+        let _ = sub_repo.find_reference(&name).and_then(|mut r| r.delete());
+    }
+    stage_submodule_pointer(tmp.path(), "my-sub");
+    let parent = Repository::open(tmp.path()).unwrap();
+    commit_index(&parent, "Pin feature submodule commit");
+
+    let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
+    let sub = status
+        .submodules
+        .iter()
+        .find(|s| s.path == Path::new("my-sub"))
+        .unwrap();
+    assert!(!sub.warn.pointer_unreachable);
+    assert!(sub.warn.needs_merge_to_default);
+}
+
+#[test]
+fn test_clean_linked_worktree_with_warning_only_submodule_reports_zero_file_count() {
+    let (tmp, _source, _sub) = init_repo_with_submodule();
+    let parent = Repository::open(tmp.path()).unwrap();
+    let wt_tmp = TempDir::new().unwrap();
+    let wt_dir = wt_tmp.path().join("linked-wt-warn");
+    parent.worktree("linked-wt-warn", &wt_dir, None).unwrap();
+    // Initialize the submodule checkout inside the linked worktree with a
+    // detached HEAD at the recorded commit and no remote refs.
+    let recorded = parent
+        .head()
+        .unwrap()
+        .peel_to_tree()
+        .unwrap()
+        .get_name("my-sub")
+        .unwrap()
+        .id();
+    let wt_sub_dir = wt_dir.join("my-sub");
+    let cloned =
+        Repository::clone(tmp.path().join("my-sub").to_str().unwrap(), &wt_sub_dir).unwrap();
+    cloned.set_head_detached(recorded).unwrap();
+    cloned.checkout_head(None).unwrap();
+    let remote_refs: Vec<String> = cloned
+        .references_glob("refs/remotes/*")
+        .unwrap()
+        .flatten()
+        .filter_map(|r| r.name().ok().map(str::to_owned))
+        .collect();
+    for name in remote_refs {
+        let _ = cloned.find_reference(&name).and_then(|mut r| r.delete());
+    }
+
+    let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
+    let wt = status
+        .worktree_info
+        .iter()
+        .find(|w| w.name == "linked-wt-warn")
+        .unwrap();
+    assert!(wt.has_unpushed_submodules);
+    assert!(!wt.is_dirty);
+    assert_eq!(wt.file_count, 0);
 }

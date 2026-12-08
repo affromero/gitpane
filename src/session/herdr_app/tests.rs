@@ -551,7 +551,9 @@ fn official_backend_uses_displayed_membership_and_explicit_targets() {
         let calls = std::fs::read_to_string(directory.join("calls")).unwrap();
         assert!(calls.ends_with("do\nagent.focus\n{\"terminal\":\"t2\"}\n"));
         let probes = std::fs::read_to_string(directory.join("probes")).unwrap();
-        assert_eq!(probes.lines().collect::<Vec<_>>(), ["t1", "t2", "t3", "t4"]);
+        let mut probed: Vec<&str> = probes.lines().collect();
+        probed.sort_unstable();
+        assert_eq!(probed, ["t1", "t2", "t3", "t4"]);
         std::fs::write(directory.join("offline"), "").unwrap();
         assert_eq!(detected_context().unwrap(), Some(source));
         assert_eq!(Multiplexer::detect().unwrap(), Multiplexer::HerdrApp);

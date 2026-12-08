@@ -39,23 +39,63 @@
     }
   });
 
-  function syncTheme(frame) {
+  const frameCache = new WeakMap();
+  function readHostTheme() {
+    const styles = getComputedStyle(document.body);
+    const vars = new Map();
+    for (const key of styles) {
+      if (key.startsWith('--vscode-')) vars.set(key, styles.getPropertyValue(key));
+    }
+    const fontSize = document.documentElement.style.getPropertyValue('--gitpane-font-size');
+    const vscodeClasses = [...document.body.classList].filter(name => name.startsWith('vscode-'));
+    return { vars, fontSize, vscodeClasses };
+  }
+  function syncTheme(frame, host = readHostTheme()) {
     const doc = frame.contentDocument;
     if (!doc?.body) return;
-    const styles = getComputedStyle(document.body);
-    for (const key of styles) if (key.startsWith('--vscode-')) doc.documentElement.style.setProperty(key, styles.getPropertyValue(key));
-    const fontSize = document.documentElement.style.getPropertyValue('--gitpane-font-size');
-    if (fontSize) doc.documentElement.style.setProperty('--gitpane-font-size', fontSize);
-    else doc.documentElement.style.removeProperty('--gitpane-font-size');
+    let cache = frameCache.get(doc);
+    if (!cache) {
+      cache = { vars: new Map(), fontSize: undefined };
+      frameCache.set(doc, cache);
+    }
+    const rootStyle = doc.documentElement.style;
+    for (const [key, value] of host.vars) {
+      if (cache.vars.get(key) !== value) {
+        rootStyle.setProperty(key, value);
+        cache.vars.set(key, value);
+      }
+    }
+    for (const key of [...cache.vars.keys()]) {
+      if (!host.vars.has(key)) {
+        rootStyle.removeProperty(key);
+        cache.vars.delete(key);
+      }
+    }
+    if (cache.fontSize !== host.fontSize) {
+      cache.fontSize = host.fontSize;
+      if (host.fontSize) rootStyle.setProperty('--gitpane-font-size', host.fontSize);
+      else rootStyle.removeProperty('--gitpane-font-size');
+    }
     const keep = [...doc.body.classList].filter(name => !name.startsWith('vscode-'));
-    doc.body.className = [...keep, ...[...document.body.classList].filter(name => name.startsWith('vscode-'))].join(' ');
+    const nextClass = [...keep, ...host.vscodeClasses].join(' ');
+    if (doc.body.className !== nextClass) doc.body.className = nextClass;
+  }
+  let themeSyncQueued = false;
+  function scheduleThemeSync() {
+    if (themeSyncQueued) return;
+    themeSyncQueued = true;
+    queueMicrotask(() => {
+      themeSyncQueued = false;
+      const host = readHostTheme();
+      for (const frame of Object.values(frames)) syncTheme(frame, host);
+    });
   }
   for (const frame of Object.values(frames)) {
     frame.addEventListener('load', () => syncTheme(frame));
     frame.srcdoc = frame.dataset.document;
     delete frame.dataset.document;
   }
-  const themeObserver = new MutationObserver(() => { for (const frame of Object.values(frames)) syncTheme(frame); });
+  const themeObserver = new MutationObserver(scheduleThemeSync);
   const themeAttributes = { attributes: true, attributeFilter: ['class', 'style', 'data-vscode-theme-id', 'data-vscode-theme-kind'] };
   themeObserver.observe(document.documentElement, themeAttributes);
   themeObserver.observe(document.body, themeAttributes);
@@ -69,7 +109,7 @@
       splitter.setAttribute('aria-valuenow', String(Math.round(sizes[index] * 100)));
     });
   }
-  function resize(index, delta) {
+  function resize(index, delta, persist = true) {
     const height = panes.reduce((sum, pane) => sum + pane.getBoundingClientRect().height, 0);
     if (!height) return;
     const total = sizes[index] + sizes[index + 1];
@@ -78,7 +118,7 @@
     sizes[index] = next;
     sizes[index + 1] = total - next;
     render();
-    save('paneSizes', sizes);
+    if (persist) save('paneSizes', sizes);
   }
   splitters.forEach((splitter, index) => {
     splitter.addEventListener('pointerdown', event => {
@@ -86,8 +126,19 @@
       event.preventDefault();
       splitter.setPointerCapture(event.pointerId);
       let previous = event.clientY;
-      const move = next => { resize(index, next.clientY - previous); previous = next.clientY; };
-      const stop = () => { splitter.removeEventListener('pointermove', move); splitter.removeEventListener('pointerup', stop); splitter.removeEventListener('pointercancel', stop); };
+      let moved = false;
+      const move = next => {
+        if (next.clientY === previous) return;
+        moved = true;
+        resize(index, next.clientY - previous, false);
+        previous = next.clientY;
+      };
+      const stop = () => {
+        splitter.removeEventListener('pointermove', move);
+        splitter.removeEventListener('pointerup', stop);
+        splitter.removeEventListener('pointercancel', stop);
+        if (moved) save('paneSizes', sizes);
+      };
       splitter.addEventListener('pointermove', move);
       splitter.addEventListener('pointerup', stop);
       splitter.addEventListener('pointercancel', stop);

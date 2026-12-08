@@ -338,20 +338,16 @@ fn process(
         "repo_identity_validate" => {
             let input: RepositoryIdentityRequest = params(request.params)?;
             let expected = &input.expected_repo_identity;
-            if expected.len() != 64
-                || !expected
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            {
+            if !crate::hash::is_sha256_hex(expected) {
                 return Err(BridgeError::new(
                     "invalid_request",
                     "Invalid repository identity.",
                 ));
             }
-            let repo = scope.repository(&input.repo)?;
-            let first = changes::RepositoryIdentity::read(&repo)?;
-            let current_path = scope.repository(&input.repo)?;
-            let current = changes::RepositoryIdentity::read(&current_path)?;
+            let (repo, opened) = scope.repository_open(&input.repo)?;
+            let first = changes::RepositoryIdentity::read_opened(&repo, &opened)?;
+            let (current_path, current_opened) = scope.repository_open(&input.repo)?;
+            let current = changes::RepositoryIdentity::read_opened(&current_path, &current_opened)?;
             Ok(
                 json!({"valid": current_path == repo && first == current && current.fingerprint()? == *expected}),
             )
@@ -401,9 +397,10 @@ fn process(
         }
         "status" => {
             let input: StatusRequest = params(request.params)?;
-            let repo = scope.repository(&input.repo)?;
-            let mut result = status::query(
+            let (repo, repository) = scope.repository_open(&input.repo)?;
+            let mut result = status::query_opened(
                 &repo,
+                &repository,
                 scope,
                 sub_cfg,
                 input.include_worktrees,
@@ -411,20 +408,18 @@ fn process(
                 &input.watched_paths,
             )?;
             let external = if input.include_worktrees && input.include_external_worktrees {
-                let identity = changes::RepositoryIdentity::read(&repo)?;
-                if result["repo_identity"].as_str() != Some(identity.fingerprint()?.as_str()) {
+                let identity = changes::RepositoryIdentity::read_opened(&repo, &repository)?;
+                let anchor_identity = identity.fingerprint()?;
+                if result["repo_identity"].as_str() != Some(anchor_identity.as_str()) {
                     return Err(BridgeError::new(
                         "stale_target",
                         "Repository changed while collecting worktrees",
                     ));
                 }
-                let repository = git2::Repository::open(&repo)
-                    .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
                 let mut paths = worktree_plan::external::list(scope, &repository)?;
                 // Keep a large worktree list from monopolizing the bridge on every poll.
                 // Entries beyond this limit can still be inspected explicitly.
                 const MAX_EXTERNAL_SUMMARIES: usize = 8;
-                let anchor_identity = identity.fingerprint()?;
                 for (index, item) in paths.iter_mut().enumerate() {
                     if !item["status_error"].is_null() {
                         continue;
@@ -434,20 +429,33 @@ fn process(
                         continue;
                     }
                     let summary = (|| {
-                        let selection: worktree_plan::external::Selection = params(json!({
-                            "repo": repo,
-                            "path": item["path"],
-                            "expected_repo_identity": anchor_identity,
-                            "expected_worktree_identity": item["identity"],
-                        }))?;
                         let path = PathBuf::from(item["path"].as_str().ok_or_else(|| {
                             BridgeError::new("repository_error", "Invalid worktree path")
                         })?);
+                        let worktree_identity = item["identity"]
+                            .as_str()
+                            .ok_or_else(|| {
+                                BridgeError::new("repository_error", "Invalid worktree identity")
+                            })?
+                            .to_owned();
+                        let selection = worktree_plan::external::Selection::new(
+                            repo.clone(),
+                            path.clone(),
+                            anchor_identity.clone(),
+                            worktree_identity,
+                        );
                         let temporary =
                             worktree_plan::external::read_scope(scope, &selection, &path)?;
-                        let canonical = temporary.repository(&path)?;
-                        let mut summary =
-                            status::query(&canonical, &temporary, sub_cfg, false, true, &[])?;
+                        let (canonical, wt_repo) = temporary.repository_open(&path)?;
+                        let mut summary = status::query_opened(
+                            &canonical,
+                            &wt_repo,
+                            &temporary,
+                            sub_cfg,
+                            false,
+                            true,
+                            &[],
+                        )?;
                         match worktree_plan::external_submodules::collect(
                             &temporary, &canonical, sub_cfg,
                         ) {
@@ -464,8 +472,9 @@ fn process(
                         Err(error) => item["status_error"] = json!(error.message),
                     }
                 }
-                if scope.repository(&repo)? != repo
-                    || changes::RepositoryIdentity::read(&repo)? != identity
+                let (rechecked_path, rechecked_repo) = scope.repository_open(&repo)?;
+                if rechecked_path != repo
+                    || changes::RepositoryIdentity::read_opened(&repo, &rechecked_repo)? != identity
                 {
                     return Err(BridgeError::new(
                         "stale_target",
@@ -477,7 +486,6 @@ fn process(
                 Vec::new()
             };
             result["external_worktrees"] = json!(external);
-            scope.repository(&repo)?;
             Ok(result)
         }
         "submodule_inspect" => submodule::inspect(scope, params(request.params)?, sub_cfg),

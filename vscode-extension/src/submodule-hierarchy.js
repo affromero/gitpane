@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const { relativeFile } = require('./change-pager');
+const { isSha256Hex } = require('./shared');
 
 // VS Code's metadata identifies candidates only. The backend verifies the
 // registration, gitlink, repository identities, and workspace boundary.
@@ -36,19 +37,32 @@ class SubmoduleHierarchy {
     if (typeof tree.backend.validateSubmodulePin !== 'function') return;
     const view = tree.workspaceView();
     const records = view.records;
-    const edges = new Map();
-    let error;
+    const identify = view.identify || (value => tree.directoryIdentity(value));
+    const byIdentity = view.byIdentity || new Map(records.map(record => [
+      `${record.identity.path}\0${record.identity.dev}\0${record.identity.ino}`, record
+    ]));
+    const candidates = [];
     for (const parent of records) {
       const paths = parent.repo.state?.submodules;
       const parentIdentity = parent.status?.repo_identity;
-      if (!Array.isArray(paths) || !/^[a-f0-9]{64}$/.test(parentIdentity || '')) continue;
+      if (!Array.isArray(paths) || !isSha256Hex(parentIdentity)) continue;
       for (const item of paths) {
         const relative = item?.path;
         if (!relativeFile(relative)) continue;
-        const expected = tree.directoryIdentity(path.join(parent.identity.path, ...relative.split('/')));
-        const child = records.find(record => expected && record.identity.path === expected.path &&
-          record.identity.dev === expected.dev && record.identity.ino === expected.ino);
-        if (!child || child.explicit || child === parent || !/^[a-f0-9]{64}$/.test(child.status?.repo_identity || '')) continue;
+        const expected = identify(path.join(parent.identity.path, ...relative.split('/')));
+        const child = expected && byIdentity.get(`${expected.path}\0${expected.dev}\0${expected.ino}`);
+        if (!child || child.explicit || child === parent || !isSha256Hex(child.status?.repo_identity)) continue;
+        candidates.push({ parent, parentIdentity, relative, child });
+      }
+    }
+    const results = new Array(candidates.length);
+    let next = 0;
+    let aborted = false;
+    let error;
+    const worker = async () => {
+      while (!aborted && next < candidates.length && generation === this.generation && !tree.disposed) {
+        const index = next++;
+        const { parent, parentIdentity, relative, child } = candidates[index];
         const parentToken = tree.repositoryToken(parent.repo);
         const childToken = tree.repositoryToken(child.repo);
         const parentRevision = tree.contentRevision(parent.repo);
@@ -62,7 +76,7 @@ class SubmoduleHierarchy {
         try {
           const result = await tree.backend.validateSubmodulePin(parent.identity.path, [{ path: relative,
             parent_identity: parentIdentity, child_identity: child.status.repo_identity }]);
-          if (generation !== this.generation || !unchanged()) return;
+          if (aborted || generation !== this.generation || !unchanged()) { aborted = true; return; }
           const roots = result?.repos;
           const actualParent = Array.isArray(roots) && roots.length === 2 && tree.directoryIdentity(roots[0]);
           const actualChild = Array.isArray(roots) && roots.length === 2 && tree.directoryIdentity(roots[1]);
@@ -71,16 +85,21 @@ class SubmoduleHierarchy {
               actualChild.dev !== child.identity.dev || actualChild.ino !== child.identity.ino) {
             throw new Error('Gitpane returned invalid submodule hierarchy details.');
           }
-          if (!edges.has(child.key)) edges.set(child.key, { parent: parent.key, current });
+          results[index] = { childKey: child.key, edge: { parent: parent.key, current } };
         } catch (failure) {
-          if (generation !== this.generation || !unchanged()) return;
+          if (aborted || generation !== this.generation || !unchanged()) { aborted = true; return; }
           if (!['stale_target', 'outside_workspace', 'invalid_request'].includes(failure.code)) {
             error = `Could not verify submodule hierarchy: ${failure.message}`;
           }
         }
       }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, worker));
+    if (aborted || generation !== this.generation || tree.disposed) return;
+    const edges = new Map();
+    for (const item of results) {
+      if (item && !edges.has(item.childKey)) edges.set(item.childKey, item.edge);
     }
-    if (generation !== this.generation || tree.disposed) return;
     this.edges = edges;
     this.error = error;
   }

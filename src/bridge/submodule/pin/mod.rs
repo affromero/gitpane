@@ -36,10 +36,7 @@ pub(in crate::bridge) struct DiscoverRequest {
 }
 
 fn valid_identity(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    crate::hash::is_sha256_hex(value)
 }
 
 fn stale() -> BridgeError {

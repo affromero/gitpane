@@ -2,7 +2,7 @@ use color_eyre::Result;
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -37,11 +37,11 @@ use crate::tui::Tui;
 use crate::watcher::RepoWatcher;
 
 mod actions;
-mod actions_extra;
 mod commit;
 mod config_sync;
 mod fetch_diagnostics;
 mod github;
+mod guards;
 mod input;
 mod launch;
 mod render;
@@ -52,30 +52,11 @@ mod stash;
 mod tests;
 pub(crate) mod workflow;
 
-#[derive(Default)]
-struct WatcherSlot {
-    requested: u64,
-    current: Option<(u64, RepoWatcher)>,
-    build: Arc<Mutex<()>>,
-}
-
-impl WatcherSlot {
-    fn request(&mut self) -> u64 {
-        self.requested = self
-            .requested
-            .checked_add(1)
-            .expect("watcher generation exhausted");
-        self.requested
-    }
-
-    fn install(&mut self, generation: u64, watcher: RepoWatcher) -> bool {
-        if generation != self.requested {
-            return false;
-        }
-        self.current = Some((generation, watcher));
-        true
-    }
-}
+pub(crate) use guards::mutating_git_ops;
+use guards::{
+    GitOpGuard, MUTATING_GIT_OPS, StatusGuard, WatcherSlot, WorktreeRefreshGuard, emit_osc52_copy,
+    first_stderr_line,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FocusPanel {
@@ -116,88 +97,6 @@ impl From<crate::config::RepoSort> for SortOrder {
             crate::config::RepoSort::Alphabetical => Self::Alphabetical,
             crate::config::RepoSort::Reverse => Self::ReverseAlphabetical,
             crate::config::RepoSort::Dirty => Self::DirtyFirst,
-        }
-    }
-}
-
-/// RAII guard that sends `StatusQueryDone` if the spawned task exits
-/// without sending a completion message (e.g., on panic). The guard's
-/// `Drop` uses `UnboundedSender::send` which is non-blocking, so it
-/// is safe to call from a synchronous `Drop`.
-struct StatusGuard {
-    id: RepoId,
-    tx: UnboundedSender<Action>,
-    completed: bool,
-}
-
-impl StatusGuard {
-    fn new(id: RepoId, tx: UnboundedSender<Action>) -> Self {
-        Self {
-            id,
-            tx,
-            completed: false,
-        }
-    }
-
-    /// Mark the guard as completed so `Drop` won't send cleanup.
-    /// Consumes self to prevent accidental reuse.
-    fn complete(mut self) {
-        self.completed = true;
-    }
-}
-
-impl Drop for StatusGuard {
-    fn drop(&mut self) {
-        if !self.completed {
-            let _ = self.tx.send(Action::StatusQueryDone(self.id.clone()));
-        }
-    }
-}
-
-/// RAII guard for git operations (push/pull/submodule) that set `git_op = true`.
-/// If the spawned task panics without sending `GitOpComplete` or `RefreshRepo`,
-/// the guard sends `RefreshRepo` to trigger a status query that clears `git_op`.
-struct GitOpGuard {
-    id: RepoId,
-    tx: UnboundedSender<Action>,
-    completed: bool,
-}
-
-/// In-flight mutating git operations (pull/push/submodule/custom ops)
-/// across the whole process — one count per live [`GitOpGuard`]. Quit waits
-/// for this to reach zero: exiting would close the children's piped
-/// stdout/stderr and SIGPIPE a `git pull` mid-merge (see `main.rs`).
-/// Read-only status queries are not counted here; their in-flight `git fetch`
-/// groups are instead killed on shutdown (see `kill_in_flight_git_ops`).
-static MUTATING_GIT_OPS: AtomicUsize = AtomicUsize::new(0);
-
-/// Number of in-flight mutating git operations. `main` consults this on the
-/// panic path to give running git children a bounded window before shutdown
-/// closes their pipes.
-pub(crate) fn mutating_git_ops() -> usize {
-    MUTATING_GIT_OPS.load(Ordering::SeqCst)
-}
-
-impl GitOpGuard {
-    fn new(id: RepoId, tx: UnboundedSender<Action>) -> Self {
-        MUTATING_GIT_OPS.fetch_add(1, Ordering::SeqCst);
-        Self {
-            id,
-            tx,
-            completed: false,
-        }
-    }
-
-    fn complete(mut self) {
-        self.completed = true;
-    }
-}
-
-impl Drop for GitOpGuard {
-    fn drop(&mut self) {
-        MUTATING_GIT_OPS.fetch_sub(1, Ordering::SeqCst);
-        if !self.completed {
-            let _ = self.tx.send(Action::RefreshRepo(self.id.clone()));
         }
     }
 }
@@ -281,7 +180,9 @@ pub(crate) struct App {
     poll_semaphore: Arc<tokio::sync::Semaphore>,
     /// Repos with an in-flight status query (prevents duplicate spawns)
     pending_status: HashSet<RepoId>,
-    /// Repos that changed while a status query was in-flight (re-queued on completion)
+    /// In-flight mutating git operations per repo (pull, push, commit, worktree, file ops)
+    active_git_ops: HashMap<RepoId, usize>,
+    /// Repos that changed while a status query or mutating op was in-flight (re-queued on completion)
     dirty_repos: HashSet<RepoId>,
     /// Last time a status query finished per repo.
     last_refresh: HashMap<RepoId, Instant>,
@@ -325,6 +226,8 @@ struct ActiveWorktree {
     repo_id: RepoId,
     display_name: String,
     submodules: Vec<crate::git::status::SubmoduleInfo>,
+    last_status: Option<RepoStatus>,
+    refresh_in_flight: bool,
 }
 
 /// A launch (`open`/`review`) parked while the placement picker is open, so it
@@ -478,6 +381,7 @@ impl App {
             fetch_diagnostics: None,
             poll_semaphore,
             pending_status: HashSet::new(),
+            active_git_ops: HashMap::new(),
             dirty_repos: HashSet::new(),
             last_refresh: HashMap::new(),
             refresh_scheduled: HashSet::new(),
@@ -597,14 +501,14 @@ impl App {
         // Request and installation use the same lock, so an older build can
         // never replace watches requested for a newer membership snapshot.
         let (generation, build) = {
-            let mut slot = slot.lock().unwrap();
+            let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
             (slot.request(), Arc::clone(&slot.build))
         };
         let repo_count = repo_paths.len();
         tokio::task::spawn_blocking(move || {
             // Keep at most one replacement alive alongside the current watcher.
-            let _build = build.lock().unwrap();
-            if slot.lock().unwrap().requested != generation {
+            let _build = build.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.lock().unwrap_or_else(|e| e.into_inner()).requested != generation {
                 return;
             }
             let started = std::time::Instant::now();
@@ -617,7 +521,11 @@ impl App {
                 watch_worktree_dirs,
             ) {
                 Ok(w) => {
-                    if !slot.lock().unwrap().install(generation, w) {
+                    if !slot
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .install(generation, w)
+                    {
                         return;
                     }
                     tracing::info!(
@@ -652,7 +560,7 @@ impl App {
         // parent row over it (a submodule is opened with the parent row still
         // selected, so the selected row is not the active target).
         if self.active_worktree.is_some() {
-            self.refresh_active_worktree();
+            self.refresh_active_worktree(false);
             return;
         }
         if let Some(idx) = self.repo_list.selected_index()
@@ -697,8 +605,42 @@ impl App {
         self.theme_picker.set_theme(theme.clone());
         self.picker.set_theme(theme);
     }
+    fn has_active_git_op(&self, id: &RepoId) -> bool {
+        self.active_git_ops.get(id).copied().unwrap_or(0) > 0
+    }
+
+    fn begin_git_op(&mut self, id: &RepoId) -> GitOpGuard {
+        *self.active_git_ops.entry(id.clone()).or_insert(0) += 1;
+        if let Some(idx) = self.repo_list.resolve_index(id) {
+            self.repo_list.repos[idx].git_op = true;
+        }
+        GitOpGuard::new(id.clone(), self.action_tx.clone())
+    }
+
+    fn finish_git_op(&mut self, id: &RepoId) {
+        let still_active = match self.active_git_ops.get_mut(id) {
+            Some(count) if *count > 1 => {
+                *count -= 1;
+                true
+            }
+            Some(_) => {
+                self.active_git_ops.remove(id);
+                false
+            }
+            None => false,
+        };
+        if !still_active {
+            if let Some(idx) = self.repo_list.resolve_index(id) {
+                self.repo_list.repos[idx].git_op = false;
+            }
+            if self.dirty_repos.remove(id) {
+                self.schedule_refresh(id);
+            }
+        }
+    }
+
     fn schedule_refresh(&mut self, id: &RepoId) {
-        if self.pending_status.contains(id) {
+        if self.has_active_git_op(id) || self.pending_status.contains(id) {
             self.dirty_repos.insert(id.clone());
             tracing::debug!("skipping repo {}: already in-flight (marked dirty)", id);
             return;
@@ -788,31 +730,37 @@ impl App {
         self.load_initial_reviews();
 
         loop {
-            // Process events from TUI. While a quit is pending, poll with a
-            // short timeout instead of blocking: the completion that flips
-            // `ready_to_exit` arrives on the action channel, not this event
-            // channel, and a hidden (DeepSleep) pane emits no ticks to wake
-            // the loop otherwise.
-            let event = if self.should_quit {
-                tokio::time::timeout(Duration::from_millis(200), tui.event_rx.recv())
-                    .await
-                    .unwrap_or(None)
-            } else {
-                tui.event_rx.recv().await
-            };
-            if let Some(event) = event {
-                self.handle_event(event)?;
+            let mut dirty = false;
+            tokio::select! {
+                maybe_event = tui.event_rx.recv() => {
+                    let Some(event) = maybe_event else { break };
+                    dirty |= Self::event_marks_dirty(&event);
+                    self.handle_event(event)?;
+                }
+                maybe_action = self.action_rx.recv() => {
+                    let Some(action) = maybe_action else { break };
+                    dirty |= self.dispatch_batched_action(action, &mut tui)?;
+                }
             }
 
-            // Process actions. Rendering is decided *after* the drain, from
-            // what was actually consumed — deciding beforehand (the old
-            // `is_empty` peek in the Tick handler) raced with async results
-            // arriving mid-drain, which were then applied but never drawn.
-            let mut dirty = false;
-            while let Ok(action) = self.action_rx.try_recv() {
-                dirty |= !matches!(action, Action::Tick | Action::Render);
-                self.handle_action(action, &mut tui)?;
+            // Drain any additional ready events and actions so bursts coalesce
+            // into a single render pass instead of drawing per item.
+            loop {
+                let mut progressed = false;
+                while let Ok(event) = tui.event_rx.try_recv() {
+                    progressed = true;
+                    dirty |= Self::event_marks_dirty(&event);
+                    self.handle_event(event)?;
+                }
+                while let Ok(action) = self.action_rx.try_recv() {
+                    progressed = true;
+                    dirty |= self.dispatch_batched_action(action, &mut tui)?;
+                }
+                if !progressed {
+                    break;
+                }
             }
+
             if dirty {
                 self.handle_action(Action::Render, &mut tui)?;
             }
@@ -823,6 +771,23 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    fn event_marks_dirty(event: &Event) -> bool {
+        match event {
+            Event::Init | Event::Key(_) | Event::Paste(_) | Event::Resize(_, _) => true,
+            Event::Mouse(mouse) => mouse.kind != crossterm::event::MouseEventKind::Moved,
+            _ => false,
+        }
+    }
+
+    fn dispatch_batched_action(&mut self, action: Action, tui: &mut Tui) -> Result<bool> {
+        if matches!(action, Action::Render) {
+            return Ok(true);
+        }
+        let dirty = !matches!(action, Action::Tick | Action::PollLocal | Action::PollFetch);
+        self.handle_action(action, tui)?;
+        Ok(dirty)
     }
 
     /// Whether the run loop may exit now. Quitting waits for in-flight
@@ -838,9 +803,6 @@ impl App {
     /// feed events directly and assert on the resulting action stream.
     fn handle_event(&mut self, event: Event) -> Result<()> {
         match event {
-            Event::Quit => {
-                self.action_tx.send(Action::Quit)?;
-            }
             // A terminal signal quits at once rather than through
             // `Action::Quit`, which waits for in-flight git operations and
             // invites a second press. Nobody is going to press it: the process
@@ -860,9 +822,6 @@ impl App {
                 // Housekeeping only; the run loop renders after the drain
                 // whenever this tick flushed substantive background work.
                 self.action_tx.send(Action::Tick)?;
-            }
-            Event::Render => {
-                self.action_tx.send(Action::Render)?;
             }
             Event::Key(key) => {
                 self.handle_key_event(key)?;
@@ -955,29 +914,4 @@ impl App {
         }
         Ok(())
     }
-}
-
-/// Simple base64 encoder for OSC 52 clipboard
-fn base64_encode(data: &[u8]) -> String {
-    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::new();
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        result.push(CHARS[(n >> 18 & 0x3f) as usize] as char);
-        result.push(CHARS[(n >> 12 & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            result.push(CHARS[(n >> 6 & 0x3f) as usize] as char);
-        } else {
-            result.push('=');
-        }
-        if chunk.len() > 2 {
-            result.push(CHARS[(n & 0x3f) as usize] as char);
-        } else {
-            result.push('=');
-        }
-    }
-    result
 }

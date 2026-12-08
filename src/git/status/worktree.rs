@@ -6,6 +6,117 @@ use std::path::Path;
 use super::change_summary::{ChangeSummary, collect_change_summary};
 use super::{DefaultBranchLag, WorktreeEntry, default_branch_names};
 
+/// Resolved remote default branch ref reused across linked worktrees.
+pub(super) struct DefaultBranchRef {
+    ref_name: Vec<u8>,
+    branch: String,
+    short_branch: String,
+    oid: git2::Oid,
+}
+
+pub(super) fn resolve_default_branch_ref(repo: &Repository) -> Option<DefaultBranchRef> {
+    let (branch, short_branch) = default_branch_names(repo)?;
+    let reference = repo
+        .find_reference(&format!("refs/remotes/{branch}"))
+        .ok()?
+        .resolve()
+        .ok()?;
+    Some(DefaultBranchRef {
+        ref_name: reference.name_bytes().to_vec(),
+        branch,
+        short_branch,
+        oid: reference.target()?,
+    })
+}
+
+pub(super) struct HeadSyncInfo {
+    pub(super) branch: String,
+    pub(super) head_oid: Option<String>,
+    pub(super) ahead: usize,
+    pub(super) behind: usize,
+    pub(super) default_branch_lag: Option<DefaultBranchLag>,
+    pub(super) base_branch_lag: Option<Box<DefaultBranchLag>>,
+}
+
+/// Resolve HEAD, ahead/behind, and optional worktree lags in a single pass
+/// over `repo.head()` and its upstream branch.
+pub(super) fn collect_head_sync_info(
+    repo: &Repository,
+    compute_lags: bool,
+    shared_default: Option<&DefaultBranchRef>,
+) -> HeadSyncInfo {
+    let Ok(head) = repo.head() else {
+        return HeadSyncInfo {
+            branch: "(no branch)".to_string(),
+            head_oid: None,
+            ahead: 0,
+            behind: 0,
+            default_branch_lag: None,
+            base_branch_lag: None,
+        };
+    };
+    let target = head.target();
+    let head_oid = target
+        .or_else(|| head.peel_to_commit().ok().map(|commit| commit.id()))
+        .map(|oid| oid.to_string());
+    let branch_name = head.shorthand().unwrap_or("HEAD").to_string();
+
+    if !head.is_branch() {
+        return HeadSyncInfo {
+            branch: branch_name,
+            head_oid,
+            ahead: 0,
+            behind: 0,
+            default_branch_lag: None,
+            base_branch_lag: None,
+        };
+    }
+    let Some(local_oid) = target else {
+        return HeadSyncInfo {
+            branch: branch_name,
+            head_oid,
+            ahead: 0,
+            behind: 0,
+            default_branch_lag: None,
+            base_branch_lag: None,
+        };
+    };
+
+    let upstream = repo
+        .find_branch(&branch_name, git2::BranchType::Local)
+        .ok()
+        .and_then(|local| local.upstream().ok())
+        .and_then(|upstream| upstream.get().resolve().ok());
+
+    let (ahead, behind) = if let Some(upstream_oid) = upstream.as_ref().and_then(|u| u.target()) {
+        repo.graph_ahead_behind(local_oid, upstream_oid)
+            .unwrap_or((0, 0))
+    } else {
+        ahead_against_remote_tips(repo, local_oid)
+    };
+
+    let (default_branch_lag, base_branch_lag) = if compute_lags {
+        compute_branch_lags(
+            repo,
+            &branch_name,
+            local_oid,
+            upstream.as_ref(),
+            shared_default,
+        )
+    } else {
+        (None, None)
+    };
+
+    HeadSyncInfo {
+        branch: branch_name,
+        head_oid,
+        ahead,
+        behind,
+        default_branch_lag,
+        base_branch_lag,
+    }
+}
+
 /// Collect details for each linked worktree using the git2 API.
 /// Mirrors the pattern in `git/graph.rs::collect_worktree_branches`.
 pub(super) fn collect_worktree_info(
@@ -18,7 +129,12 @@ pub(super) fn collect_worktree_info(
         Err(error) if allow_worktree.is_some() => return Err(error.into()),
         Err(_) => return Ok(Vec::new()),
     };
-    let mut entries = Vec::new();
+    if wt_names.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Linked worktrees share the parent's `refs/remotes/*`; resolve default once.
+    let shared_default = resolve_default_branch_ref(repo);
+    let mut entries = Vec::with_capacity(wt_names.len());
     for i in 0..wt_names.len() {
         let name = match wt_names.get(i) {
             Ok(Some(n)) => n,
@@ -42,12 +158,7 @@ pub(super) fn collect_worktree_info(
             Err(error) if allow_worktree.is_some() => return Err(error.into()),
             Err(_) => continue,
         };
-        let branch = match wt_repo.head() {
-            Ok(head) => head.shorthand().unwrap_or("HEAD").to_string(),
-            Err(_) => "(no branch)".to_string(),
-        };
-        let (ahead, behind) = compute_ahead_behind(&wt_repo);
-        let (default_branch_lag, base_branch_lag) = worktree_branch_lags(&wt_repo);
+        let sync = collect_head_sync_info(&wt_repo, true, shared_default.as_ref());
         let summary = match collect_change_summary(
             &wt_repo,
             &wt_path,
@@ -72,13 +183,13 @@ pub(super) fn collect_worktree_info(
         entries.push(WorktreeEntry {
             name: name.to_string(),
             path: wt_path,
-            branch,
-            ahead,
-            behind,
-            default_branch_lag,
-            base_branch_lag,
+            branch: sync.branch,
+            ahead: sync.ahead,
+            behind: sync.behind,
+            default_branch_lag: sync.default_branch_lag,
+            base_branch_lag: sync.base_branch_lag,
             is_dirty: summary.is_dirty,
-            file_count: summary.files.len(),
+            file_count: summary.file_count_lower_bound,
             has_dirty_submodules: summary.has_dirty_submodules,
             has_unpushed_submodules: summary.has_unpushed_submodules,
             checkout_submodules: summary.checkout_submodules,
@@ -110,6 +221,8 @@ pub(super) fn fetch_remote_silent(path: &Path) -> bool {
     let mut cmd = crate::git::process::git_command(path);
     cmd.arg("fetch")
         .arg("--quiet")
+        .stdin(std::process::Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     // `spawn_killable` puts the child in its own process group and registers
@@ -142,41 +255,26 @@ pub(super) fn fetch_remote_silent(path: &Path) -> bool {
     result
 }
 
-pub(super) fn worktree_branch_lags(
+fn compute_branch_lags(
     repo: &Repository,
+    name: &str,
+    oid: git2::Oid,
+    upstream: Option<&git2::Reference<'_>>,
+    shared_default: Option<&DefaultBranchRef>,
 ) -> (Option<DefaultBranchLag>, Option<Box<DefaultBranchLag>>) {
-    let Ok(head) = repo.head() else {
-        return (None, None);
+    let owned_default;
+    let default = match shared_default {
+        Some(default) => Some(default),
+        None => {
+            owned_default = resolve_default_branch_ref(repo);
+            owned_default.as_ref()
+        }
     };
-    let Some((name, oid)) = head
-        .shorthand()
-        .ok()
-        .zip(head.target())
-        .filter(|_| head.is_branch())
-    else {
-        return (None, None);
-    };
-    let upstream = repo
-        .find_branch(name, git2::BranchType::Local)
-        .ok()
-        .and_then(|local| local.upstream().ok())
-        .and_then(|upstream| upstream.get().resolve().ok());
-    let default = default_branch_names(repo).and_then(|(branch, short)| {
-        let reference = repo
-            .find_reference(&format!("refs/remotes/{branch}"))
-            .ok()?
-            .resolve()
-            .ok()?;
-        Some((reference, branch, short))
-    });
-    let lag = |target: &git2::Reference<'_>, branch: String, short_branch: String| {
-        if upstream
-            .as_ref()
-            .is_some_and(|upstream| upstream.name_bytes() == target.name_bytes())
-        {
+    let lag = |target_name: &[u8], target_oid: git2::Oid, branch: String, short_branch: String| {
+        if upstream.is_some_and(|upstream| upstream.name_bytes() == target_name) {
             return None;
         }
-        let (_, behind) = repo.graph_ahead_behind(oid, target.target()?).ok()?;
+        let (_, behind) = repo.graph_ahead_behind(oid, target_oid).ok()?;
         (behind > 0).then_some(DefaultBranchLag {
             branch,
             short_branch,
@@ -191,16 +289,25 @@ pub(super) fn worktree_branch_lags(
         base.strip_prefix("refs/remotes/")?;
         let reference = repo.find_reference(&base).ok()?.resolve().ok()?;
         let branch = reference.name().ok()?.strip_prefix("refs/remotes/")?;
-        if default
-            .as_ref()
-            .is_some_and(|(target, _, _)| target.name_bytes() == reference.name_bytes())
-        {
+        if default.is_some_and(|target| target.ref_name.as_slice() == reference.name_bytes()) {
             return None;
         }
-        lag(&reference, branch.to_owned(), branch.to_owned())
+        lag(
+            reference.name_bytes(),
+            reference.target()?,
+            branch.to_owned(),
+            branch.to_owned(),
+        )
     })();
     (
-        default.and_then(|(target, branch, short)| lag(&target, branch, short)),
+        default.and_then(|target| {
+            lag(
+                &target.ref_name,
+                target.oid,
+                target.branch.clone(),
+                target.short_branch.clone(),
+            )
+        }),
         configured.map(Box::new),
     )
 }
@@ -221,6 +328,9 @@ pub(super) fn compute_ahead_behind(repo: &Repository) -> (usize, usize) {
         Ok(h) => h,
         Err(_) => return (0, 0),
     };
+    if !head.is_branch() {
+        return (0, 0);
+    }
 
     let local_oid = match head.target() {
         Some(oid) => oid,
@@ -228,11 +338,11 @@ pub(super) fn compute_ahead_behind(repo: &Repository) -> (usize, usize) {
     };
 
     let branch_name = match head.shorthand() {
-        Ok(name) => name.to_string(),
+        Ok(name) => name,
         Err(_) => return (0, 0),
     };
 
-    let branch = match repo.find_branch(&branch_name, git2::BranchType::Local) {
+    let branch = match repo.find_branch(branch_name, git2::BranchType::Local) {
         Ok(b) => b,
         Err(_) => return (0, 0),
     };

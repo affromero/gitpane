@@ -1,8 +1,8 @@
+use super::super::*;
 use super::test_support::{
     add_commit_on_head, commit_index, init_repo_with_submodule, init_temp_repo,
     stage_submodule_pointer,
 };
-use super::*;
 
 #[test]
 fn staged_and_working_gitlink_changes_are_independent() {
@@ -163,7 +163,7 @@ fn nested_child_observations_preserve_git_ignore_and_state_rules() {
             ] {
                 let expected = parent.submodule_status("my-sub", ignore).unwrap();
                 let observed =
-                    super::submodule::observe_child(&child, Some(recorded), ignore).unwrap();
+                    super::super::submodule::observe_child(&child, Some(recorded), ignore).unwrap();
                 assert_eq!(
                     observed.status & mask,
                     expected & mask,
@@ -214,7 +214,7 @@ fn working_submodule_records_follow_repository_diff_ignore_configuration() {
                     ignore_dirty: false,
                     warn_unpushed: false,
                 };
-                let mut options = super::change_summary::status_options(true, &config);
+                let mut options = super::super::change_summary::status_options(true, &config);
                 let expected = repo
                     .statuses(Some(&mut options))
                     .unwrap()
@@ -264,7 +264,7 @@ fn compact_gitlink_changes_match_git_after_removal_from_index_or_config() {
                 ignore_dirty: false,
                 warn_unpushed: false,
             };
-            let mut options = super::change_summary::status_options(false, &config);
+            let mut options = super::super::change_summary::status_options(false, &config);
             let expected: Vec<_> = repo
                 .statuses(Some(&mut options))
                 .unwrap()
@@ -278,7 +278,8 @@ fn compact_gitlink_changes_match_git_after_removal_from_index_or_config() {
                         .path()
                         .unwrap()
                         .to_path_buf();
-                    let file = super::change_summary::file_entry(path, entry.status()).unwrap();
+                    let file =
+                        super::super::change_summary::file_entry(path, entry.status()).unwrap();
                     (file.path, file.status, file.staged, file.unstaged)
                 })
                 .collect();

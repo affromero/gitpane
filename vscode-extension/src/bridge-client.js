@@ -3,6 +3,7 @@
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
+const { UTF8_DECODER, isSha256Hex } = require('./shared');
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
@@ -65,7 +66,7 @@ class BridgeClient {
     catch (error) { return Promise.reject(error); }
     const child = this.child;
     if (identities !== undefined && (!Array.isArray(identities) || identities.length !== workspaceRoots.length ||
-      identities.some(token => typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)))) {
+      identities.some(token => !isSha256Hex(token)))) {
       return Promise.reject(new BridgeError('invalid_workspace', 'Workspace identities are unavailable.'));
     }
     if (sources !== undefined && (!Array.isArray(sources) || sources.length !== workspaceRoots.length ||
@@ -455,7 +456,7 @@ class BridgeClient {
       this.parts.push(segment);
       if (newline < 0) return;
       let line;
-      try { line = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(this.parts, this.lineBytes)); }
+      try { line = UTF8_DECODER.decode(Buffer.concat(this.parts, this.lineBytes)); }
       catch {
         this.abort(child, new BridgeError('protocol_error', 'Gitpane service returned invalid UTF-8.'));
         return;

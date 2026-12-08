@@ -7,7 +7,7 @@ use crossterm::{
     },
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use futures::StreamExt;
+use futures_util::StreamExt;
 use ratatui::backend::CrosstermBackend;
 use std::io::{self, Stdout, stdout};
 use std::time::Duration;
@@ -316,11 +316,9 @@ impl Tui {
                     }
                     _ = local_delay, if awake => {
                         let _ = event_tx.send(Event::PollLocal);
-                        let _ = event_tx.send(Event::Render);
                     }
                     _ = fetch_delay, if awake => {
                         let _ = event_tx.send(Event::PollFetch);
-                        let _ = event_tx.send(Event::Render);
                     }
                     Some(Ok(event)) = crossterm_event => {
                         // Any deliberate user event counts as presence for
@@ -341,7 +339,9 @@ impl Tui {
                             CrosstermEvent::Key(key) if key.kind == KeyEventKind::Press => {
                                 let _ = event_tx.send(Event::Key(key));
                             }
-                            CrosstermEvent::Mouse(mouse) => {
+                            CrosstermEvent::Mouse(mouse)
+                                if mouse.kind != crossterm::event::MouseEventKind::Moved =>
+                            {
                                 let _ = event_tx.send(Event::Mouse(mouse));
                             }
                             CrosstermEvent::Paste(text) => {
@@ -358,8 +358,6 @@ impl Tui {
                             }
                             _ => {}
                         }
-                        // Render immediately after any user input
-                        let _ = event_tx.send(Event::Render);
                     }
                 }
             }

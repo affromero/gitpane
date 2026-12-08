@@ -98,7 +98,7 @@ fn actions(config: &Config) -> Vec<Action> {
 }
 
 fn load() -> Result<Config, BridgeError> {
-    Config::load().map_err(|error| BridgeError::new("config_error", error.to_string()))
+    Config::load_read_only().map_err(|error| BridgeError::new("config_error", error.to_string()))
 }
 
 fn selected(config: &Config, id: &str, fingerprint: &str) -> Result<Action, BridgeError> {

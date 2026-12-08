@@ -51,10 +51,10 @@ pub(crate) fn compute_branch_segments(rows: &[GraphRow]) -> Vec<BranchSegment> {
         rows.iter().enumerate().map(|(i, r)| (r.oid, i)).collect();
 
     // Mark main trunk: walk first-parent chain from row 0
-    let mut main_trunk: HashSet<usize> = HashSet::new();
+    let mut main_trunk = vec![false; rows.len()];
     let mut cur = 0usize;
     loop {
-        main_trunk.insert(cur);
+        main_trunk[cur] = true;
         let first_parent = rows[cur].parent_oids.first();
         match first_parent.and_then(|oid| oid_to_idx.get(oid)) {
             Some(&next_idx) => cur = next_idx,
@@ -65,29 +65,28 @@ pub(crate) fn compute_branch_segments(rows: &[GraphRow]) -> Vec<BranchSegment> {
     // Union-Find over non-trunk rows via first-parent links
     let mut uf = UnionFind::new(rows.len());
     for (i, row) in rows.iter().enumerate() {
-        if main_trunk.contains(&i) {
+        if main_trunk[i] {
             continue;
         }
         if let Some(&parent_idx) = row.parent_oids.first().and_then(|oid| oid_to_idx.get(oid))
-            && !main_trunk.contains(&parent_idx)
+            && !main_trunk[parent_idx]
         {
             uf.union(i, parent_idx);
         }
     }
 
-    // Group by union-find root
+    // Group by union-find root (pushing i in 0..rows.len() keeps each group sorted)
     let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
-    for i in 0..rows.len() {
-        if main_trunk.contains(&i) {
+    for (i, &on_trunk) in main_trunk.iter().enumerate() {
+        if on_trunk {
             continue;
         }
         let root = uf.find(i);
         groups.entry(root).or_default().push(i);
     }
 
-    let mut segments: Vec<BranchSegment> = Vec::new();
-    for (_, mut indices) in groups {
-        indices.sort();
+    let mut segments: Vec<BranchSegment> = Vec::with_capacity(groups.len());
+    for (_, indices) in groups {
         let tip_idx = indices[0];
         let tip = &rows[tip_idx];
         let display_name = tip
@@ -114,18 +113,22 @@ pub(crate) fn project_branch_collapses(
     segments: &[BranchSegment],
     collapsed: &HashSet<String>,
 ) -> Vec<GraphRow> {
-    let mut hidden = HashSet::new();
+    let mut hidden = vec![false; rows.len()];
     let mut placeholders = HashMap::new();
     for segment in segments {
         if !collapsed.contains(&segment.id) {
             continue;
         }
-        hidden.extend(segment.row_indices.iter().copied());
+        for &index in &segment.row_indices {
+            if let Some(slot) = hidden.get_mut(index) {
+                *slot = true;
+            }
+        }
         placeholders.insert(segment.row_indices[0], segment);
     }
-    let mut projected = Vec::new();
+    let mut projected = Vec::with_capacity(rows.len());
     for (index, row) in rows.iter().enumerate() {
-        if hidden.contains(&index) {
+        if hidden[index] {
             if let Some(segment) = placeholders.get(&index) {
                 let mut placeholder = row.clone();
                 let count = segment.row_indices.len();

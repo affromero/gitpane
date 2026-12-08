@@ -3,10 +3,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { relativeFile } = require('./change-pager');
+const { cleanQuickPickText: clean, isSha256Hex: token } = require('./shared');
 
 const STATE_KEY = 'gitpane.submodulePins';
 const MAX_PINS = 128;
-const token = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const canonical = value => {
   try { return fs.realpathSync.native(value); } catch { return undefined; }
 };
@@ -38,6 +38,7 @@ class SubmodulePins {
     this.git = git;
     this.state = state;
     this.vscode = vscode;
+    this.customRevalidateInterval = options.revalidateIntervalMs !== undefined;
     this.revalidateIntervalMs = options.revalidateIntervalMs ?? 5000;
     this.restoreDelayMs = options.restoreDelayMs ?? 50;
     this.openTimeoutMs = options.openTimeoutMs ?? 10000;
@@ -131,9 +132,11 @@ class SubmodulePins {
       (existingToken === undefined && this.tree.repositoryRevision(uri) !== revision + 1)) {
       throw new Error('The pinned submodule changed while opening.');
     }
-    const after = await this.validate(pin, root, generation, session);
-    if (!guard() || before.some((value, index) => value !== after[index]) ||
-        !this.tree.isCurrentRepository(found, repoToken)) throw new Error('The pinned submodule changed while opening.');
+    if (existingToken === undefined) {
+      const after = await this.validate(pin, root, generation, session);
+      if (!guard() || before.some((value, index) => value !== after[index]) ||
+          !this.tree.isCurrentRepository(found, repoToken)) throw new Error('The pinned submodule changed while opening.');
+    }
     return { path: target, token: repoToken, repo: found };
   }
 
@@ -220,7 +223,6 @@ class SubmodulePins {
     if (!rootPath || !token(rootIdentity)) throw new Error('Repository status is unavailable. Refresh Gitpane and try again.');
     const current = () => !this.disposed && guard() && generation === this.backend.generation &&
       this.tree.isCurrentRepository(repo, rootToken) && canonical(repo.rootUri.fsPath) === rootPath && this.tree.isPathInWorkspace(rootPath);
-    const clean = value => value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\$\(/g, '＄(');
     const candidates = () => {
       const entries = repo.state?.submodules;
       if (!Array.isArray(entries)) return [];
@@ -346,7 +348,6 @@ class SubmodulePins {
     }
     const version = this.version;
     const generation = this.backend.generation;
-    const clean = value => value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\$\(/g, '＄(');
     const choices = this.pins.map(pin => ({ key: this.key(pin), label: clean(path.basename(pin.chain.at(-1).path)),
       description: clean(`${pin.root} / ${pin.chain.map(link => link.path).join(' / ')}`),
       detail: this.active.has(this.key(pin)) ? 'Remove this pin' : 'Unavailable pin. Remove it from the workspace.' }));
@@ -371,6 +372,20 @@ class SubmodulePins {
       this.signature = undefined;
       this.tree.changed();
     });
+  }
+
+  configureView({ refreshInterval }) {
+    if (this.customRevalidateInterval || !Number.isSafeInteger(refreshInterval) || refreshInterval <= 0 ||
+        this.revalidateIntervalMs === refreshInterval) return;
+    this.revalidateIntervalMs = refreshInterval;
+    if (this.retryTimer !== undefined) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = undefined;
+        this.signature = undefined;
+        this.scheduleRestore();
+      }, this.revalidateIntervalMs);
+    }
   }
 
   setVisible(visible) {
@@ -413,6 +428,8 @@ class SubmodulePins {
       const current = () => !this.disposed && this.visible && !this.interactive && this.visibilityEpoch === epoch &&
         this.restoreEpoch === restoreEpoch && this.version === version;
       (async () => {
+        const previousError = this.error;
+        const previousActive = new Map([...this.active].map(([key, item]) => [key, `${item.path}\0${item.token}`]));
         const errors = [];
         let session;
         try {
@@ -454,7 +471,9 @@ class SubmodulePins {
         } finally { if (session) await session.close(); }
         if (!current()) return;
         this.error = errors.length ? `Could not restore pinned submodule: ${errors.join('; ')}` : undefined;
-        this.tree.changed();
+        const activeChanged = this.active.size !== previousActive.size ||
+          [...this.active].some(([key, item]) => previousActive.get(key) !== `${item.path}\0${item.token}`);
+        if (this.error !== previousError || activeChanged) this.tree.changed();
       })().catch(error => {
         if (current()) { this.error = `Could not restore pinned submodule: ${error.message}`; this.tree.changed(); }
       }).finally(() => {

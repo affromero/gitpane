@@ -32,11 +32,50 @@ function resolveGitExecutable(executable, env) {
   throw new BridgeError('unsupported_git', `VS Code's Git executable could not be resolved: ${executable}`);
 }
 
+let lastGitEnvironment;
+
+function snapshotEnv(source) {
+  const copy = Object.create(null);
+  let count = 0;
+  for (const [name, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    copy[name] = String(value);
+    count++;
+  }
+  return { copy, count };
+}
+
+function matchesEnv(saved, current) {
+  let count = 0;
+  for (const [name, value] of Object.entries(current)) {
+    if (value === undefined) continue;
+    if (saved.copy[name] !== String(value)) return false;
+    count++;
+  }
+  return count === saved.count;
+}
+
+function executableStillAvailable(executable) {
+  try {
+    fs.accessSync(executable, fs.constants.X_OK);
+    return fs.statSync(executable).isFile();
+  } catch { return false; }
+}
+
 function captureGitEnvironment(api) {
   const git = api?.git;
   if (!git || typeof git.path !== 'string' || !git.path ||
       !git.env || typeof git.env !== 'object' || Array.isArray(git.env)) {
     throw new BridgeError('unsupported_git', 'VS Code did not provide the Git executable and environment.');
+  }
+  const isAbsolute = path.isAbsolute(git.path);
+  const cwd = isAbsolute ? undefined : process.cwd();
+  if (lastGitEnvironment && lastGitEnvironment.rawPath === git.path &&
+      lastGitEnvironment.cwd === cwd &&
+      matchesEnv(lastGitEnvironment.processEnv, process.env) &&
+      matchesEnv(lastGitEnvironment.gitEnv, git.env) &&
+      (isAbsolute || executableStillAvailable(lastGitEnvironment.result.executable))) {
+    return lastGitEnvironment.result;
   }
   const merged = { ...process.env, ...git.env }, env = {};
   for (const [name, value] of Object.entries(merged)) {
@@ -46,7 +85,15 @@ function captureGitEnvironment(api) {
   const executable = resolveGitExecutable(git.path, env);
   const entries = Object.entries(env).sort(([first], [second]) => first.localeCompare(second));
   const key = createHash('sha256').update(JSON.stringify([executable, entries])).digest('hex');
-  return { executable, env, key };
+  const result = { executable, env, key };
+  lastGitEnvironment = {
+    rawPath: git.path,
+    cwd,
+    processEnv: snapshotEnv(process.env),
+    gitEnv: snapshotEnv(git.env),
+    result
+  };
+  return result;
 }
 
 class GitContentWorkers {

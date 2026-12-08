@@ -88,6 +88,13 @@ pub(crate) struct Config {
     /// Last accepted local values, used to merge only this instance's edits.
     #[serde(skip)]
     pub(crate) saved_snapshot: Option<toml::Value>,
+    /// True when loaded from the environment (not a test `Config::default()`).
+    #[serde(skip)]
+    pub(crate) loaded_from_env: bool,
+    /// Metadata stamp of the config file last observed on disk so 1 Hz sync
+    /// ticks avoid re-reading and re-parsing an unchanged file.
+    #[serde(skip)]
+    pub(crate) last_disk_stamp: Option<(PathBuf, sync::FileStamp)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -353,6 +360,12 @@ impl Config {
         Self::load_with_env(&RealEnv)
     }
 
+    /// Load configuration for read-only callers (bridge workers, launchers,
+    /// session probes) without resolving themes or building a merge snapshot.
+    pub(crate) fn load_read_only() -> Result<Self> {
+        Self::load_raw(&RealEnv)
+    }
+
     pub fn save(&mut self) -> Result<()> {
         // A test that saves without an explicit target would silently
         // overwrite the developer's real config (this happened: app tests
@@ -374,6 +387,12 @@ impl Config {
     }
 
     pub(crate) fn load_without_theme(env: &dyn ConfigEnv) -> Result<Self> {
+        let mut config = Self::load_raw(env)?;
+        config.saved_snapshot = Some(toml::Value::try_from(&config)?);
+        Ok(config)
+    }
+
+    fn load_raw(env: &dyn ConfigEnv) -> Result<Self> {
         let mut config = match resolve_load(env) {
             LoadResolution::EnvOverride(path) => {
                 let exists = env.file_exists(&path);
@@ -392,6 +411,10 @@ impl Config {
                 };
 
                 config.loaded_path = exists.then(|| path.clone());
+                config.last_disk_stamp = exists
+                    .then(|| std::fs::metadata(&path).ok())
+                    .flatten()
+                    .map(|meta| (path.clone(), sync::FileStamp::from_metadata(&meta)));
                 config.write_target_override = Some(path);
                 config
             }
@@ -399,10 +422,14 @@ impl Config {
                 let mut loaded = None;
                 for path in &paths {
                     if env.file_exists(path) {
+                        let stamp = std::fs::metadata(path)
+                            .ok()
+                            .map(|meta| (path.clone(), sync::FileStamp::from_metadata(&meta)));
                         let contents = std::fs::read_to_string(path)?;
                         let mut config: Config = toml::from_str(&contents)?;
                         config.expand_tildes();
                         config.loaded_path = Some(path.clone());
+                        config.last_disk_stamp = stamp;
                         tracing::info!(path = %path.display(), "loaded config");
                         loaded = Some(config);
                         break;
@@ -415,7 +442,7 @@ impl Config {
             }
         };
 
-        config.saved_snapshot = Some(toml::Value::try_from(&config)?);
+        config.loaded_from_env = true;
         Ok(config)
     }
 
@@ -463,7 +490,11 @@ impl Config {
 
     fn resolve_theme(&mut self, env: &dyn ConfigEnv) {
         let name = self.effective_theme_name().to_string();
-        let dirs = self.theme_dirs(env);
+        let dirs = if matches!(name.as_str(), "default" | "muted") {
+            Vec::new()
+        } else {
+            self.theme_dirs(env)
+        };
 
         match load_theme(&name, &dirs) {
             Ok(theme) => self.theme = theme,
@@ -560,10 +591,15 @@ impl Config {
     }
 }
 
+/// Resolve the user's home directory via `directories`.
+pub(crate) fn home_dir() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
+}
+
 /// Expand a leading `~` to the home directory; other paths pass through.
 fn expand_home(dir: &std::path::Path) -> PathBuf {
-    if let Some(home) = dirs::home_dir()
-        && dir.starts_with("~")
+    if dir.starts_with("~")
+        && let Some(home) = home_dir()
     {
         return home.join(dir.strip_prefix("~").unwrap());
     }

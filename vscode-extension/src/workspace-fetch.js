@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { isSha256Hex } = require('./shared');
 
 class WorkspaceFetch {
   constructor(options) {
@@ -58,7 +59,9 @@ class WorkspaceFetch {
   }
 
   current(target) {
-    return this.backend.generation === target.scopeGeneration && this.tree.fetchTargets().some(item => item.path === target.path && item.guard === target.guard &&
+    if (this.backend.generation !== target.scopeGeneration) return false;
+    if (typeof this.tree.isFetchTargetCurrent === 'function') return this.tree.isFetchTargetCurrent(target);
+    return this.tree.fetchTargets().some(item => item.path === target.path && item.guard === target.guard &&
       item.commonIdentity === target.commonIdentity && item.commonDir === target.commonDir && item.repoIdentity === target.repoIdentity);
   }
 
@@ -113,27 +116,45 @@ class WorkspaceFetch {
       progress?.report({ increment: 100 / targets.length, message: target.path });
     };
     const prepare = async () => {
-      while (next < targets.length && guard()) {
-        const index = next++;
-        const target = targets[index];
-        try {
-          if (!this.current(target)) throw new Error('Repository or workspace changed before fetch.');
-          if (!target.commonIdentity || typeof target.commonDir !== 'string' || !path.isAbsolute(target.commonDir)) {
-            throw new Error('Git common directory is unavailable. Refresh and try again.');
-          }
-          if (typeof target.repoIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(target.repoIdentity)) {
-            throw new Error('Repository identity is unavailable. Update the backend and refresh before fetching.');
-          }
-          const preview = await this.backend.previewFetch(target.path);
-          if (!preview || typeof preview.repo_identity !== 'string' || !/^[a-f0-9]{64}$/.test(preview.repo_identity) ||
-            typeof preview.fetch_token !== 'string' || !/^[a-f0-9]{64}$/.test(preview.fetch_token)) {
-            throw new Error('Gitpane returned an invalid fetch preview. Update the backend and try again.');
-          }
-          if (preview.repo_identity !== target.repoIdentity || !this.current(target)) {
-            throw new Error('Repository or workspace changed before fetch.');
-          }
-          prepared[index] = { target, preview };
-        } catch (error) { recordFailure(target, error); }
+      let session;
+      const canPool = typeof this.backend.openPreviewFetchSession === 'function';
+      try {
+        while (next < targets.length && guard()) {
+          const index = next++;
+          const target = targets[index];
+          try {
+            if (!this.current(target)) throw new Error('Repository or workspace changed before fetch.');
+            if (!target.commonIdentity || typeof target.commonDir !== 'string' || !path.isAbsolute(target.commonDir)) {
+              throw new Error('Git common directory is unavailable. Refresh and try again.');
+            }
+            if (!isSha256Hex(target.repoIdentity)) {
+              throw new Error('Repository identity is unavailable. Update the backend and refresh before fetching.');
+            }
+            let preview;
+            if (canPool) {
+              if (!session) session = await this.backend.openPreviewFetchSession();
+              try { preview = await session.preview(target.path); }
+              catch (error) {
+                if (['service_exited', 'io_error', 'protocol_error', 'timeout', 'disposed'].includes(error?.code)) {
+                  await session.close().catch(() => {});
+                  session = undefined;
+                }
+                throw error;
+              }
+            } else {
+              preview = await this.backend.previewFetch(target.path);
+            }
+            if (!preview || !isSha256Hex(preview.repo_identity) || !isSha256Hex(preview.fetch_token)) {
+              throw new Error('Gitpane returned an invalid fetch preview. Update the backend and try again.');
+            }
+            if (preview.repo_identity !== target.repoIdentity || !this.current(target)) {
+              throw new Error('Repository or workspace changed before fetch.');
+            }
+            prepared[index] = { target, preview };
+          } catch (error) { recordFailure(target, error); }
+        }
+      } finally {
+        if (session) await session.close().catch(() => {});
       }
     };
     await Promise.all(Array.from({ length: Math.min(3, targets.length) }, prepare));

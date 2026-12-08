@@ -114,7 +114,7 @@ impl ListFilter {
     /// Position (0-based) of an underlying index within the matches, if it
     /// currently matches.
     pub fn position_of(&self, idx: usize) -> Option<usize> {
-        self.matches().iter().position(|&m| m == idx)
+        self.matches.binary_search(&idx).ok()
     }
 
     pub fn selected_match(&self, selected: Option<usize>) -> Option<usize> {
@@ -146,14 +146,28 @@ pub(crate) fn highlight_matches<'a>(
     base: Style,
     match_style: Style,
 ) -> Vec<Span<'a>> {
+    if query.is_empty() {
+        return vec![Span::styled(text, base)];
+    }
     let q = query.to_lowercase();
-    if q.is_empty() {
+    highlight_matches_lower(text, &q, base, match_style)
+}
+
+/// Like [`highlight_matches`], taking a pre-lowercased query so callers rendering
+/// many rows avoid lowercasing the query per row.
+pub(crate) fn highlight_matches_lower<'a>(
+    text: &'a str,
+    query_lower: &str,
+    base: Style,
+    match_style: Style,
+) -> Vec<Span<'a>> {
+    if query_lower.is_empty() {
         return vec![Span::styled(text, base)];
     }
     let lower = text.to_lowercase();
-    match lower.find(&q) {
+    match lower.find(query_lower) {
         Some(start) => {
-            let end = start + q.len();
+            let end = start + query_lower.len();
             let mut folded_offset = 0;
             let mut original_start = None;
             let mut original_end = None;
@@ -180,6 +194,49 @@ pub(crate) fn highlight_matches<'a>(
         }
         None => vec![Span::styled(text, base)],
     }
+}
+
+/// Compute the visible item range `(start..end)` and windowed `ListState` for a
+/// uniform single-row ratatui `List`, updating `state` identically to
+/// `List::render` so callers only allocate `ListItem`s for visible rows.
+pub(crate) fn list_viewport_window(
+    total: usize,
+    list_area: Rect,
+    state: &mut ratatui::widgets::ListState,
+) -> (std::ops::Range<usize>, ratatui::widgets::ListState) {
+    if list_area.is_empty() {
+        return (0..0, ratatui::widgets::ListState::default());
+    }
+    if total == 0 {
+        state.select(None);
+        return (0..0, ratatui::widgets::ListState::default());
+    }
+    if state.selected().is_some_and(|s| s >= total) {
+        state.select(Some(total - 1));
+    }
+    let max_height = usize::from(list_area.height);
+    let offset = state.offset().min(total - 1);
+    let mut first = offset;
+    let mut last = (offset + max_height).min(total);
+    let index_to_display = state.selected().unwrap_or(offset);
+    if index_to_display >= last {
+        last = index_to_display + 1;
+        first = last.saturating_sub(max_height);
+    } else if index_to_display < first {
+        first = index_to_display;
+        last = (first + max_height).min(total);
+    }
+    *state.offset_mut() = first;
+    let local_selected = state
+        .selected()
+        .filter(|s| (first..last).contains(s))
+        .map(|s| s - first);
+    (
+        first..last,
+        ratatui::widgets::ListState::default()
+            .with_offset(0)
+            .with_selected(local_selected),
+    )
 }
 
 #[cfg(test)]
@@ -244,5 +301,61 @@ mod list_filter_tests {
         f.rebuild(&items);
         assert_eq!(f.matches(), &[0, 1]);
         assert!(!f.is_active());
+    }
+
+    #[test]
+    fn list_viewport_window_matches_ratatui_list_state() {
+        use ratatui::layout::Rect;
+        use ratatui::widgets::{List, ListItem, ListState, StatefulWidget};
+
+        for total in [0usize, 1, 3, 20] {
+            for height in [0u16, 1, 5, 25] {
+                for selected in [None, Some(0), Some(2), Some(10), Some(19), Some(25)] {
+                    for offset in [0usize, 1, 5, 18, 30] {
+                        let area = Rect::new(0, 0, 10, height);
+                        let mut expected = ListState::default()
+                            .with_offset(offset)
+                            .with_selected(selected);
+                        let items: Vec<ListItem> = (0..total)
+                            .map(|i| ListItem::new(format!("row {i}")))
+                            .collect();
+                        let mut buf = ratatui::buffer::Buffer::empty(area);
+                        StatefulWidget::render(List::new(items), area, &mut buf, &mut expected);
+
+                        let mut actual = ListState::default()
+                            .with_offset(offset)
+                            .with_selected(selected);
+                        let (range, mut local_state) =
+                            super::list_viewport_window(total, area, &mut actual);
+                        let windowed: Vec<ListItem> = range
+                            .clone()
+                            .map(|i| ListItem::new(format!("row {i}")))
+                            .collect();
+                        let mut buf2 = ratatui::buffer::Buffer::empty(area);
+                        StatefulWidget::render(
+                            List::new(windowed),
+                            area,
+                            &mut buf2,
+                            &mut local_state,
+                        );
+
+                        assert_eq!(
+                            actual.offset(),
+                            expected.offset(),
+                            "offset mismatch for total={total} height={height} sel={selected:?} off={offset}"
+                        );
+                        assert_eq!(
+                            actual.selected(),
+                            expected.selected(),
+                            "selected mismatch for total={total} height={height} sel={selected:?} off={offset}"
+                        );
+                        assert_eq!(
+                            buf, buf2,
+                            "buffer mismatch for total={total} height={height} sel={selected:?} off={offset}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

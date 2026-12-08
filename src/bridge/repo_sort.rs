@@ -83,8 +83,13 @@ pub(super) fn sort(scope: &Scope, request: Request) -> Result<Value, BridgeError
     }
     let mut indices: Vec<usize> = (0..paths.len()).collect();
     indices.sort_by(|a, b| repo_sort::compare(&keys[*a], &keys[*b], order));
-    for path in &paths {
-        scope.repository(path)?;
+    for (entry, canonical) in request.repositories.iter().zip(&paths) {
+        if &scope.repository(&entry.path)? != canonical {
+            return Err(BridgeError::new(
+                "stale_target",
+                "repository changed while sorting",
+            ));
+        }
     }
     Ok(json!({"indices": indices}))
 }

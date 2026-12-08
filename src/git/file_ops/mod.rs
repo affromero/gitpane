@@ -14,6 +14,15 @@ pub(crate) fn arguments(
     selected: &Path,
     operation: FileOperation,
 ) -> color_eyre::Result<Vec<String>> {
+    arguments_with_repo(repo_path, None, selected, operation)
+}
+
+fn arguments_with_repo(
+    repo_path: &Path,
+    opened: Option<&git2::Repository>,
+    selected: &Path,
+    operation: FileOperation,
+) -> color_eyre::Result<Vec<String>> {
     let mut words = match operation {
         FileOperation::Stage => vec!["add", "-A"],
         FileOperation::Unstage => vec!["reset", "-q"],
@@ -26,10 +35,17 @@ pub(crate) fn arguments(
         operation,
         FileOperation::DeleteUntracked | FileOperation::Stage
     ) {
-        let repo = git2::Repository::open(repo_path)?;
-        let head = super::resolve_head(&repo)?;
+        let owned;
+        let repo = match opened {
+            Some(repo) => repo,
+            None => {
+                owned = git2::Repository::open(repo_path)?;
+                &owned
+            }
+        };
+        let head = super::resolve_head(repo)?;
         if matches!(operation, FileOperation::Discard) && head.is_none() {
-            if !super::status_file(&repo, selected)?.is_index_new() {
+            if !super::status_file(repo, selected)?.is_index_new() {
                 return Err(color_eyre::eyre::eyre!(
                     "Cannot discard a path that is not a staged addition before the first commit"
                 ));
@@ -38,7 +54,9 @@ pub(crate) fn arguments(
         }
         if head.is_some() {
             let mut options = git2::StatusOptions::new();
-            options.include_untracked(true).renames_head_to_index(true);
+            options
+                .show(git2::StatusShow::Index)
+                .renames_head_to_index(true);
             let statuses = repo.statuses(Some(&mut options))?;
             for entry in statuses.iter() {
                 let Some(delta) = entry.head_to_index() else {
@@ -103,15 +121,13 @@ pub(crate) fn diff(repo_path: &Path, selected: &Path) -> color_eyre::Result<Stri
             text
         });
     }
-    let mut command = super::process::git_command(repo_path);
-    command.current_dir(repo_path);
-    let mut args = arguments(repo_path, selected, FileOperation::Diff)?;
+    let mut args = arguments_with_repo(repo_path, Some(&repo), selected, FileOperation::Diff)?;
     if super::resolve_head(&repo)?.is_none() {
         // An unborn branch has an index but no HEAD tree yet.
         args[2] = "--cached".to_owned();
     }
-    command.args(args);
-    let output = command.output()?;
+    let output =
+        super::process::run_git_op_bounded(repo_path, &args, std::time::Duration::from_secs(30))?;
     if !output.status.success() {
         return Err(color_eyre::eyre::eyre!(
             "{}",

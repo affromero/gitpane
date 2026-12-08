@@ -390,3 +390,19 @@ fn modal_keys_and_changed_content_cannot_copy_a_stale_selection() {
     assert!(copies(&actions).is_empty());
     assert!(actions.iter().any(|action| matches!(action, Action::Quit)));
 }
+
+#[test]
+fn commit_box_modal_clears_active_text_selection() {
+    let (mut app, mut terminal) = fixture("+alpha beta".into());
+    let text = find_text(&terminal, app.changes_area, "+alpha beta");
+    let start = Position::new(text.x + 1, text.y);
+    let end = Position::new(text.x + 5, text.y);
+    start_drag(&mut app, &mut terminal, start, end);
+    assert!(app.text_selection.origin().is_some());
+
+    app.commit_box
+        .show(RepoId(std::path::PathBuf::from("/tmp/repo")), "repo", 1);
+    assert!(app.selection_modal_visible());
+    draw(&mut app, &mut terminal);
+    assert!(app.text_selection.origin().is_none());
+}

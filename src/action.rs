@@ -28,9 +28,14 @@ pub(crate) enum Action {
         repo_id: RepoId,
         worktree_path: std::path::PathBuf,
         name: String,
-        files: Vec<crate::git::status::FileEntry>,
-        submodules: Vec<crate::git::status::SubmoduleInfo>,
+        status: Box<RepoStatus>,
+        /// Whether to diff this snapshot against the previous status and reload
+        /// the commit graph on changes. False for the initial activation load,
+        /// which already started `git_graph.load_repo` in parallel.
+        check_graph: bool,
     },
+    /// Releases the active-worktree refresh latch on error or task panic.
+    WorktreeRefreshDone(std::path::PathBuf),
     RepoStatusUpdated {
         id: RepoId,
         status: RepoStatus,
@@ -190,6 +195,8 @@ pub(crate) enum Action {
         id: RepoId,
         message: String,
     },
+    /// Emitted when a mutating git operation's guard drops (success, error, or panic).
+    GitOpFinished(RepoId),
     ShowDiff(RepoId, std::path::PathBuf),
     DiffLoaded {
         generation: u64,
@@ -295,6 +302,13 @@ pub(crate) enum Action {
     GithubSelectionSettled(u64),
     /// Result of a `gh` issue/PR fetch for `repo_id`. Applied only when
     /// `generation` still matches the repo's latest request (staleness latch).
+    /// Result of resolving a repo's GitHub remote off the UI thread.
+    GitHubRemoteResolved {
+        repo_id: RepoId,
+        gh_available: bool,
+        owner_repo: Option<(String, String)>,
+        force: bool,
+    },
     GitHubFetched {
         repo_id: RepoId,
         generation: u64,

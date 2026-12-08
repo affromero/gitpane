@@ -1,6 +1,20 @@
 use super::*;
 
 impl App {
+    fn clear_repo_poll_state(&mut self, id: &RepoId) {
+        self.pending_status.remove(id);
+        self.dirty_repos.remove(id);
+        self.last_refresh.remove(id);
+        self.refresh_scheduled.remove(id);
+    }
+
+    fn clear_all_poll_state(&mut self) {
+        self.pending_status.clear();
+        self.dirty_repos.clear();
+        self.last_refresh.clear();
+        self.refresh_scheduled.clear();
+    }
+
     pub(in crate::app) fn save_submodule_disclosures(&mut self) {
         if self.config.ui.collapsed_submodules == self.repo_list.collapsed_submodules {
             return;
@@ -128,19 +142,16 @@ impl App {
                         return Ok(());
                     }
                     self.config = config;
-                    self.pending_status.remove(id);
-                    self.dirty_repos.remove(id);
-                    self.last_refresh.remove(id);
-                    self.refresh_scheduled.remove(id);
+                    self.clear_repo_poll_state(id);
                     // Drop cached graph snapshots for the removed repo.
-                    self.git_graph.invalidate_repo(&entry.path);
+                    self.git_graph.invalidate_repo(&id.0);
                     // A removed repo can be the graph/changes panels' current
                     // path context (via "Open in graph"): drop it so the
                     // panels fall back to the selected repo.
                     if self
                         .active_worktree
                         .as_ref()
-                        .is_some_and(|aw| aw.path.starts_with(&entry.path))
+                        .is_some_and(|aw| aw.path.starts_with(&id.0))
                     {
                         self.active_worktree = None;
                     }
@@ -177,10 +188,7 @@ impl App {
                 }
                 self.config = config;
                 // Clear tracking sets — old paths are stale after rescan
-                self.pending_status.clear();
-                self.dirty_repos.clear();
-                self.last_refresh.clear();
-                self.refresh_scheduled.clear();
+                self.clear_all_poll_state();
                 // The repo set is rebuilt from scratch; cached graphs for
                 // vanished paths are dead weight.
                 self.git_graph.invalidate_graph_cache();
@@ -231,10 +239,7 @@ impl App {
                     self.prune_github_cache(&diff.removed);
                     for path in &diff.removed {
                         let id = RepoId(path.clone());
-                        self.pending_status.remove(&id);
-                        self.dirty_repos.remove(&id);
-                        self.last_refresh.remove(&id);
-                        self.refresh_scheduled.remove(&id);
+                        self.clear_repo_poll_state(&id);
                         // Drop cached graph snapshots for vanished repos.
                         self.git_graph.invalidate_repo(path);
                         if self

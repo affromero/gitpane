@@ -1,11 +1,13 @@
 use ratatui::style::Color;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path};
 
 use crate::config::{Config, ConfigEnv, RealEnv};
-use crate::theme::{discover_all_theme_names_bounded, load_theme_bounded};
+use crate::theme::{
+    FileListTheme, GraphTheme, RepoListTheme, discover_all_theme_names_bounded, load_theme_bounded,
+};
 
 use super::BridgeError;
 
@@ -39,26 +41,215 @@ fn color(value: Color) -> Value {
     json!({"type": "ansi", "name": name})
 }
 
-fn section(value: &impl Serialize) -> Result<Value, BridgeError> {
-    let serialized = serde_json::to_value(value)
-        .map_err(|error| BridgeError::new("theme_error", error.to_string()))?;
-    let fields = serialized
-        .as_object()
-        .ok_or_else(|| BridgeError::new("theme_error", "Theme section is not an object."))?;
-    let mut result = serde_json::Map::new();
-    for (name, raw) in fields {
-        let encoded = if raw.is_array() {
-            let colors: Vec<Color> = serde_json::from_value(raw.clone())
-                .map_err(|error| BridgeError::new("theme_error", error.to_string()))?;
-            Value::Array(colors.into_iter().map(color).collect())
-        } else {
-            let parsed: Color = serde_json::from_value(raw.clone())
-                .map_err(|error| BridgeError::new("theme_error", error.to_string()))?;
-            color(parsed)
-        };
-        result.insert(name.clone(), encoded);
+fn color_list(values: &[Color]) -> Value {
+    Value::Array(values.iter().copied().map(color).collect())
+}
+
+fn color_map(entries: &[(&str, Color)]) -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::with_capacity(entries.len());
+    for &(name, value) in entries {
+        map.insert(name.to_owned(), color(value));
     }
-    Ok(Value::Object(result))
+    map
+}
+
+fn repo_list_section(theme: &RepoListTheme) -> Value {
+    let RepoListTheme {
+        git_op_marker,
+        dirty_marker,
+        branch,
+        branch_default,
+        ahead,
+        behind,
+        worktree_count,
+        dirty_submodule,
+        unpushed_submodule,
+        fetch_failed,
+        stash,
+        file_count,
+        repo_name,
+        worktree_subtree_icon,
+        worktree_subtree_branch,
+        live,
+        border_focused,
+        border_unfocused,
+        selection_bg,
+    } = *theme;
+    Value::Object(color_map(&[
+        ("git_op_marker", git_op_marker),
+        ("dirty_marker", dirty_marker),
+        ("branch", branch),
+        ("branch_default", branch_default),
+        ("ahead", ahead),
+        ("behind", behind),
+        ("worktree_count", worktree_count),
+        ("dirty_submodule", dirty_submodule),
+        ("unpushed_submodule", unpushed_submodule),
+        ("fetch_failed", fetch_failed),
+        ("stash", stash),
+        ("file_count", file_count),
+        ("repo_name", repo_name),
+        ("worktree_subtree_icon", worktree_subtree_icon),
+        ("worktree_subtree_branch", worktree_subtree_branch),
+        ("live", live),
+        ("border_focused", border_focused),
+        ("border_unfocused", border_unfocused),
+        ("selection_bg", selection_bg),
+    ]))
+}
+
+fn file_list_section(theme: &FileListTheme) -> Value {
+    let FileListTheme {
+        border_focused,
+        border_unfocused,
+        empty_text,
+        status_modified,
+        status_added,
+        status_deleted,
+        status_renamed,
+        status_untracked,
+        status_conflicted,
+        submodule_path,
+        regular_path,
+        selection_bg,
+        diff_border,
+        diff_added,
+        diff_removed,
+        diff_hunk,
+        diff_meta,
+        diff_context,
+        submodule_bracket,
+        submodule_unpushed,
+        submodule_unreachable,
+        submodule_branch,
+        submodule_needs_merge,
+        diff_scrollbar_thumb,
+        diff_scrollbar_track,
+    } = *theme;
+    Value::Object(color_map(&[
+        ("border_focused", border_focused),
+        ("border_unfocused", border_unfocused),
+        ("empty_text", empty_text),
+        ("status_modified", status_modified),
+        ("status_added", status_added),
+        ("status_deleted", status_deleted),
+        ("status_renamed", status_renamed),
+        ("status_untracked", status_untracked),
+        ("status_conflicted", status_conflicted),
+        ("submodule_path", submodule_path),
+        ("regular_path", regular_path),
+        ("selection_bg", selection_bg),
+        ("diff_border", diff_border),
+        ("diff_added", diff_added),
+        ("diff_removed", diff_removed),
+        ("diff_hunk", diff_hunk),
+        ("diff_meta", diff_meta),
+        ("diff_context", diff_context),
+        ("submodule_bracket", submodule_bracket),
+        ("submodule_unpushed", submodule_unpushed),
+        ("submodule_unreachable", submodule_unreachable),
+        ("submodule_branch", submodule_branch),
+        ("submodule_needs_merge", submodule_needs_merge),
+        ("diff_scrollbar_thumb", diff_scrollbar_thumb),
+        ("diff_scrollbar_track", diff_scrollbar_track),
+    ]))
+}
+
+fn graph_section(theme: &GraphTheme) -> Value {
+    let GraphTheme {
+        border_focused,
+        border_unfocused,
+        loading,
+        error_text,
+        empty,
+        dimmed,
+        collapsed_message,
+        commit_id,
+        merge_message,
+        commit_message,
+        time,
+        addition,
+        deletion,
+        selection_bg,
+        commit_msg_border,
+        commit_msg_text,
+        commit_files_border,
+        commit_files_empty,
+        commit_files_status_modified,
+        commit_files_status_added,
+        commit_files_status_deleted,
+        commit_files_status_renamed,
+        commit_files_status_other,
+        commit_files_path,
+        commit_diff_border,
+        commit_diff_added,
+        commit_diff_removed,
+        commit_diff_hunk,
+        commit_diff_meta,
+        commit_diff_context,
+        commit_scrollbar_thumb,
+        commit_scrollbar_track,
+        search_overlay_fg,
+        search_overlay_bg,
+        lane_palette,
+        author_palette,
+        paren,
+        head_marker,
+        worktree_marker,
+        tag_label,
+        remote_label,
+        local_branch_label,
+        stash_label,
+    } = theme;
+    let mut map = color_map(&[
+        ("border_focused", *border_focused),
+        ("border_unfocused", *border_unfocused),
+        ("loading", *loading),
+        ("error_text", *error_text),
+        ("empty", *empty),
+        ("dimmed", *dimmed),
+        ("collapsed_message", *collapsed_message),
+        ("commit_id", *commit_id),
+        ("merge_message", *merge_message),
+        ("commit_message", *commit_message),
+        ("time", *time),
+        ("addition", *addition),
+        ("deletion", *deletion),
+        ("selection_bg", *selection_bg),
+        ("commit_msg_border", *commit_msg_border),
+        ("commit_msg_text", *commit_msg_text),
+        ("commit_files_border", *commit_files_border),
+        ("commit_files_empty", *commit_files_empty),
+        (
+            "commit_files_status_modified",
+            *commit_files_status_modified,
+        ),
+        ("commit_files_status_added", *commit_files_status_added),
+        ("commit_files_status_deleted", *commit_files_status_deleted),
+        ("commit_files_status_renamed", *commit_files_status_renamed),
+        ("commit_files_status_other", *commit_files_status_other),
+        ("commit_files_path", *commit_files_path),
+        ("commit_diff_border", *commit_diff_border),
+        ("commit_diff_added", *commit_diff_added),
+        ("commit_diff_removed", *commit_diff_removed),
+        ("commit_diff_hunk", *commit_diff_hunk),
+        ("commit_diff_meta", *commit_diff_meta),
+        ("commit_diff_context", *commit_diff_context),
+        ("commit_scrollbar_thumb", *commit_scrollbar_thumb),
+        ("commit_scrollbar_track", *commit_scrollbar_track),
+        ("search_overlay_fg", *search_overlay_fg),
+        ("search_overlay_bg", *search_overlay_bg),
+        ("paren", *paren),
+        ("head_marker", *head_marker),
+        ("worktree_marker", *worktree_marker),
+        ("tag_label", *tag_label),
+        ("remote_label", *remote_label),
+        ("local_branch_label", *local_branch_label),
+        ("stash_label", *stash_label),
+    ]);
+    map.insert("lane_palette".to_owned(), color_list(lane_palette));
+    map.insert("author_palette".to_owned(), color_list(author_palette));
+    Value::Object(map)
 }
 
 #[derive(Deserialize)]
@@ -101,7 +292,7 @@ fn valid_name(name: &str) -> bool {
 }
 
 fn current(config: &Config, env: &dyn ConfigEnv) -> Result<Config, BridgeError> {
-    if config.saved_snapshot.is_none() {
+    if !config.loaded_from_env && config.saved_snapshot.is_none() {
         return Ok(config.clone());
     }
     let mut loaded = Config::load_without_theme(env).map_err(theme_error)?;
@@ -117,9 +308,9 @@ fn resolve(config: &Config, env: &dyn ConfigEnv, name: &str) -> Result<Value, Br
         .map_err(|error| BridgeError::new("theme_error", error.to_string()))?;
     Ok(json!({
         "name": name,
-        "repo_list": section(&theme.repo_list)?,
-        "file_list": section(&theme.file_list)?,
-        "graph": section(&theme.graph)?,
+        "repo_list": repo_list_section(&theme.repo_list),
+        "file_list": file_list_section(&theme.file_list),
+        "graph": graph_section(&theme.graph),
     }))
 }
 
@@ -173,11 +364,7 @@ fn save_with_env(
 ) -> Result<Value, BridgeError> {
     if !valid_name(&input.name)
         || input.expected_current.len() > 4096
-        || input.preview_token.len() != 64
-        || !input
-            .preview_token
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || !crate::hash::is_sha256_hex(&input.preview_token)
     {
         return Err(invalid("Invalid theme selection."));
     }

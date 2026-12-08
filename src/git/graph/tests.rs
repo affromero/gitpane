@@ -917,6 +917,44 @@ fn ambiguous_shared_upstream_keeps_remote_distinct() {
 }
 
 #[test]
+fn additional_parent_in_existing_lane_emits_horizontal_connector() {
+    let mut builder = GraphBuilder::new();
+    let commit = Oid::from_str("1111111111111111111111111111111111111111").unwrap();
+    let parent_a = Oid::from_str("2222222222222222222222222222222222222222").unwrap();
+    let parent_b = Oid::from_str("3333333333333333333333333333333333333333").unwrap();
+    let other = Oid::from_str("4444444444444444444444444444444444444444").unwrap();
+    builder.active_lanes = vec![Some(commit), Some(other), Some(parent_b)];
+
+    let (commit_col, lanes, spans) = builder.process_commit(commit, &[parent_a, parent_b]);
+    assert_eq!(commit_col, 0);
+    assert_eq!(spans, vec![(0, 2, lane_color(2))]);
+    assert_eq!(lanes[0], LaneSegment::Commit);
+    assert_eq!(lanes[1], LaneSegment::CrossHorizontal);
+    assert_eq!(lanes[2], LaneSegment::LeftTee);
+}
+
+#[test]
+fn nested_slash_tags_resolve_via_tag_glob() {
+    let tmp = TempDir::new().unwrap();
+    let repo = Repository::init(tmp.path()).unwrap();
+    let root = create_commit(&repo, "root", &[]);
+    repo.reference("refs/tags/releases/v1.0", root, true, "nested tag")
+        .unwrap();
+
+    let rows = GraphBuilder::new()
+        .build(tmp.path(), &GraphOptions::default())
+        .unwrap();
+    assert!(
+        rows[0]
+            .labels
+            .iter()
+            .any(|l| l.is_tag && l.name == "releases/v1.0"),
+        "expected nested tag label, got {:?}",
+        rows[0].labels
+    );
+}
+
+#[test]
 fn revision_scoped_handles_placeholder_head_on_repo_and_linked_worktree() {
     let tmp = TempDir::new().unwrap();
     let main_dir = tmp.path().join("main");

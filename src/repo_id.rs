@@ -63,6 +63,12 @@ mod tests {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct RepoId(pub PathBuf);
 
+impl std::borrow::Borrow<std::path::Path> for RepoId {
+    fn borrow(&self) -> &std::path::Path {
+        self.0.as_path()
+    }
+}
+
 impl std::fmt::Display for RepoId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.0.display())

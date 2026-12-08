@@ -7,8 +7,8 @@
 //! pane's last inner column — so the widths the panes reserve and the offsets
 //! they clamp to are covered together.
 
-use super::tests::{MOCK_OID, mock_row};
-use super::*;
+use super::super::*;
+use super::{MOCK_OID, mock_row};
 use crate::components::Component;
 use crate::components::scroll_pane::{self, ScrollLayout, THUMB};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};

@@ -5,6 +5,7 @@
   let signature;
   let lanes = [];
   let authors = [];
+  const encoder = new TextEncoder();
   const allowed = value => typeof value === 'string' && (/^var\(--vscode-terminal-ansi(?:Bright)?(?:Black|Red|Green|Yellow|Blue|Magenta|Cyan|White)\)$/.test(value) ||
     (/^rgb\((?:\d{1,3}, ){2}\d{1,3}\)$/.test(value) && value.match(/\d+/g).every(channel => Number(channel) <= 255)) || value === 'currentColor');
   const rgb = value => {
@@ -19,34 +20,78 @@
     const x = luminance(a), y = luminance(b);
     return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
   };
-  function adjusted(value, background, foreground) {
-    if (value === 'currentColor') return value;
-    const probe = document.createElement('span');
-    probe.style.color = value;
-    document.body.appendChild(probe);
-    const target = rgb(getComputedStyle(probe).color);
-    probe.remove();
-    if (!target || !background || !foreground) return value;
+  function adjustTarget(target, fallback, background, foreground) {
+    if (!target || !background || !foreground) return fallback;
     for (let amount = 0; amount <= 100; amount++) {
       const mixed = target.map((channel, index) => Math.round(channel + (foreground[index] - channel) * amount / 100));
       if (contrast(mixed, background) >= 4.5) return `rgb(${mixed.join(', ')})`;
     }
     return `rgb(${foreground.join(', ')})`;
   }
-  function selectionColors() {
-    const probe = document.createElement('span');
-    document.body.appendChild(probe);
-    const body = getComputedStyle(document.body);
-    const sidebar = rgb(body.backgroundColor);
-    probe.style.color = 'var(--submodule)';
-    const submodule = rgb(getComputedStyle(probe).color);
-    for (const state of ['active', 'inactive']) {
+  function resolveProbeColors(values) {
+    const resolved = new Map();
+    const pending = [];
+    for (const value of values) {
+      if (resolved.has(value) || value === 'currentColor') continue;
+      const direct = rgb(value);
+      if (direct) resolved.set(value, direct);
+      else pending.push(value);
+    }
+    if (!pending.length) return resolved;
+    const container = document.createElement('span');
+    container.style.display = 'none';
+    const probes = pending.map(value => {
+      const probe = document.createElement('span');
+      probe.style.color = value;
+      container.appendChild(probe);
+      return [value, probe];
+    });
+    document.body.appendChild(container);
+    for (const [value, probe] of probes) resolved.set(value, rgb(getComputedStyle(probe).color));
+    container.remove();
+    return resolved;
+  }
+  function readSelectionProbes() {
+    const container = document.createElement('span');
+    container.style.display = 'none';
+    const subProbe = document.createElement('span');
+    subProbe.style.color = 'var(--submodule)';
+    const stateProbes = ['active', 'inactive'].map(state => {
+      const probe = document.createElement('span');
       probe.style.color = `var(--vscode-list-${state}SelectionForeground, var(--text))`;
       probe.style.backgroundColor = `var(--vscode-list-${state}SelectionBackground)`;
+      return [state, probe];
+    });
+    container.append(subProbe, ...stateProbes.map(([, probe]) => probe));
+    document.body.appendChild(container);
+    const body = getComputedStyle(document.body);
+    const sidebar = rgb(body.backgroundColor);
+    const bodyFg = rgb(body.color);
+    const submodule = rgb(getComputedStyle(subProbe).color);
+    const states = stateProbes.map(([state, probe]) => {
       const style = getComputedStyle(probe);
-      let foreground = rgb(style.color);
-      const background = rgb(style.backgroundColor);
-      const alpha = Number(style.backgroundColor.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)$/)?.[1] ?? 1);
+      return {
+        state,
+        foreground: rgb(style.color),
+        background: rgb(style.backgroundColor),
+        alpha: Number(style.backgroundColor.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)$/)?.[1] ?? 1)
+      };
+    });
+    container.remove();
+    return { sidebar, bodyFg, submodule, states };
+  }
+  function apply() {
+    const highContrast = document.body.classList.contains('vscode-high-contrast') ||
+      document.body.classList.contains('vscode-high-contrast-light');
+    // Batch all style reads before mutating :root custom properties to avoid layout/style thrashing.
+    const { sidebar, bodyFg, submodule, states } = readSelectionProbes();
+    const resolvedTheme = source && !highContrast
+      ? resolveProbeColors([...Object.values(source.values), ...source.lanes, ...source.authors])
+      : undefined;
+    const writes = [];
+    for (const entry of states) {
+      let { foreground } = entry;
+      const { state, background, alpha } = entry;
       if (!sidebar || !submodule || !foreground || !background) continue;
       const effective = background.map((channel, index) => channel * alpha + sidebar[index] * (1 - alpha));
       if (contrast(foreground, effective) < 4.5) {
@@ -54,26 +99,23 @@
         foreground = contrast(black, effective) > contrast(white, effective) ? black : white;
       }
       const softened = submodule.map((channel, index) => Math.round(channel * 0.6 + foreground[index] * 0.4));
-      const value = adjusted(`rgb(${softened.join(', ')})`, effective, foreground);
-      document.documentElement.style.setProperty(`--gitpane-submodule-${state}-selection`, value);
+      const value = adjustTarget(softened, `rgb(${softened.join(', ')})`, effective, foreground);
+      writes.push([`--gitpane-submodule-${state}-selection`, value]);
     }
-    probe.remove();
-  }
-  function apply() {
-    selectionColors();
-    if (!source) return;
-    const body = getComputedStyle(document.body);
-    const bg = rgb(body.backgroundColor);
-    const fg = rgb(body.color);
-    const highContrast = document.body.classList.contains('vscode-high-contrast') ||
-      document.body.classList.contains('vscode-high-contrast-light');
-    const convert = value => highContrast ? 'currentColor' : adjusted(value, bg, fg);
-    for (const [key, value] of Object.entries(source.values)) {
-      document.documentElement.style.setProperty(`--gitpane-${key}`, convert(value));
+    if (source) {
+      const convert = value => {
+        if (highContrast || value === 'currentColor') return 'currentColor';
+        return adjustTarget(resolvedTheme.get(value), value, sidebar, bodyFg);
+      };
+      for (const [key, value] of Object.entries(source.values)) {
+        writes.push([`--gitpane-${key}`, convert(value)]);
+      }
+      lanes = source.lanes.map(convert);
+      authors = source.authors.map(convert);
     }
-    lanes = source.lanes.map(convert);
-    authors = source.authors.map(convert);
-    window.dispatchEvent(new Event('gitpane-theme'));
+    const rootStyle = document.documentElement.style;
+    for (const [prop, value] of writes) rootStyle.setProperty(prop, value);
+    if (source) window.dispatchEvent(new Event('gitpane-theme'));
   }
   function set(value) {
     if (!value || !value.values || typeof value.values !== 'object' || Array.isArray(value.values) ||
@@ -98,7 +140,7 @@
   function author(name) {
     if (!authors.length) return 'currentColor';
     let hash = 2166136261;
-    for (const byte of new TextEncoder().encode(name)) hash = Math.imul(hash ^ byte, 16777619) >>> 0;
+    for (const byte of encoder.encode(name)) hash = Math.imul(hash ^ byte, 16777619) >>> 0;
     return authors[hash % authors.length];
   }
   window.GitpaneTheme = { set, clear, lane: index => lanes.length ? lanes[(index % 6) % lanes.length] : 'currentColor', author };

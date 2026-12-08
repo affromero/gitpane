@@ -65,18 +65,18 @@ function fixture({ files = [], stash = { index: 0, oid, message: 'WIP' } } = {})
     links
   };
   const calls = [];
-  provider.stash = {
+  const source = {
     async listFiles(request) { calls.push(request); return { stash_oid: request.oid, repo_identity: identity,
       message: stash.message || 'WIP', parent_oid: 'd'.repeat(40), untracked_parent_oid: null,
       files: files.map(entry => ({ source: 'tracked', status: 'M', old_path: entry.path, new_path: entry.path,
         binary: false, gitlink: false, ...entry })) }; },
     async readFile(request) { calls.push(request); return { old: { kind: 'text', text: 'old\n' }, new: { kind: 'text', text: 'new\n' } }; }
   };
-  const view = new StashView(provider, provider.stash);
+  const view = new StashView(provider, source);
   const live = new Set(), ids = new Map();
   const idFor = (key, set) => { set.add(key); if (!ids.has(key)) ids.set(key, `item-${ids.size + 1}`); return ids.get(key); };
   const snapshot = () => view.snapshot(repo, repo.rootUri.toString(), 1, status.stashes, live, idFor);
-  return { vscode, repo, status, provider, view, links, calls, written, snapshot,
+  return { vscode, repo, status, provider, source, view, links, calls, written, snapshot,
     prune: () => view.prune(), setStash(value) { status.stashes = value; } };
 }
 
@@ -119,7 +119,7 @@ test('loading states, empty stashes and read failures stay visible', async () =>
   const f = fixture({ files: [{ path: 'one.txt' }] });
   const [stash] = f.snapshot();
   let reject;
-  f.provider.stash.listFiles = () => new Promise((resolve, error) => { reject = error; });
+  f.source.listFiles = () => new Promise((resolve, error) => { reject = error; });
   const pending = f.view.load(stash.id);
   assert.equal(f.snapshot()[0].fileState, 'loading');
   reject(Object.assign(new Error('The saved stash or file is no longer available.'), { code: 'content_not_found' }));
@@ -128,7 +128,7 @@ test('loading states, empty stashes and read failures stay visible', async () =>
   assert.equal(failed.fileState, 'error');
   assert.equal(failed.fileError, 'The saved stash or file is no longer available. Refresh and try again.');
 
-  f.provider.stash.listFiles = async () => ({ stash_oid: oid, repo_identity: identity, message: 'WIP',
+  f.source.listFiles = async () => ({ stash_oid: oid, repo_identity: identity, message: 'WIP',
     parent_oid: 'd'.repeat(40), untracked_parent_oid: null, files: [] });
   await f.view.load(stash.id);
   assert.equal(f.snapshot()[0].fileState, 'empty');
@@ -158,7 +158,7 @@ test('binary files, unknown files and dropped stashes report visible errors', as
   const [stash] = f.snapshot();
   await f.view.load(stash.id);
   const file = f.snapshot()[0].files[0];
-  f.provider.stash.readFile = async () => ({ old: { kind: 'text', text: 'a' }, new: { kind: 'binary', text: null } });
+  f.source.readFile = async () => ({ old: { kind: 'text', text: 'a' }, new: { kind: 'binary', text: null } });
   await f.view.open(stash.id, file.id);
   assert.deepEqual(f.vscode.window.messages, ['Gitpane cannot show a text diff for the saved binary file one.txt.']);
   assert.equal(f.vscode.commands.calls.length, 0);

@@ -51,8 +51,8 @@ pub(super) fn indicator_columns(
     out
 }
 
-fn repo_attention_start(repos: &[RepoEntry], entry: &RepoEntry, layout: &RowLayout) -> u16 {
-    let (nested, label) = row_label(repos, entry);
+fn repo_attention_start(nested: bool, entry: &RepoEntry, layout: &RowLayout) -> u16 {
+    let (nested, label) = row_label_with_nested(nested, entry);
     let decoration = if nested {
         NESTED_CONNECTOR.chars().count() + NESTED_BADGE.chars().count()
     } else {
@@ -131,11 +131,13 @@ impl Component for RepoList {
                 {
                     let visual_row = (mouse.row - content_y) as usize;
                     let idx = visual_row + self.state.offset();
+                    self.ensure_display_rows();
                     if idx < self.display_rows.len() {
                         let base_x = self.render_area.x + 1;
                         let inner_width = self.render_area.width.saturating_sub(2);
-                        let layout = row_layout(
+                        let layout = row_layout_with_nested(
                             &self.repos,
+                            &self.is_nested,
                             &self.live_panes,
                             inner_width,
                             &self.submodule_counts,
@@ -153,7 +155,7 @@ impl Component for RepoList {
                                     .unwrap_or_default();
                                 let preceding = packed_width(&cells);
                                 let start = base_x
-                                    + repo_attention_start(&self.repos, entry, &layout)
+                                    + repo_attention_start(self.is_repo_nested(*i), entry, &layout)
                                     + preceding
                                     + u16::from(!cells.is_empty());
                                 (count > 0
@@ -166,7 +168,7 @@ impl Component for RepoList {
                             }
                             Some(DisplayRow::Worktree(i, w)) => {
                                 let (_, columns) =
-                                    self.render_worktree_item(&self.repos[*i], *w, inner_width);
+                                    self.render_worktree_item(*i, &self.repos[*i], *w, inner_width);
                                 columns
                                     .filter(|columns| {
                                         mouse.column >= base_x
@@ -286,65 +288,8 @@ impl Component for RepoList {
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) -> Result<()> {
         self.render_area = area;
-        // Ensure display_rows is fresh
-        self.rebuild_display_rows();
-
-        let inner_width = area.width.saturating_sub(2);
-        let layout = row_layout(
-            &self.repos,
-            &self.live_panes,
-            inner_width,
-            &self.submodule_counts,
-        );
-        let selected_repo = self
-            .state
-            .selected()
-            .and_then(|s| self.display_rows.get(s))
-            .map(|row| match row {
-                DisplayRow::Repo(i) => *i,
-                DisplayRow::Worktree(ri, _)
-                | DisplayRow::Submodule(ri, _, _)
-                | DisplayRow::Stash(ri, _) => *ri,
-            });
-        let items: Vec<ListItem> = self
-            .display_rows
-            .iter()
-            .map(|row| {
-                let (item, repo_idx) = match row {
-                    DisplayRow::Repo(i) => (self.render_repo_item(&self.repos[*i], &layout), *i),
-                    DisplayRow::Worktree(ri, wi) => (
-                        self.render_worktree_item(&self.repos[*ri], *wi, inner_width)
-                            .0,
-                        *ri,
-                    ),
-                    DisplayRow::Submodule(ri, wi, si) => {
-                        (self.render_submodule_item(*ri, *wi, *si), *ri)
-                    }
-                    DisplayRow::Stash(ri, si) => {
-                        (self.render_stash_item(&self.repos[*ri], *si), *ri)
-                    }
-                };
-                // Focus mode: dim every repo but the selected one; the
-                // selected repo's worktree/stash rows stay bright too.
-                let highlighted = match row {
-                    DisplayRow::Worktree(ri, wi) => self
-                        .pr_worktree_highlight
-                        .as_ref()
-                        .is_some_and(|(path, _)| {
-                            self.repos[*ri]
-                                .status
-                                .as_ref()
-                                .is_some_and(|status| status.worktree_info[*wi].path == *path)
-                        }),
-                    _ => false,
-                };
-                if !highlighted && self.focus_mode && selected_repo.is_some_and(|s| s != repo_idx) {
-                    item.style(Style::default().add_modifier(Modifier::DIM))
-                } else {
-                    item
-                }
-            })
-            .collect();
+        // Rebuild display_rows only when repo/expansion structure changed.
+        self.ensure_display_rows();
 
         let t = &self.theme.repo_list;
         let border_color = if self.focused {
@@ -397,20 +342,12 @@ impl Component for RepoList {
             area
         };
 
-        let list = List::new(items)
-            .block(
-                Block::default()
-                    .title(" Repositories ")
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(border_color)),
-            )
-            .highlight_style(
-                Style::default()
-                    .bg(t.selection_bg)
-                    .add_modifier(Modifier::BOLD),
-            );
-
-        if self.manual_viewport {
+        let block = Block::default()
+            .title(" Repositories ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(border_color));
+        let list_inner = block.inner(list_area);
+        let (visible_range, mut local_state) = if self.manual_viewport {
             let offset = self.state.offset().min(self.max_viewport_offset());
             let end = offset + usize::from(list_area.height.saturating_sub(2));
             let selected = self
@@ -420,11 +357,88 @@ impl Component for RepoList {
             let mut viewport = ratatui::widgets::ListState::default()
                 .with_offset(offset)
                 .with_selected(selected);
-            frame.render_stateful_widget(list, list_area, &mut viewport);
+            let window = crate::components::list_viewport_window(
+                self.display_rows.len(),
+                list_inner,
+                &mut viewport,
+            );
             *self.state.offset_mut() = viewport.offset();
+            window
         } else {
-            frame.render_stateful_widget(list, list_area, &mut self.state);
-        }
+            crate::components::list_viewport_window(
+                self.display_rows.len(),
+                list_inner,
+                &mut self.state,
+            )
+        };
+
+        let inner_width = area.width.saturating_sub(2);
+        let layout = row_layout_with_nested(
+            &self.repos,
+            &self.is_nested,
+            &self.live_panes,
+            inner_width,
+            &self.submodule_counts,
+        );
+        let selected_repo = self
+            .state
+            .selected()
+            .and_then(|s| self.display_rows.get(s))
+            .map(|row| match row {
+                DisplayRow::Repo(i) => *i,
+                DisplayRow::Worktree(ri, _)
+                | DisplayRow::Submodule(ri, _, _)
+                | DisplayRow::Stash(ri, _) => *ri,
+            });
+        let items: Vec<ListItem> = self.display_rows[visible_range]
+            .iter()
+            .map(|row| {
+                let (item, repo_idx) = match row {
+                    DisplayRow::Repo(i) => {
+                        (self.render_repo_item(*i, &self.repos[*i], &layout), *i)
+                    }
+                    DisplayRow::Worktree(ri, wi) => (
+                        self.render_worktree_item(*ri, &self.repos[*ri], *wi, inner_width)
+                            .0,
+                        *ri,
+                    ),
+                    DisplayRow::Submodule(ri, wi, si) => {
+                        (self.render_submodule_item(*ri, *wi, *si), *ri)
+                    }
+                    DisplayRow::Stash(ri, si) => {
+                        (self.render_stash_item(&self.repos[*ri], *si), *ri)
+                    }
+                };
+                // Focus mode: dim every repo but the selected one; the
+                // selected repo's worktree/stash rows stay bright too.
+                let highlighted = match row {
+                    DisplayRow::Worktree(ri, wi) => self
+                        .pr_worktree_highlight
+                        .as_ref()
+                        .is_some_and(|(path, _)| {
+                            self.repos[*ri]
+                                .status
+                                .as_ref()
+                                .is_some_and(|status| status.worktree_info[*wi].path == *path)
+                        }),
+                    _ => false,
+                };
+                if !highlighted && self.focus_mode && selected_repo.is_some_and(|s| s != repo_idx) {
+                    item.style(Style::default().add_modifier(Modifier::DIM))
+                } else {
+                    item
+                }
+            })
+            .collect();
+
+        let selection_bg = self.theme.repo_list.selection_bg;
+        let list = List::new(items).block(block).highlight_style(
+            Style::default()
+                .bg(selection_bg)
+                .add_modifier(Modifier::BOLD),
+        );
+
+        frame.render_stateful_widget(list, list_area, &mut local_state);
         Ok(())
     }
 }

@@ -15,97 +15,33 @@ pub(super) fn resolve_refs(
         return Ok(HashMap::new());
     }
 
-    let head_oid = repo.head().ok().and_then(|r| r.target());
-    let head_name = repo
-        .head()
-        .ok()
+    let head_ref = repo.head().ok();
+    let head_oid = head_ref.as_ref().and_then(|r| r.target());
+    let head_name = head_ref
+        .as_ref()
         .and_then(|r| r.shorthand().ok().map(String::from));
     let wt_branches = collect_worktree_branches(repo, allow_worktree, strict)?;
 
+    let mut map: HashMap<Oid, Vec<BranchLabel>> = HashMap::new();
     // Map a remote-tracking branch's short name (e.g. `origin/main`) to the
     // local branch that tracks it, so a merged catalog entry can collapse a
     // local↔upstream pair into one. Only `All` collects both sides, so only
     // that mode merges; a remote-only view keeps each remote branch distinct.
     let mut upstream_to_local: HashMap<String, String> = HashMap::new();
-    if *filter == BranchFilter::All {
+
+    if matches!(filter, BranchFilter::All | BranchFilter::Local) {
         let branches = match repo.branches(Some(BranchType::Local)) {
-            Ok(branches) => Some(branches),
+            Ok(b) => Some(b),
             Err(error) if strict => return Err(error.into()),
             Err(_) => None,
         };
-        // Collect every local branch that tracks each remote-tracking ref, so a
-        // collapse is only applied when it is unambiguous.
+        let collect_tracking = *filter == BranchFilter::All;
         let mut tracking: HashMap<String, Vec<String>> = HashMap::new();
         for branch_result in branches.into_iter().flatten() {
-            let (branch, _) = match branch_result {
-                Ok(branch) => branch,
-                Err(error) if strict => return Err(error.into()),
-                Err(_) => continue,
-            };
-            let name = match branch.name() {
-                Ok(Some(name)) => name,
-                Ok(None) if strict => {
-                    return Err(color_eyre::eyre::eyre!("branch name is not UTF-8"));
-                }
-                Err(error) if strict => return Err(error.into()),
-                _ => continue,
-            };
-            let upstream = match branch.upstream() {
-                Ok(upstream) => upstream,
-                Err(error) if error.code() == git2::ErrorCode::NotFound => continue,
-                Err(error) if strict => return Err(error.into()),
-                Err(_) => continue,
-            };
-            // Only remote-tracking upstreams merge; a branch tracking
-            // another local branch must stay two distinct entries.
-            if !upstream.get().is_remote() {
-                continue;
-            }
-            let up_name = match upstream.name() {
-                Ok(Some(name)) => name,
-                Ok(None) if strict => {
-                    return Err(color_eyre::eyre::eyre!("upstream name is not UTF-8"));
-                }
-                Err(error) if strict => return Err(error.into()),
-                _ => continue,
-            };
-            tracking
-                .entry(up_name.to_string())
-                .or_default()
-                .push(name.to_string());
-        }
-        // Collapse only when exactly one local branch tracks the upstream; if two
-        // locals share the same remote, keep the remote distinct instead of guessing.
-        for (up_name, locals) in tracking {
-            if let [single] = locals.as_slice() {
-                upstream_to_local.insert(up_name, single.clone());
-            }
-        }
-    }
-    let mut map: HashMap<Oid, Vec<BranchLabel>> = HashMap::new();
-
-    let branch_types: Vec<BranchType> = match filter {
-        BranchFilter::All => vec![BranchType::Local, BranchType::Remote],
-        BranchFilter::Local => vec![BranchType::Local],
-        BranchFilter::Remote => vec![BranchType::Remote],
-        BranchFilter::None => unreachable!(),
-    };
-
-    for bt in branch_types {
-        let branches = match repo.branches(Some(bt)) {
-            Ok(b) => b,
-            Err(error) if strict => return Err(error.into()),
-            Err(_) => continue,
-        };
-        for branch_result in branches {
             let (branch, _) = match branch_result {
                 Ok(b) => b,
                 Err(error) if strict => return Err(error.into()),
                 Err(_) => continue,
-            };
-            let target = match branch.get().target() {
-                Some(oid) => oid,
-                None => continue,
             };
             let name = match branch.name() {
                 Ok(Some(n)) => n.to_string(),
@@ -115,63 +51,148 @@ pub(super) fn resolve_refs(
                 Err(error) if strict => return Err(error.into()),
                 _ => continue,
             };
-            let is_remote = bt == BranchType::Remote;
-            let is_head =
-                !is_remote && head_oid == Some(target) && head_name.as_deref() == Some(&name);
-            let is_worktree = !is_remote && wt_branches.contains(&name);
-            let catalog_name = if is_remote {
-                upstream_to_local
-                    .get(&name)
-                    .cloned()
-                    .unwrap_or_else(|| name.clone())
-            } else {
-                name.clone()
+            if collect_tracking {
+                match branch.upstream() {
+                    Ok(upstream) if upstream.get().is_remote() => {
+                        let up_name = match upstream.name() {
+                            Ok(Some(up)) => Some(up.to_string()),
+                            Ok(None) if strict => {
+                                return Err(color_eyre::eyre::eyre!("upstream name is not UTF-8"));
+                            }
+                            Err(error) if strict => return Err(error.into()),
+                            _ => None,
+                        };
+                        if let Some(up_name) = up_name {
+                            tracking.entry(up_name).or_default().push(name.clone());
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.code() == git2::ErrorCode::NotFound => {}
+                    Err(error) if strict => return Err(error.into()),
+                    Err(_) => {}
+                }
+            }
+            let Some(target) = branch.get().target() else {
+                continue;
             };
+            let is_head = head_oid == Some(target) && head_name.as_deref() == Some(name.as_str());
+            let is_worktree = wt_branches.contains(&name);
+            map.entry(target).or_default().push(BranchLabel {
+                catalog_name: name.clone(),
+                name,
+                is_head,
+                is_remote: false,
+                is_worktree,
+                is_tag: false,
+                is_stash: false,
+            });
+        }
+        // Collapse only when exactly one local branch tracks the upstream; if two
+        // locals share the same remote, keep the remote distinct instead of guessing.
+        for (up_name, locals) in tracking {
+            if let [single] = locals.as_slice() {
+                upstream_to_local.insert(up_name, single.clone());
+            }
+        }
+    }
 
+    if matches!(filter, BranchFilter::All | BranchFilter::Remote) {
+        let branches = match repo.branches(Some(BranchType::Remote)) {
+            Ok(b) => Some(b),
+            Err(error) if strict => return Err(error.into()),
+            Err(_) => None,
+        };
+        for branch_result in branches.into_iter().flatten() {
+            let (branch, _) = match branch_result {
+                Ok(b) => b,
+                Err(error) if strict => return Err(error.into()),
+                Err(_) => continue,
+            };
+            let Some(target) = branch.get().target() else {
+                continue;
+            };
+            let name = match branch.name() {
+                Ok(Some(n)) => n.to_string(),
+                Ok(None) if strict => {
+                    return Err(color_eyre::eyre::eyre!("branch name is not UTF-8"));
+                }
+                Err(error) if strict => return Err(error.into()),
+                _ => continue,
+            };
+            let catalog_name = upstream_to_local
+                .get(&name)
+                .cloned()
+                .unwrap_or_else(|| name.clone());
             map.entry(target).or_default().push(BranchLabel {
                 name,
                 catalog_name,
-                is_head,
-                is_remote,
-                is_worktree,
+                is_head: false,
+                is_remote: true,
+                is_worktree: false,
                 is_tag: false,
                 is_stash: false,
             });
         }
     }
 
-    // Tags
-    let tag_names = match repo.tag_names(None) {
-        Ok(names) => Some(names),
+    // Tags: iterate `refs/tags/*` directly and avoid loading commit/tag objects
+    // for lightweight tags via `odb.read_header`.
+    let odb = (!strict).then(|| repo.odb().ok()).flatten();
+    let tag_refs = match repo.references_glob("refs/tags/*") {
+        Ok(refs) => Some(refs),
         Err(error) if strict => return Err(error.into()),
         Err(_) => None,
     };
-    if let Some(tag_names) = tag_names {
-        for i in 0..tag_names.len() {
-            let name = match tag_names.get(i) {
-                Ok(Some(n)) => n,
-                Ok(None) if strict => return Err(color_eyre::eyre::eyre!("tag name is not UTF-8")),
-                Err(error) if strict => return Err(error.into()),
-                _ => continue,
-            };
-            let refname = format!("refs/tags/{}", name);
-            let reference = match repo.find_reference(&refname) {
+    if let Some(tag_refs) = tag_refs {
+        for reference in tag_refs {
+            let reference = match reference {
                 Ok(reference) => reference,
                 Err(error) if strict => return Err(error.into()),
                 Err(_) => continue,
             };
-            if strict {
+            let refname = match reference.name() {
+                Ok(name) => name,
+                Err(error) if strict => return Err(error.into()),
+                Err(_) => continue,
+            };
+            let Some(name) = refname.strip_prefix("refs/tags/") else {
+                continue;
+            };
+            let oid = if strict {
                 let resolved = reference.resolve()?;
                 if let Some(target) = resolved.target() {
                     repo.find_object(target, None)?;
                 }
-                reference.peel(git2::ObjectType::Any)?;
-            }
-            let oid = reference
-                .peel_to_commit()
-                .ok()
-                .map(|c| c.id())
-                .or_else(|| reference.target());
+                let peeled = reference.peel(git2::ObjectType::Any)?;
+                peeled
+                    .as_commit()
+                    .map(|c| c.id())
+                    .or_else(|| reference.target())
+            } else if let Some(target) = reference.target() {
+                match odb
+                    .as_ref()
+                    .and_then(|odb| odb.read_header(target).ok())
+                    .map(|(_, kind)| kind)
+                {
+                    Some(git2::ObjectType::Commit) => Some(target),
+                    Some(git2::ObjectType::Tag) => reference
+                        .peel_to_commit()
+                        .ok()
+                        .map(|c| c.id())
+                        .or(Some(target)),
+                    _ => reference
+                        .peel_to_commit()
+                        .ok()
+                        .map(|c| c.id())
+                        .or(Some(target)),
+                }
+            } else {
+                reference
+                    .peel_to_commit()
+                    .ok()
+                    .map(|c| c.id())
+                    .or_else(|| reference.target())
+            };
             if let Some(oid) = oid {
                 map.entry(oid).or_default().push(BranchLabel {
                     name: name.to_string(),

@@ -34,7 +34,10 @@ fn head_label(path: &Path) -> Option<String> {
     None
 }
 
-fn registrations(repo: &git2::Repository) -> Result<Vec<(PathBuf, Option<String>)>, BridgeError> {
+fn registrations(
+    repo: &git2::Repository,
+    include_head: bool,
+) -> Result<Vec<(PathBuf, Option<String>)>, BridgeError> {
     let error = |error: git2::Error| BridgeError::new("repository_error", error.to_string());
     let mut paths = Vec::new();
     let names = repo.worktrees().map_err(error)?;
@@ -42,12 +45,16 @@ fn registrations(repo: &git2::Repository) -> Result<Vec<(PathBuf, Option<String>
         let name = name.map_err(error)?.ok_or_else(|| {
             BridgeError::new("repository_error", "Worktree name is not valid UTF-8")
         })?;
-        let name_path = Path::new(name);
-        let branch = if matches!(
-            name_path.components().collect::<Vec<_>>().as_slice(),
-            [Component::Normal(_)]
-        ) {
-            head_label(&repo.commondir().join("worktrees").join(name).join("HEAD"))
+        let branch = if include_head {
+            let name_path = Path::new(name);
+            if matches!(
+                name_path.components().collect::<Vec<_>>().as_slice(),
+                [Component::Normal(_)]
+            ) {
+                head_label(&repo.commondir().join("worktrees").join(name).join("HEAD"))
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -66,10 +73,41 @@ fn registrations(repo: &git2::Repository) -> Result<Vec<(PathBuf, Option<String>
     if let Some(path) = common.workdir() {
         paths.push((
             path.components().collect(),
-            head_label(&repo.commondir().join("HEAD")),
+            if include_head {
+                head_label(&repo.commondir().join("HEAD"))
+            } else {
+                None
+            },
         ));
     }
     Ok(paths)
+}
+
+fn has_registration(repo: &git2::Repository, target: &Path) -> Result<bool, BridgeError> {
+    let error = |error: git2::Error| BridgeError::new("repository_error", error.to_string());
+    let names = repo.worktrees().map_err(error)?;
+    for name in names.iter() {
+        let name = name.map_err(error)?.ok_or_else(|| {
+            BridgeError::new("repository_error", "Worktree name is not valid UTF-8")
+        })?;
+        let registered: PathBuf = repo
+            .find_worktree(name)
+            .map_err(error)?
+            .path()
+            .components()
+            .collect();
+        if registered == target {
+            return Ok(true);
+        }
+    }
+    let common = git2::Repository::open(repo.commondir()).map_err(error)?;
+    if let Some(path) = common.workdir() {
+        let registered: PathBuf = path.components().collect();
+        if registered == target {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(in crate::bridge) fn list(
@@ -77,7 +115,7 @@ pub(in crate::bridge) fn list(
     repo: &git2::Repository,
 ) -> Result<Vec<Value>, BridgeError> {
     let mut result = Vec::new();
-    for (path, branch) in registrations(repo)? {
+    for (path, branch) in registrations(repo, true)? {
         if !path.is_absolute() {
             continue;
         }
@@ -97,7 +135,7 @@ pub(in crate::bridge) fn list(
                 continue;
             }
         };
-        if scope.allows(&canonical) {
+        if scope.allows_canonical(&canonical) {
             continue;
         }
         match DirectoryIdentity::read(&canonical).and_then(|identity| identity.fingerprint()) {
@@ -263,6 +301,23 @@ pub(in crate::bridge) struct Selection {
     chain: Vec<Value>,
 }
 
+impl Selection {
+    pub(in crate::bridge) fn new(
+        repo: PathBuf,
+        path: PathBuf,
+        expected_repo_identity: String,
+        expected_worktree_identity: String,
+    ) -> Self {
+        Self {
+            repo,
+            path,
+            expected_repo_identity,
+            expected_worktree_identity,
+            chain: Vec::new(),
+        }
+    }
+}
+
 pub(in crate::bridge) fn read_scope(
     workspace: &Scope,
     selection: &Selection,
@@ -300,25 +355,21 @@ pub(in crate::bridge) fn read_scope(
 }
 
 pub(in crate::bridge) fn validate(scope: &Scope, input: Selection) -> Result<Value, BridgeError> {
-    let repo = scope.repository(&input.repo)?;
-    let identity = RepositoryIdentity::read(&repo)?;
+    let (repo, repository) = scope.repository_open(&input.repo)?;
+    let identity = RepositoryIdentity::read_opened(&repo, &repository)?;
     let stale = || BridgeError::new("stale_target", "Worktree changed. Refresh and try again.");
     if identity.fingerprint()? != input.expected_repo_identity || !input.path.is_absolute() {
         return Err(stale());
     }
-    let repository = git2::Repository::open(&repo)
-        .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
-    if !registrations(&repository)?
-        .iter()
-        .any(|(path, _)| path == &input.path)
-    {
+    if !has_registration(&repository, &input.path)? {
         return Err(stale());
     }
     let target = input.path.canonicalize().map_err(|_| stale())?;
-    if scope.allows(&target) {
+    if scope.allows_canonical(&target) {
         return Err(stale());
     }
-    if DirectoryIdentity::read(&target)?.fingerprint()? != input.expected_worktree_identity {
+    let worktree_identity = DirectoryIdentity::read(&target)?;
+    if worktree_identity.fingerprint()? != input.expected_worktree_identity {
         return Err(stale());
     }
     let target_repo = git2::Repository::open(&target).map_err(|_| stale())?;
@@ -330,15 +381,14 @@ pub(in crate::bridge) fn validate(scope: &Scope, input: Selection) -> Result<Val
     {
         return Err(stale());
     }
-    let target_identity = RepositoryIdentity::read(&target)?;
+    let target_identity = RepositoryIdentity::read_opened(&target, &target_repo)?;
+    let (rechecked_repo_path, rechecked_repo) = scope.repository_open(&input.repo)?;
     if !identity.same_common(&target_identity)
-        || scope.repository(&input.repo)? != repo
-        || RepositoryIdentity::read(&repo)? != identity
-        || !registrations(&repository)?
-            .iter()
-            .any(|(path, _)| path == &input.path)
+        || rechecked_repo_path != repo
+        || RepositoryIdentity::read_opened(&repo, &rechecked_repo)? != identity
+        || !has_registration(&rechecked_repo, &input.path)?
         || input.path.canonicalize().ok().as_ref() != Some(&target)
-        || DirectoryIdentity::read(&target)?.fingerprint()? != input.expected_worktree_identity
+        || DirectoryIdentity::read(&target)? != worktree_identity
         || RepositoryIdentity::read(&target)? != target_identity
     {
         return Err(stale());

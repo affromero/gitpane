@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { relativeFile } = require('./change-pager');
+const { isSha256Hex } = require('./shared');
 
 class SubmoduleDiscovery {
   constructor(tree, vscode) {
@@ -33,7 +34,7 @@ class SubmoduleDiscovery {
     let error;
     for (const parent of records) {
       const parentIdentity = parent.status?.repo_identity;
-      if (!/^[a-f0-9]{64}$/.test(parentIdentity || '') || !Array.isArray(parent.repo.state?.submodules)) continue;
+      if (!isSha256Hex(parentIdentity) || !Array.isArray(parent.repo.state?.submodules)) continue;
       const token = tree.repositoryToken(parent.repo);
       const revision = tree.contentRevision(parent.repo);
       for (const entry of parent.repo.state.submodules) {
@@ -58,7 +59,7 @@ class SubmoduleDiscovery {
         try {
           const details = await tree.backend.discoverSubmodule(parent.identity.path, relative, parentIdentity);
           if (!current()) return;
-          if (!details || details.parent_identity !== parentIdentity || !/^[a-f0-9]{64}$/.test(details.child_identity || '') ||
+          if (!details || details.parent_identity !== parentIdentity || !isSha256Hex(details.child_identity) ||
               typeof details.repo !== 'string' || !path.isAbsolute(details.repo) || tree.directoryIdentity(details.repo)?.path !== identity.path) {
             throw new Error('Gitpane returned invalid submodule discovery details.');
           }

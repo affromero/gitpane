@@ -45,13 +45,21 @@ async function refreshTarget(provider, id, kind, guard) {
     return [];
   }
   if (!current()) return [];
-  for (const pageId of [...provider.pager.entries.keys()]) {
+  const repoKeys = new Set(repos.map(repo => repo.rootUri.toString()));
+  const pageIds = [...provider.pager.entries.keys()].filter(pageId => {
     const owner = provider.currentOwner(pageId);
-    if (!owner || !repos.some(repo => repo.rootUri.toString() === owner.rootUri.toString())) continue;
-    const pending = provider.pager.get(pageId)?.pending;
-    if (pending) await pending;
+    return !!owner && repoKeys.has(owner.rootUri.toString());
+  });
+  for (let offset = 0; offset < pageIds.length; offset += 4) {
     if (!current()) return [];
-    if (provider.currentOwner(pageId)?.rootUri.toString() === owner.rootUri.toString()) await provider.loadChanges(pageId);
+    await Promise.all(pageIds.slice(offset, offset + 4).map(async pageId => {
+      const owner = provider.currentOwner(pageId);
+      if (!owner || !repoKeys.has(owner.rootUri.toString())) return;
+      const pending = provider.pager.get(pageId)?.pending;
+      if (pending) await pending;
+      if (!current()) return;
+      if (provider.currentOwner(pageId)?.rootUri.toString() === owner.rootUri.toString()) await provider.loadChanges(pageId);
+    }));
     if (!current()) return [];
   }
   return repos.map(repo => repo.rootUri.toString());

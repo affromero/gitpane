@@ -294,10 +294,7 @@ impl App {
                     FocusPanel::GitHub => self.github_panel.selected_url(),
                 };
                 if let Some(text) = text {
-                    use std::io::Write;
-                    let encoded = base64_encode(text.as_bytes());
-                    let _ = write!(std::io::stdout(), "\x1b]52;c;{}\x1b\\", encoded);
-                    let _ = std::io::stdout().flush();
+                    emit_osc52_copy(&text);
                 }
             }
             _ => {
@@ -358,15 +355,7 @@ impl App {
     /// Menu key path). Modal overlays take precedence; a panel without a
     /// selectable row (e.g. the GitHub panel) is a no-op.
     pub(super) fn open_context_menu_at_selection(&mut self) -> Result<()> {
-        if self.context_menu.visible
-            || self.graph_context_menu.visible
-            || self.picker.visible
-            || self.path_input.visible
-            || self.commit_box.visible
-            || self.confirm_dialog.visible
-            || self.theme_picker.visible
-            || self.graph_filter_picker.visible
-        {
+        if self.selection_modal_visible() {
             return Ok(());
         }
         let action = match self.focus {

@@ -33,11 +33,7 @@ fn stale() -> BridgeError {
 }
 
 fn full_oid(value: &str) -> Result<git2::Oid, BridgeError> {
-    if value.len() != 40
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+    if !crate::hash::is_lower_oid_hex(value) {
         return Err(invalid("A full Git object ID is required."));
     }
     git2::Oid::from_str(value).map_err(|_| invalid("Invalid Git object ID."))
@@ -47,11 +43,7 @@ pub(in crate::bridge) fn content(
     scope: &Scope,
     request: ContentRequest,
 ) -> Result<Value, BridgeError> {
-    if request.expected_repo_identity.len() != 64
-        || !request
-            .expected_repo_identity
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    if !crate::hash::is_sha256_hex(&request.expected_repo_identity)
         || !valid_submodule_path(&request.path)
         || !matches!(
             request.expected_mode,
