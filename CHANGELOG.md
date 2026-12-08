@@ -4,6 +4,18 @@ All notable changes to gitpane are documented here.
 
 ## [Unreleased]
 
+## [0.20.5] - 2026-12-08
+
+### Fixed
+- Treat repositories, linked worktrees, and submodules with Git's transient `.invalid` `HEAD` placeholder as unborn branches instead of failing status. ([#311](https://github.com/affromero/gitpane/pull/311), closes [#310](https://github.com/affromero/gitpane/issues/310))
+- Keep per-repository status errors scoped to the affected repository in VS Code, and stop labeling backend errors as theme or worktree-display errors. ([#311](https://github.com/affromero/gitpane/pull/311), closes [#310](https://github.com/affromero/gitpane/issues/310))
+- Prevent panics when truncating long multibyte UTF-8 branch names in the Git graph, handle missing parent commits in shallow clones during diff-stat batching, and guard concurrent worktree polls in the TUI. ([#313](https://github.com/affromero/gitpane/pull/313), closes [#312](https://github.com/affromero/gitpane/issues/312))
+- Fix opening stashed file diffs, submodule symlink revision tracking, and GitHub provider cleanup on disposal in VS Code. ([#313](https://github.com/affromero/gitpane/pull/313), closes [#312](https://github.com/affromero/gitpane/issues/312))
+
+### Changed
+- Drop unused vendored OpenSSL and trim Cargo features, cutting release binary size by 25%, and optimize TUI rendering, filesystem watcher routing, Git and bridge operations, and VS Code webview IPC. ([#313](https://github.com/affromero/gitpane/pull/313), closes [#312](https://github.com/affromero/gitpane/issues/312))
+- Update Clap to 4.6.10, toml to 1.2.3, walkdir to 2.5.1, ignore to 0.4.35, and serde_json to 1.0.157. ([#309](https://github.com/affromero/gitpane/pull/309), [#311](https://github.com/affromero/gitpane/pull/311))
+
 ## [0.20.4] - 2026-12-03
 
 ### Added
