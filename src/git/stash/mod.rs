@@ -250,7 +250,7 @@ fn entry_is_binary(
             let blob = repo.find_blob(entry.id())?;
             Ok(blob.is_binary() || std::str::from_utf8(blob.content()).is_err())
         }
-        _ => bail!("Unsupported stash tree entry mode: {mode:o}."),
+        _ => Err(eyre!("Unsupported stash tree entry mode: {mode:o}.")),
     }
 }
 
