@@ -119,14 +119,53 @@ test('reconfiguration clears stale themes and an explicit retry recovers within 
     finish(fixture());
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(controller.value, undefined);
-    assert.match(controller.error, /backend initialization failed/);
+    assert.equal(controller.error, undefined, 'backend errors must not be labeled as theme errors');
 
     reply = () => Promise.reject(new Error('theme temporarily unavailable'));
     await controller.retry();
-    assert.match(controller.error, /theme temporarily unavailable/);
+    assert.match(controller.error, /^Gitpane theme: theme temporarily unavailable/);
     reply = () => Promise.resolve(fixture());
     await controller.retry();
     assert.equal(controller.value.name, 'custom');
     assert.equal(controller.error, undefined);
+  } finally { controller.dispose(); }
+});
+
+test('backend error recovery reloads theme in the same generation without mislabeling errors', async () => {
+  let notify;
+  let staleFinish;
+  let calls = 0;
+  let reply = () => { calls++; return new Promise(resolve => { staleFinish = resolve; }); };
+  const backend = { generation: 1, state: { status: 'initializing' },
+    onDidChange(handler) { notify = handler; return { dispose() {} }; }, theme: () => reply() };
+  const controller = new ThemeController(backend);
+  try {
+    backend.state = { status: 'ready' };
+    notify(backend.state);
+    assert.equal(calls, 1);
+
+    backend.state = { status: 'error', error: new Error('backend crashed') };
+    notify(backend.state);
+    assert.equal(controller.value, undefined);
+    assert.equal(controller.error, undefined);
+
+    // Retrying while the backend itself is down must not surface a "Gitpane theme:" error.
+    reply = () => Promise.reject(new Error('backend crashed'));
+    await controller.retry();
+    assert.equal(controller.error, undefined);
+
+    // Recovering within the same generation starts a fresh load even if the earlier one is still pending.
+    reply = () => { calls++; return Promise.resolve(fixture()); };
+    backend.state = { status: 'ready' };
+    notify(backend.state);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 2);
+    assert.equal(controller.value.name, 'custom');
+    assert.equal(controller.error, undefined);
+
+    // Late resolution of the superseded request does not disturb the recovered theme.
+    staleFinish(fixture());
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(controller.value.name, 'custom');
   } finally { controller.dispose(); }
 });

@@ -82,10 +82,9 @@ fn object(
     if reference == "HEAD" || commit_oid(reference) {
         let commit = if reference == "HEAD" {
             let head = repo.head().map_err(|error| {
-                if matches!(
-                    error.code(),
-                    git2::ErrorCode::NotFound | git2::ErrorCode::UnbornBranch
-                ) {
+                if error.code() == git2::ErrorCode::NotFound
+                    || crate::git::is_unborn_head_error(repo, &error)
+                {
                     content_not_found()
                 } else {
                     repository_error(error)
@@ -756,6 +755,26 @@ mod tests {
                 .unwrap_err()
                 .code,
             "content_not_found"
+        );
+    }
+
+    #[test]
+    fn placeholder_head_reports_content_not_found_for_head_blobs() {
+        let (_directory, root, repo) = fixture();
+        let scope = Scope::new(vec![root.clone()]).unwrap();
+        fs::write(repo.path().join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+        assert_eq!(
+            metadata(&scope, request(&root, "HEAD", "docs/file1.txt"))
+                .unwrap_err()
+                .code,
+            "content_not_found"
+        );
+        fs::write(repo.path().join("HEAD"), "ref: refs/heads/..bad\n").unwrap();
+        assert_eq!(
+            metadata(&scope, request(&root, "HEAD", "docs/file1.txt"))
+                .unwrap_err()
+                .code,
+            "repository_error"
         );
     }
 }

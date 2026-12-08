@@ -8,6 +8,7 @@ use tempfile::TempDir;
 use super::serve;
 use crate::config::{GraphConfig, SubmoduleConfig, WorktreeConfig};
 
+mod placeholder_head;
 mod self_removal;
 
 fn repo_with_files(path: &Path) -> Repository {

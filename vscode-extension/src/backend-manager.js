@@ -393,7 +393,16 @@ class BackendManager {
       if (!this.disposed && generation !== this.generation) {
         throw new BridgeError('workspace_changed', 'Workspace changed before the Gitpane response arrived.');
       }
-      const invalidWorktreePlan = method === 'worktree_plan' && error?.code === 'invalid_request';
+      const invalidStatus = method === 'status' &&
+        ['invalid_request', 'repository_error', 'outside_workspace', 'stale_target'].includes(error?.code);
+      const invalidGraph = ['graph', 'graph_revision', 'commit_files', 'branch_review'].includes(method) &&
+        ['invalid_request', 'repository_error', 'outside_workspace', 'stale_target', 'unsupported_backend'].includes(error?.code);
+      const invalidSort = method === 'sort_repositories' &&
+        ['invalid_request', 'repository_error', 'outside_workspace', 'stale_target', 'unsupported_backend'].includes(error?.code);
+      const invalidFileAction = method === 'file_action_preview' &&
+        ['invalid_request', 'repository_error', 'outside_workspace', 'stale_target', 'unsupported_backend', 'file_changed', 'file_too_large'].includes(error?.code);
+      const invalidWorktreePlan = method === 'worktree_plan' &&
+        ['invalid_request', 'repository_error', 'outside_workspace', 'stale_target', 'unsupported_backend'].includes(error?.code);
       const invalidExternalWorktree = method === 'external_worktree_validate' && ['invalid_request', 'unsupported_backend', 'stale_target', 'outside_workspace', 'repository_error'].includes(error?.code);
       const invalidWorktreePreview = method === 'worktree_remove_preview' && ['invalid_request', 'unsupported_backend', 'stale_target', 'outside_workspace', 'repository_error'].includes(error?.code);
       const invalidLink = method === 'working_symlink' &&
@@ -416,7 +425,7 @@ class BackendManager {
       const invalidUiConfig = method === 'ui_config' && ['invalid_request', 'unsupported_backend'].includes(error?.code);
       const invalidLauncher = ['launchers_list', 'launcher_plan', 'launcher_validate'].includes(method) &&
         ['invalid_request', 'unsupported', 'unsupported_backend', 'unsupported_placement', 'config_error', 'session_error', 'stale_launcher', 'stale_target', 'outside_workspace', 'repository_error'].includes(error?.code);
-      if (!isChanges && !this.disposed && generation === this.generation && current() && !invalidWorktreePlan && !invalidExternalWorktree && !invalidWorktreePreview && !invalidLink && !invalidSubmodule && !invalidIdentity && !invalidBlob && !invalidPointer && !invalidStash && !invalidRepositoryPreview && !staleChanges && !obsoleteRelease && !invalidTheme && !invalidUiConfig && !invalidLauncher) {
+      if (!isChanges && !this.disposed && generation === this.generation && current() && !invalidStatus && !invalidGraph && !invalidSort && !invalidFileAction && !invalidWorktreePlan && !invalidExternalWorktree && !invalidWorktreePreview && !invalidLink && !invalidSubmodule && !invalidIdentity && !invalidBlob && !invalidPointer && !invalidStash && !invalidRepositoryPreview && !staleChanges && !obsoleteRelease && !invalidTheme && !invalidUiConfig && !invalidLauncher) {
         this.setState('error', error);
       }
       throw error;

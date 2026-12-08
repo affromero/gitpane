@@ -66,10 +66,8 @@ fn head_filemode(
             }
         }
         Err(failure)
-            if matches!(
-                failure.code(),
-                git2::ErrorCode::UnbornBranch | git2::ErrorCode::NotFound
-            ) =>
+            if failure.code() == git2::ErrorCode::NotFound
+                || crate::git::is_unborn_head_error(repo, &failure) =>
         {
             None
         }

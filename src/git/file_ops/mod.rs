@@ -43,46 +43,45 @@ fn arguments_with_repo(
                 &owned
             }
         };
-        if matches!(operation, FileOperation::Discard) {
-            match repo.head() {
-                Ok(_) => {}
-                Err(error) if error.code() == git2::ErrorCode::UnbornBranch => {
-                    if !repo.status_file(selected)?.is_index_new() {
-                        return Err(color_eyre::eyre::eyre!(
-                            "Cannot discard a path that is not a staged addition before the first commit"
-                        ));
-                    }
-                    words = vec!["rm", "-f"];
-                }
-                Err(error) => return Err(error.into()),
+        let head = super::resolve_head(repo)?;
+        if matches!(operation, FileOperation::Discard) && head.is_none() {
+            if !super::status_file(repo, selected)?.is_index_new() {
+                return Err(color_eyre::eyre::eyre!(
+                    "Cannot discard a path that is not a staged addition before the first commit"
+                ));
             }
+            words = vec!["rm", "-f"];
         }
-        let mut options = git2::StatusOptions::new();
-        options
-            .show(git2::StatusShow::Index)
-            .renames_head_to_index(true);
-        let statuses = repo.statuses(Some(&mut options))?;
-        for entry in statuses.iter() {
-            let Some(delta) = entry.head_to_index() else {
-                continue;
-            };
-            if delta.status() != git2::Delta::Renamed || delta.new_file().path() != Some(selected) {
-                continue;
-            }
-            if let Some(old) = delta.old_file().path() {
-                if matches!(operation, FileOperation::Discard) {
-                    match std::fs::symlink_metadata(repo_path.join(old)) {
-                        Ok(_) => {
-                            return Err(color_eyre::eyre::eyre!(
-                                "Cannot discard rename: '{}' already exists. Move it aside first to preserve its contents.",
-                                old.display()
-                            ));
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(error) => return Err(error.into()),
-                    }
+        if head.is_some() {
+            let mut options = git2::StatusOptions::new();
+            options
+                .show(git2::StatusShow::Index)
+                .renames_head_to_index(true);
+            let statuses = repo.statuses(Some(&mut options))?;
+            for entry in statuses.iter() {
+                let Some(delta) = entry.head_to_index() else {
+                    continue;
+                };
+                if delta.status() != git2::Delta::Renamed
+                    || delta.new_file().path() != Some(selected)
+                {
+                    continue;
                 }
-                paths.push(old.to_path_buf());
+                if let Some(old) = delta.old_file().path() {
+                    if matches!(operation, FileOperation::Discard) {
+                        match std::fs::symlink_metadata(repo_path.join(old)) {
+                            Ok(_) => {
+                                return Err(color_eyre::eyre::eyre!(
+                                    "Cannot discard rename: '{}' already exists. Move it aside first to preserve its contents.",
+                                    old.display()
+                                ));
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    paths.push(old.to_path_buf());
+                }
             }
         }
     }
@@ -103,7 +102,8 @@ pub(crate) fn diff(repo_path: &Path, selected: &Path) -> color_eyre::Result<Stri
     if let Some(text) = conflict_diff(&repo, selected)? {
         return Ok(text);
     }
-    let untracked = repo_path.join(selected).is_dir() || repo.status_file(selected)?.is_wt_new();
+    let untracked =
+        repo_path.join(selected).is_dir() || super::status_file(&repo, selected)?.is_wt_new();
     if untracked {
         let mut options = git2::DiffOptions::new();
         options
@@ -122,13 +122,9 @@ pub(crate) fn diff(repo_path: &Path, selected: &Path) -> color_eyre::Result<Stri
         });
     }
     let mut args = arguments_with_repo(repo_path, Some(&repo), selected, FileOperation::Diff)?;
-    match repo.head() {
-        Ok(_) => {}
-        Err(error) if error.code() == git2::ErrorCode::UnbornBranch => {
-            // An unborn branch has an index but no HEAD tree yet.
-            args[2] = "--cached".to_owned();
-        }
-        Err(error) => return Err(error.into()),
+    if super::resolve_head(&repo)?.is_none() {
+        // An unborn branch has an index but no HEAD tree yet.
+        args[2] = "--cached".to_owned();
     }
     let output =
         super::process::run_git_op_bounded(repo_path, &args, std::time::Duration::from_secs(30))?;

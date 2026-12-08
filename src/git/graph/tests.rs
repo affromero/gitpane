@@ -953,3 +953,39 @@ fn nested_slash_tags_resolve_via_tag_glob() {
         rows[0].labels
     );
 }
+
+#[test]
+fn revision_scoped_handles_placeholder_head_on_repo_and_linked_worktree() {
+    let tmp = TempDir::new().unwrap();
+    let main_dir = tmp.path().join("main");
+    let wt_dir = tmp.path().join("wt");
+    let repo = Repository::init(&main_dir).unwrap();
+    let root_oid = create_commit(&repo, "root", &[]);
+    let root = repo.find_commit(root_oid).unwrap();
+    repo.branch("wt", &root, false).unwrap();
+    let mut add_opts = git2::WorktreeAddOptions::new();
+    let wt_ref = repo.find_reference("refs/heads/wt").unwrap();
+    add_opts.reference(Some(&wt_ref));
+    repo.worktree("wt", &wt_dir, Some(&add_opts)).unwrap();
+
+    let wt_head = repo.commondir().join("worktrees").join("wt").join("HEAD");
+    std::fs::write(&wt_head, "ref: refs/heads/.invalid\n").unwrap();
+
+    let main_rev_placeholder =
+        GraphBuilder::revision_scoped(&main_dir, &crate::config::BranchFilter::All, &|_| true)
+            .unwrap();
+    let wt_rev_placeholder =
+        GraphBuilder::revision_scoped(&wt_dir, &crate::config::BranchFilter::All, &|_| true)
+            .unwrap();
+
+    // Once Git finishes checkout and updates HEAD, the revision fingerprint changes.
+    std::fs::write(&wt_head, "ref: refs/heads/wt\n").unwrap();
+    let main_rev_ready =
+        GraphBuilder::revision_scoped(&main_dir, &crate::config::BranchFilter::All, &|_| true)
+            .unwrap();
+    let wt_rev_ready =
+        GraphBuilder::revision_scoped(&wt_dir, &crate::config::BranchFilter::All, &|_| true)
+            .unwrap();
+    assert_ne!(main_rev_placeholder, main_rev_ready);
+    assert_ne!(wt_rev_placeholder, wt_rev_ready);
+}

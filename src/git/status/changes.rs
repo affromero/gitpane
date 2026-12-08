@@ -338,10 +338,8 @@ fn current_head(repo: &Repository) -> Result<Option<git2::Oid>, ChangeError> {
     match repo.head().and_then(|head| head.peel_to_commit()) {
         Ok(commit) => Ok(Some(commit.id())),
         Err(error)
-            if matches!(
-                error.code(),
-                git2::ErrorCode::NotFound | git2::ErrorCode::UnbornBranch
-            ) =>
+            if error.code() == git2::ErrorCode::NotFound
+                || crate::git::is_unborn_head_error(repo, &error) =>
         {
             Ok(None)
         }
@@ -378,48 +376,107 @@ pub(crate) fn collect_changes(
     // Staged gitlinks belong to the HEAD-to-index comparison independently
     // of checkout state.
     if !sub_cfg.ignore_dirty {
-        let staged = captured_statuses(repo, sub_cfg, git2::StatusShow::Index)?;
-        for entry in staged.iter() {
-            if !entry.status().is_conflicted() {
-                add_index(
-                    entry.status(),
-                    entry.head_to_index(),
+        match captured_statuses(repo, sub_cfg, git2::StatusShow::Index) {
+            Ok(staged) => {
+                for entry in staged.iter() {
+                    if !entry.status().is_conflicted() {
+                        add_index(
+                            entry.status(),
+                            entry.head_to_index(),
+                            &index,
+                            &mut records,
+                            max_records,
+                            &submodules,
+                        )?;
+                    }
+                }
+            }
+            Err(error) if crate::git::is_invalid_head_placeholder_error(repo, &error) => {
+                let unborn_opts = crate::git::UnbornStatusOptions {
+                    show: git2::StatusShow::Index,
+                    exclude_submodules: false,
+                    include_untracked: true,
+                    recurse_untracked_dirs: true,
+                    include_ignored: false,
+                    recurse_ignored_dirs: false,
+                    include_unmodified: false,
+                    disable_pathspec_match: false,
+                    pathspecs: &[],
+                };
+                crate::git::for_each_unborn_status::<ChangeError, _>(
+                    repo,
                     &index,
-                    &mut records,
-                    max_records,
-                    &submodules,
+                    &unborn_opts,
+                    |status, h2i, _| {
+                        if !status.is_conflicted() {
+                            add_index(status, h2i, &index, &mut records, max_records, &submodules)?;
+                        }
+                        Ok(())
+                    },
                 )?;
             }
+            Err(error) => return Err(error.into()),
         }
     }
     // Keep worktree renames as the deletion and untracked addition Git's
     // file actions operate on. Staged rename detection remains enabled.
     require_head(repo, baseline)?;
     if sub_cfg.ignore_dirty {
-        let statuses = captured_statuses(repo, sub_cfg, git2::StatusShow::IndexAndWorkdir)?;
-        for entry in statuses.iter() {
-            let status = entry.status();
-            if status.is_conflicted() {
-                continue;
+        match captured_statuses(repo, sub_cfg, git2::StatusShow::IndexAndWorkdir) {
+            Ok(statuses) => {
+                for entry in statuses.iter() {
+                    let status = entry.status();
+                    if status.is_conflicted() {
+                        continue;
+                    }
+                    // Ignore rules apply to the paired deltas. A non-gitlink type change
+                    // can retain the staged side even when a pure gitlink is hidden.
+                    add_index(
+                        status,
+                        entry.head_to_index(),
+                        &index,
+                        &mut records,
+                        max_records,
+                        &submodules,
+                    )?;
+                    add_working(
+                        status,
+                        entry.index_to_workdir(),
+                        &index,
+                        &mut records,
+                        max_records,
+                        &submodules,
+                    )?;
+                }
             }
-            // Ignore rules apply to the paired deltas. A non-gitlink type change
-            // can retain the staged side even when a pure gitlink is hidden.
-            add_index(
-                status,
-                entry.head_to_index(),
-                &index,
-                &mut records,
-                max_records,
-                &submodules,
-            )?;
-            add_working(
-                status,
-                entry.index_to_workdir(),
-                &index,
-                &mut records,
-                max_records,
-                &submodules,
-            )?;
+            Err(error) if crate::git::is_invalid_head_placeholder_error(repo, &error) => {
+                let unborn_opts = crate::git::UnbornStatusOptions {
+                    show: git2::StatusShow::IndexAndWorkdir,
+                    exclude_submodules: true,
+                    include_untracked: true,
+                    recurse_untracked_dirs: true,
+                    include_ignored: false,
+                    recurse_ignored_dirs: false,
+                    include_unmodified: false,
+                    disable_pathspec_match: false,
+                    pathspecs: &[],
+                };
+                crate::git::for_each_unborn_status::<ChangeError, _>(
+                    repo,
+                    &index,
+                    &unborn_opts,
+                    |status, h2i, i2w| {
+                        if status.is_conflicted() {
+                            return Ok(());
+                        }
+                        add_index(status, h2i, &index, &mut records, max_records, &submodules)?;
+                        add_working(status, i2w, &index, &mut records, max_records, &submodules)?;
+                        Ok(())
+                    },
+                )?;
+                require_head(repo, baseline)?;
+            }
+            Err(error) => return Err(error.into()),
         }
     } else {
         for delta in working_diff(repo, &index, true)?.deltas() {

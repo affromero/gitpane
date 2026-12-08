@@ -40,8 +40,12 @@ class ThemePicker {
         const version = this.reconcileVersion;
         let value, error;
         try { value = validateTheme(await this.backend.theme()); }
-        catch (failure) { error = `Gitpane theme: ${failure.message}`; }
+        catch (failure) {
+          if (this.backend.state?.status !== 'ready') break;
+          error = `Gitpane theme: ${failure.message}`;
+        }
         if (this.disposed) return;
+        if (this.backend.state?.status !== 'ready') break;
         if (generation !== this.backend.generation || version !== this.reconcileVersion) continue;
         this.reconcilePending = false;
         const active = this.active;

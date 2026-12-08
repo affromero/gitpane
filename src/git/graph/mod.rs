@@ -188,10 +188,8 @@ impl GraphBuilder {
         let resolved = match head.resolve() {
             Ok(resolved) => resolved.target(),
             Err(error)
-                if matches!(
-                    error.code(),
-                    git2::ErrorCode::UnbornBranch | git2::ErrorCode::NotFound
-                ) =>
+                if error.code() == git2::ErrorCode::NotFound
+                    || crate::git::is_unborn_head_error(&repo, &error) =>
             {
                 None
             }

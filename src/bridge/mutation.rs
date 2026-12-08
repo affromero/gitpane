@@ -105,7 +105,7 @@ pub(super) fn verify_sync_head(
 ) -> Result<String, BridgeError> {
     let repo = git2::Repository::open(repo_path).map_err(repo_error)?;
     let head = repo.head().map_err(|error| {
-        if error.code() == git2::ErrorCode::UnbornBranch {
+        if crate::git::is_unborn_head_error(&repo, &error) {
             BridgeError::new(
                 "stale_target",
                 "Cannot sync a repository without a HEAD commit",
@@ -221,7 +221,7 @@ pub(super) fn working_symlink(scope: &Scope, input: WorkingSymlink) -> Result<Va
     let repo_path = scope.repository(&input.repo)?;
     validate_file_path(scope, &repo_path, &input.path)?;
     let repo = git2::Repository::open(&repo_path).map_err(repo_error)?;
-    let status = repo.status_file(&input.path).map_err(repo_error)?;
+    let status = crate::git::status_file(&repo, &input.path).map_err(repo_error)?;
     let working = git2::Status::WT_NEW
         | git2::Status::WT_MODIFIED
         | git2::Status::WT_TYPECHANGE
@@ -234,7 +234,7 @@ pub(super) fn working_symlink(scope: &Scope, input: WorkingSymlink) -> Result<Va
     }
     let target = file_identity::link_target(&repo_path.join(&input.path))?;
     if scope.repository(&input.repo)? != repo_path
-        || repo.status_file(&input.path).map_err(repo_error)? != status
+        || crate::git::status_file(&repo, &input.path).map_err(repo_error)? != status
     {
         return Err(BridgeError::new(
             "stale_target",
@@ -262,7 +262,7 @@ fn prepare_file_action(
             ));
         }
     }
-    let status = repo.status_file(&input.path).map_err(repo_error)?;
+    let status = crate::git::status_file(&repo, &input.path).map_err(repo_error)?;
     let staged = status.intersects(
         git2::Status::INDEX_NEW
             | git2::Status::INDEX_MODIFIED

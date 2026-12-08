@@ -119,10 +119,8 @@ fn head_tree_optional(repo: &Repository) -> Result<Option<git2::Tree<'_>>, git2:
     match repo.head().and_then(|head| head.peel_to_tree()) {
         Ok(tree) => Ok(Some(tree)),
         Err(error)
-            if matches!(
-                error.code(),
-                git2::ErrorCode::UnbornBranch | git2::ErrorCode::NotFound
-            ) =>
+            if error.code() == git2::ErrorCode::NotFound
+                || crate::git::is_unborn_head_error(repo, &error) =>
         {
             Ok(None)
         }
@@ -644,10 +642,8 @@ fn observe_child_inner(
     let head = match child.head().and_then(|head| head.peel_to_commit()) {
         Ok(head) => Some(head),
         Err(error)
-            if matches!(
-                error.code(),
-                git2::ErrorCode::NotFound | git2::ErrorCode::UnbornBranch
-            ) =>
+            if error.code() == git2::ErrorCode::NotFound
+                || crate::git::is_unborn_head_error(child, &error) =>
         {
             None
         }
