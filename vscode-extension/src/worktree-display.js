@@ -20,7 +20,7 @@ class WorktreeDisplay {
       this.value = undefined;
       this.launcherKeys = [];
       this.reviewConfigured = false;
-      this.error = state.status === 'error' ? `Gitpane worktree display: ${state.error?.message || 'Backend unavailable.'}` : undefined;
+      this.error = undefined;
       this.notify();
     });
     if (backend.state?.status === 'ready') this.load();
@@ -56,7 +56,12 @@ class WorktreeDisplay {
       this.value = undefined;
       this.launcherKeys = [];
       this.reviewConfigured = false;
-      this.error = `Gitpane worktree display: ${error.message}`;
+      if (this.backend.state?.status === 'error') {
+        this.error = undefined;
+        this.generation = undefined;
+      } else {
+        this.error = `Gitpane worktree display: ${error.message}`;
+      }
     }
     this.notify();
   }

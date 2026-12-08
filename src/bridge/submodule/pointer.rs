@@ -138,10 +138,8 @@ fn read_head(repo: &git2::Repository) -> Result<Option<git2::Commit<'_>>, Bridge
     match repo.head() {
         Ok(head) => Ok(Some(head.peel_to_commit().map_err(repository_error)?)),
         Err(error)
-            if matches!(
-                error.code(),
-                git2::ErrorCode::UnbornBranch | git2::ErrorCode::NotFound
-            ) =>
+            if error.code() == git2::ErrorCode::NotFound
+                || crate::git::is_unborn_head_error(repo, &error) =>
         {
             Ok(None)
         }

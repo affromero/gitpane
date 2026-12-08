@@ -288,10 +288,9 @@ mod unix {
         let child = git2::Repository::open(path).map_err(error)?;
         let head = child.find_reference("HEAD").map_err(error)?;
         let branch_ref = head.symbolic_target().map_err(error)?.map(str::to_owned);
-        let oid = match child.head() {
-            Ok(reference) => Some(reference.peel_to_commit().map_err(error)?.id()),
-            Err(failure) if failure.code() == git2::ErrorCode::UnbornBranch => None,
-            Err(failure) => return Err(error(failure)),
+        let oid = match crate::git::resolve_head(&child).map_err(error)? {
+            Some(reference) => Some(reference.peel_to_commit().map_err(error)?.id()),
+            None => None,
         };
         Ok(ChildHead { branch_ref, oid })
     }
@@ -303,6 +302,7 @@ mod unix {
         let branch = head
             .branch_ref
             .as_deref()
+            .filter(|name| name.as_bytes() != crate::git::INVALID_HEAD_PLACEHOLDER)
             .and_then(|name| name.strip_prefix("refs/heads/"));
         let pull_rebase = config_value(&config, "pull.rebase")?;
         let branch_rebase = match branch {

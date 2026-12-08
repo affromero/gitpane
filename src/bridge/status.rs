@@ -753,4 +753,92 @@ mod tests {
         assert_eq!(compact["files"].as_array().unwrap().len(), 1);
         assert!(serde_json::to_vec(&compact).unwrap().len() < 4096);
     }
+
+    #[test]
+    fn status_treats_invalid_head_placeholder_as_unborn_for_worktrees_and_submodules() {
+        let (_temp, repo, _scope) = fixture();
+        let repository = Repository::open(&repo).unwrap();
+        let signature = git2::Signature::now("Test", "test@example.invalid").unwrap();
+        let tree_id = repository.index().unwrap().write_tree().unwrap();
+        let tree = repository.find_tree(tree_id).unwrap();
+        let commit_oid = repository
+            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
+            .unwrap();
+        let commit = repository.find_commit(commit_oid).unwrap();
+        repository.branch("wt", &commit, false).unwrap();
+
+        let linked = repo.parent().unwrap().join("linked-wt");
+        let mut add_opts = git2::WorktreeAddOptions::new();
+        let wt_ref = repository.find_reference("refs/heads/wt").unwrap();
+        add_opts.reference(Some(&wt_ref));
+        repository
+            .worktree("linked-wt", &linked, Some(&add_opts))
+            .unwrap();
+        let linked = linked.canonicalize().unwrap();
+
+        // Simulate Git's transient clone/init HEAD placeholder in the linked worktree.
+        let wt_head = repository
+            .commondir()
+            .join("worktrees")
+            .join("linked-wt")
+            .join("HEAD");
+        std::fs::write(&wt_head, "ref: refs/heads/.invalid\n").unwrap();
+        std::fs::write(linked.join("pending.txt"), "untracked\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("pending.txt", linked.join("link")).unwrap();
+
+        // Also simulate an initialized submodule in `repo` whose HEAD is `.invalid`.
+        let sub_dir = repo.join("sub");
+        Repository::init(&sub_dir).unwrap();
+        std::fs::write(sub_dir.join(".git/HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+        std::fs::write(
+            repo.join(".gitmodules"),
+            "[submodule \"sub\"]\n path = sub\n url = ./sub\n",
+        )
+        .unwrap();
+
+        let scope = Scope::new(vec![repo.clone(), linked.clone()]).unwrap();
+        let main_status =
+            query(&repo, &scope, &SubmoduleConfig::default(), true, true, &[]).unwrap();
+        let worktrees = main_status["worktrees"].as_array().unwrap();
+        assert_eq!(worktrees.len(), 1);
+        assert_eq!(worktrees[0]["branch"], "(no branch)");
+        assert_eq!(worktrees[0]["is_dirty"], true);
+
+        let mut watched = vec![PathBuf::from("pending.txt")];
+        #[cfg(unix)]
+        watched.push(PathBuf::from("link"));
+        let wt_status = query(
+            &linked,
+            &scope,
+            &SubmoduleConfig::default(),
+            false,
+            true,
+            &watched,
+        )
+        .unwrap();
+        assert_eq!(wt_status["branch"], "(no branch)");
+        assert!(wt_status["head_oid"].is_null());
+        assert!(wt_status["watched_errors"].as_array().unwrap().is_empty());
+        assert!(
+            wt_status["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["path"] == "pending.txt" && f["status"] == "untracked")
+        );
+
+        // A genuinely corrupt HEAD ref must still fail status.
+        std::fs::write(&wt_head, "ref: refs/heads/..bad\n").unwrap();
+        let err = query(
+            &linked,
+            &scope,
+            &SubmoduleConfig::default(),
+            false,
+            true,
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "repository_error");
+    }
 }

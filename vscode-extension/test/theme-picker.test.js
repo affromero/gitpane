@@ -224,3 +224,27 @@ test('reopening during an uncertain save preserves the new preview and updates i
     assert.equal(f.controller.value.name, 'blue', 'cancel restores the theme actually saved by the earlier worker');
   } finally { f.dispose(); }
 });
+
+test('reconcile defers without labeling backend errors as theme errors and retries on recovery', async () => {
+  const f = fixture();
+  try {
+    await tick();
+    const closed = deferred();
+    f.backend.themeSave = async () => { throw Object.assign(new Error('lost response'), { code: 'outcome_unknown', workerClosed: closed.promise }); };
+    const open = f.subject.open(); await tick(); f.picker.choose('blue'); await tick(); f.picker.accept(); await open;
+    const errorsBefore = f.errors.length;
+    f.backend.theme = async () => {
+      f.backend.emit({ status: 'error', error: new Error('backend exited') });
+      throw new Error('backend exited');
+    };
+    closed.resolve(); await tick(); await tick();
+    assert.equal(f.controller.error, undefined, 'backend error during reconcile must not become a theme error');
+    assert.equal(f.errors.length, errorsBefore, 'backend error during reconcile must not pop a theme reload toast');
+    f.backend.persisted = 'blue';
+    f.backend.theme = async () => theme('blue');
+    f.backend.emit({ status: 'ready' });
+    await tick(); await tick();
+    assert.equal(f.controller.value.name, 'blue');
+    assert.equal(f.controller.error, undefined);
+  } finally { f.dispose(); }
+});

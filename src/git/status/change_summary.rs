@@ -358,28 +358,67 @@ pub(super) fn collect_change_summary(
     // untracked-directory entries. Path equality normalizes that separator.
     let mut flags = std::collections::BTreeMap::<std::ffi::OsString, Status>::new();
     let mut recorded_commits = std::collections::BTreeMap::new();
-    for entry in repo.statuses(Some(&mut opts))?.iter() {
-        if let Some(staged) = entry.head_to_index() {
-            let old = staged.old_file();
-            let new = staged.new_file();
-            if old.mode() == git2::FileMode::Commit
-                && new.mode() == git2::FileMode::Commit
-                && old.id() != new.id()
-                && let Some(path) = new.path()
-            {
-                recorded_commits.insert(path.as_os_str().to_owned(), (old.id(), new.id()));
+    match repo.statuses(Some(&mut opts)) {
+        Ok(statuses) => {
+            for entry in statuses.iter() {
+                if let Some(staged) = entry.head_to_index() {
+                    let old = staged.old_file();
+                    let new = staged.new_file();
+                    if old.mode() == git2::FileMode::Commit
+                        && new.mode() == git2::FileMode::Commit
+                        && old.id() != new.id()
+                        && let Some(path) = new.path()
+                    {
+                        recorded_commits.insert(path.as_os_str().to_owned(), (old.id(), new.id()));
+                    }
+                }
+                let delta = entry
+                    .index_to_workdir()
+                    .or_else(|| entry.head_to_index())
+                    .ok_or_else(|| color_eyre::eyre::eyre!("Git status entry has no delta"))?;
+                let path = delta
+                    .new_file()
+                    .path()
+                    .map(|path| path.as_os_str().to_owned())
+                    .ok_or_else(|| color_eyre::eyre::eyre!("Git status entry has no path"))?;
+                *flags.entry(path).or_insert(Status::empty()) |= entry.status();
             }
         }
-        let delta = entry
-            .index_to_workdir()
-            .or_else(|| entry.head_to_index())
-            .ok_or_else(|| color_eyre::eyre::eyre!("Git status entry has no delta"))?;
-        let path = delta
-            .new_file()
-            .path()
-            .map(|path| path.as_os_str().to_owned())
-            .ok_or_else(|| color_eyre::eyre::eyre!("Git status entry has no path"))?;
-        *flags.entry(path).or_insert(Status::empty()) |= entry.status();
+        Err(error) if crate::git::is_invalid_head_placeholder_error(repo, &error) => {
+            let unborn_opts = crate::git::UnbornStatusOptions {
+                show: if sub_cfg.ignore_dirty {
+                    git2::StatusShow::IndexAndWorkdir
+                } else {
+                    git2::StatusShow::Index
+                },
+                exclude_submodules: sub_cfg.ignore_dirty,
+                include_untracked: true,
+                recurse_untracked_dirs,
+                include_ignored: false,
+                recurse_ignored_dirs: false,
+                include_unmodified: false,
+                disable_pathspec_match: false,
+                pathspecs: &[],
+            };
+            crate::git::for_each_unborn_status::<color_eyre::Report, _>(
+                repo,
+                &index,
+                &unborn_opts,
+                |status, h2i, i2w| {
+                    let delta = i2w
+                        .or(h2i)
+                        .ok_or_else(|| color_eyre::eyre::eyre!("Git status entry has no delta"))?;
+                    let path = delta
+                        .new_file()
+                        .path()
+                        .map(|path| path.as_os_str().to_owned())
+                        .ok_or_else(|| color_eyre::eyre::eyre!("Git status entry has no path"))?;
+                    *flags.entry(path).or_insert(Status::empty()) |= status;
+                    Ok(())
+                },
+            )?;
+        }
+        Err(error) => return Err(error.into()),
     }
     if !sub_cfg.ignore_dirty {
         for delta in working_diff(repo, &index, recurse_untracked_dirs)?.deltas() {

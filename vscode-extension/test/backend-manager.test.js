@@ -49,6 +49,10 @@ readline.createInterface({input: process.stdin}).on('line', line => {
     setTimeout(() => send({id: request.id, result: {roots: snapshot}}), 100);
   } else if (request.method === 'status' && request.params.repo.endsWith('bad')) {
     send({id: request.id, error: {code: 'repository_error', message: 'Repository unavailable'}});
+  } else if (request.method === 'status' && request.params.repo.endsWith('unsupported')) {
+    send({id: request.id, error: {code: 'invalid_request', message: 'unknown field summary_only'}});
+  } else if (request.method === 'graph' && request.params.repo.endsWith('bad')) {
+    send({id: request.id, error: {code: 'repository_error', message: 'Graph unavailable'}});
   } else if (request.method === 'worktree_plan' && request.params.branch === 'bad branch') {
     send({id: request.id, error: {code: 'invalid_request', message: 'invalid branch name'}});
   } else if (request.method === 'worktree_plan' && request.params.branch === 'offline') {
@@ -838,7 +842,7 @@ test('invalid explicit backend path surfaces error without using bundled service
   assert.equal(executed.at(-1), custom);
 });
 
-test('backend errors are observable and a later successful request clears the error', async t => {
+test('per-repository status and graph errors keep the backend ready', async t => {
   const { manager, root } = fixture();
   t.after(() => manager.dispose());
   await manager.ready();
@@ -846,6 +850,23 @@ test('backend errors are observable and a later successful request clears the er
   const listener = manager.onDidChange(state => changes.push(state.status));
   t.after(() => listener.dispose());
   await assert.rejects(manager.status(path.join(root, 'bad')), error => error.code === 'repository_error');
+  await assert.rejects(manager.graph(path.join(root, 'bad'), false), error => error.code === 'repository_error');
+  assert.equal(manager.state.status, 'ready');
+  assert.deepEqual(changes, []);
+  assert.equal((await manager.status(path.join(root, 'good'))).method, 'status');
+});
+
+test('backend errors are observable and a later successful request clears the error', async t => {
+  const { manager, root } = fixture();
+  t.after(() => manager.dispose());
+  await manager.ready();
+  const changes = [];
+  const listener = manager.onDidChange(state => changes.push(state.status));
+  t.after(() => listener.dispose());
+  await assert.rejects(
+    manager.status(path.join(root, 'unsupported'), false, { summaryOnly: true, watchedPaths: [] }),
+    error => error.code === 'unsupported_backend'
+  );
   assert.equal(manager.state.status, 'error');
   assert.equal((await manager.status(path.join(root, 'good'))).method, 'status');
   assert.equal(manager.state.status, 'ready');

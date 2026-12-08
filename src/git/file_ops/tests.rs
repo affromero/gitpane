@@ -465,3 +465,33 @@ fn discarding_rename_preserves_a_recreated_dangling_symlink() {
         index_before
     );
 }
+
+#[test]
+fn file_ops_treat_placeholder_head_like_unborn_branch() {
+    if !crate::git::git_test_available() {
+        return;
+    }
+    let tmp = tempfile::TempDir::new().unwrap();
+    let repo = git2::Repository::init(tmp.path()).unwrap();
+    std::fs::write(tmp.path().join("added.txt"), "staged content\n").unwrap();
+    std::fs::write(tmp.path().join("untracked.txt"), "untracked content\n").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("added.txt")).unwrap();
+    index.write().unwrap();
+    std::fs::write(repo.path().join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+
+    assert_eq!(
+        arguments(tmp.path(), Path::new("added.txt"), FileOperation::Discard).unwrap(),
+        vec!["--literal-pathspecs", "rm", "-f", "--", "added.txt"]
+    );
+    assert!(
+        diff(tmp.path(), Path::new("added.txt"))
+            .unwrap()
+            .contains("staged content")
+    );
+    assert!(
+        diff(tmp.path(), Path::new("untracked.txt"))
+            .unwrap()
+            .contains("untracked content")
+    );
+}

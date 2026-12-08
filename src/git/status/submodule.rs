@@ -65,10 +65,8 @@ fn recorded_gitlink_paths(
             }
         }
         Err(error)
-            if matches!(
-                error.code(),
-                git2::ErrorCode::UnbornBranch | git2::ErrorCode::NotFound
-            ) => {}
+            if error.code() == git2::ErrorCode::NotFound
+                || crate::git::is_unborn_head_error(repo, &error) => {}
         Err(error) => return Err(error),
     }
     Ok(paths)
@@ -248,10 +246,8 @@ pub(crate) fn submodule_registrations(
     let head = match repo.head().and_then(|head| head.peel_to_tree()) {
         Ok(head) => Some(head),
         Err(error)
-            if matches!(
-                error.code(),
-                git2::ErrorCode::UnbornBranch | git2::ErrorCode::NotFound
-            ) =>
+            if error.code() == git2::ErrorCode::NotFound
+                || crate::git::is_unborn_head_error(repo, &error) =>
         {
             None
         }
@@ -491,10 +487,8 @@ fn observe_child_inner(
     let head = match child.head().and_then(|head| head.peel_to_commit()) {
         Ok(head) => Some(head),
         Err(error)
-            if matches!(
-                error.code(),
-                git2::ErrorCode::NotFound | git2::ErrorCode::UnbornBranch
-            ) =>
+            if error.code() == git2::ErrorCode::NotFound
+                || crate::git::is_unborn_head_error(child, &error) =>
         {
             None
         }
