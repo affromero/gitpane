@@ -7,6 +7,22 @@ const BACKEND_ITEMS = Object.freeze([
   Object.freeze({ label: 'Herdr desktop', kind: 'herdr-app' }),
   Object.freeze({ label: 'Rex', kind: 'rex' }),
   Object.freeze({ label: 'Orca', kind: 'orca' }),
+  Object.freeze({ label: 'cmux', kind: 'cmux' }),
+  Object.freeze({ label: 'Zellij', kind: 'zellij' }),
+  Object.freeze({ label: 'WezTerm', kind: 'wezterm' }),
+  Object.freeze({ label: 'Kitty', kind: 'kitty' }),
+]);
+
+const MUX_ENV_VARS = Object.freeze([
+  'TMUX', 'TMUX_PANE',
+  'HERDR_ENV', 'HERDR_PANE_ID', 'HERDR_TAB_ID', 'HERDR_WORKSPACE_ID', 'HERDR_SOCKET_PATH', 'HC_TERMINAL_ID',
+  'REX_BLOCK', 'REX_SESSION', 'REX_SERVER', 'REX_BIN_DIR',
+  'ORCA_TERMINAL_HANDLE', 'ORCA_PANE_KEY', 'ORCA_WORKSPACE_ID', 'ORCA_WORKTREE_ID',
+  'ORCA_CLI_COMMAND', 'ORCA_ENVIRONMENT', 'ORCA_PAIRING_CODE',
+  'CMUX_WORKSPACE_ID', 'CMUX_SURFACE_ID', 'CMUX_SOCKET_PATH',
+  'ZELLIJ', 'ZELLIJ_SESSION_NAME', 'ZELLIJ_PANE_ID',
+  'WEZTERM_PANE', 'WEZTERM_UNIX_SOCKET',
+  'KITTY_WINDOW_ID', 'KITTY_LISTEN_ON',
 ]);
 
 const BACKEND_IDS = Object.freeze(BACKEND_ITEMS.map(item => item.kind));
@@ -33,6 +49,7 @@ function backendItems() {
 module.exports = {
   BACKEND_IDS,
   BACKEND_ITEMS,
+  MUX_ENV_VARS,
   SETTING_VALUES,
   isBackendId,
   isSettingValue,

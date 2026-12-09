@@ -149,8 +149,8 @@
         },
         "gitpane.sessionBackend": {
           "type": "string",
-          "enum": ["auto", "tmux", "herdr", "herdr-core", "herdr-app", "rex", "orca"],
-          "enumDescriptions": ["Detect the multiplexer from the extension host environment.", "Check tmux sessions on the workspace host.", "Check legacy herdr sessions on the workspace host.", "Check headless Herdr Core terminals through hc.", "Check official Herdr desktop terminals through herdr-app and hc.", "Check local Rex terminal blocks through rex.", "Check local Orca terminals and agents through orca."],
+          "enum": ["auto", "tmux", "herdr", "herdr-core", "herdr-app", "rex", "orca", "cmux", "zellij", "wezterm", "kitty"],
+          "enumDescriptions": ["Detect the multiplexer from the extension host environment.", "Check tmux sessions on the workspace host.", "Check legacy herdr sessions on the workspace host.", "Check headless Herdr Core terminals through hc.", "Check official Herdr desktop terminals through herdr-app and hc.", "Check local Rex terminal blocks through rex.", "Check local Orca terminals and agents through orca.", "Check local cmux workspaces through cmux.", "Check local Zellij sessions through zellij.", "Check local WezTerm panes through wezterm cli.", "Check local Kitty windows through kitty remote control."],
           "default": "auto",
           "scope": "window",
           "ignoreSync": true,

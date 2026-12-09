@@ -4,9 +4,13 @@
 //! adding a new multiplexer does not require duplicating `match mux` blocks
 //! across the TUI, context menu, PR inbox, and VS Code bridge.
 
+pub(crate) mod cmux;
+pub(crate) mod kitty;
 pub(crate) mod orca;
 pub(crate) mod rex;
 pub(crate) mod types;
+pub(crate) mod wezterm;
+pub(crate) mod zellij;
 
 use std::path::{Path, PathBuf};
 
@@ -62,8 +66,18 @@ pub(crate) fn clear_mux_env(command: &mut std::process::Command) {
 }
 
 /// Valid values accepted by `[session] backend` (excluding `"auto"`).
-pub(crate) const BACKEND_NAMES: &[&str] =
-    &["tmux", "herdr", "herdr-core", "herdr-app", "rex", "orca"];
+pub(crate) const BACKEND_NAMES: &[&str] = &[
+    "tmux",
+    "herdr",
+    "herdr-core",
+    "herdr-app",
+    "rex",
+    "orca",
+    "cmux",
+    "zellij",
+    "wezterm",
+    "kitty",
+];
 
 impl Multiplexer {
     /// Parse a backend name used by `[session] backend` and the VS Code bridge.
@@ -75,6 +89,10 @@ impl Multiplexer {
             "herdr-app" => Some(Self::HerdrApp),
             "rex" => Some(Self::Rex),
             "orca" => Some(Self::Orca),
+            "cmux" => Some(Self::Cmux),
+            "zellij" => Some(Self::Zellij),
+            "wezterm" => Some(Self::WezTerm),
+            "kitty" => Some(Self::Kitty),
             "none" => Some(Self::None),
             _ => None,
         }
@@ -104,6 +122,10 @@ impl Multiplexer {
             Self::HerdrApp => "Herdr desktop",
             Self::Rex => "Rex",
             Self::Orca => "Orca",
+            Self::Cmux => "cmux",
+            Self::Zellij => "Zellij",
+            Self::WezTerm => "WezTerm",
+            Self::Kitty => "Kitty",
             Self::None => "session",
         }
     }
@@ -115,6 +137,10 @@ impl Multiplexer {
             Self::HerdrCore | Self::HerdrApp => ("Herdr terminal", "Herdr terminals"),
             Self::Rex => ("Rex block", "Rex blocks"),
             Self::Orca => ("Orca terminal", "Orca terminals"),
+            Self::Cmux => ("cmux workspace", "cmux workspaces"),
+            Self::Zellij => ("Zellij tab", "Zellij tabs"),
+            Self::WezTerm => ("WezTerm pane", "WezTerm panes"),
+            Self::Kitty => ("Kitty window", "Kitty windows"),
             Self::Tmux | Self::None => ("tmux", "tmux sessions"),
         }
     }
@@ -122,9 +148,12 @@ impl Multiplexer {
     /// Suffix shown on context menu goto entries (e.g. `" (focus terminal)"`).
     pub(crate) fn focus_suffix(self, goto_command: &str) -> String {
         match self {
-            Self::Herdr => " (focus tab)".to_string(),
+            Self::Herdr | Self::Zellij => " (focus tab)".to_string(),
             Self::HerdrApp | Self::Orca => " (focus terminal)".to_string(),
             Self::Rex => " (focus block)".to_string(),
+            Self::Cmux => " (focus workspace)".to_string(),
+            Self::WezTerm => " (focus pane)".to_string(),
+            Self::Kitty => " (focus window)".to_string(),
             Self::HerdrCore => " (attach)".to_string(),
             Self::Tmux | Self::None => match launcher::goto_placement(goto_command) {
                 Some(placement) => format!(" ({placement})"),
@@ -140,6 +169,10 @@ impl Multiplexer {
             Self::Herdr => "Open herdr tab".to_string(),
             Self::Rex => "Open Rex block".to_string(),
             Self::Orca => "Open Orca terminal".to_string(),
+            Self::Cmux => "Open cmux workspace".to_string(),
+            Self::Zellij => "Open Zellij tab".to_string(),
+            Self::WezTerm => "Open WezTerm pane".to_string(),
+            Self::Kitty => "Open Kitty window".to_string(),
             Self::Tmux | Self::None => match launcher::goto_placement(goto_command) {
                 Some(placement) => format!("Open session ({placement})"),
                 None => "Open session".to_string(),
@@ -154,6 +187,10 @@ impl Multiplexer {
             Self::Herdr => "no live herdr tab here",
             Self::Rex => "no live Rex block here",
             Self::Orca => "no live Orca terminal here",
+            Self::Cmux => "no live cmux workspace here",
+            Self::Zellij => "no live Zellij tab here",
+            Self::WezTerm => "no live WezTerm pane here",
+            Self::Kitty => "no live Kitty window here",
             Self::Tmux | Self::None => "no live tmux session here",
         }
     }
@@ -167,6 +204,10 @@ impl Multiplexer {
             Self::HerdrCore => herdr_core::pane_sessions(),
             Self::Rex => rex::probe_live_panes(),
             Self::Orca => orca::probe_live_panes(),
+            Self::Cmux => cmux::probe_live_panes(),
+            Self::Zellij => zellij::probe_live_panes(),
+            Self::WezTerm => wezterm::probe_live_panes(),
+            Self::Kitty => kitty::probe_live_panes(),
             Self::None => Ok(Vec::new()),
         }
     }
@@ -229,6 +270,10 @@ impl Multiplexer {
             }
             Self::Rex => rex::focus(handle, repo),
             Self::Orca => orca::focus(handle, repo),
+            Self::Cmux => cmux::focus(handle, repo),
+            Self::Zellij => zellij::focus(handle, repo),
+            Self::WezTerm => wezterm::focus(handle, repo),
+            Self::Kitty => kitty::focus(handle, repo),
             Self::Tmux | Self::None => {
                 let args = launcher::build_goto_argv(goto_command, handle);
                 if args.is_empty() {

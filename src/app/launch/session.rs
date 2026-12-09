@@ -30,6 +30,29 @@ impl App {
                     crate::session::backends::orca::placement_choices,
                 );
             }
+            crate::session::env::Multiplexer::Cmux => {
+                self.start_async_placement_picker(
+                    request,
+                    crate::session::backends::cmux::placement_choices,
+                );
+            }
+            crate::session::env::Multiplexer::Zellij => {
+                let choices = crate::session::backends::zellij::placement_choices();
+                self.pending_pick = Some(PendingPick::Launch(request));
+                self.picker.show("Open where?", choices);
+            }
+            crate::session::env::Multiplexer::WezTerm => {
+                self.start_async_placement_picker(
+                    request,
+                    crate::session::backends::wezterm::placement_choices,
+                );
+            }
+            crate::session::env::Multiplexer::Kitty => {
+                self.start_async_placement_picker(
+                    request,
+                    crate::session::backends::kitty::placement_choices,
+                );
+            }
             _ => {
                 self.start_async_placement_picker(request, || {
                     Ok(crate::session::launcher::placement_choices(

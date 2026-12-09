@@ -77,6 +77,30 @@ pub(crate) fn checked_pane_sessions(kind: &str) -> color_eyre::Result<Vec<LivePa
                 .map_err(|message| color_eyre::eyre::eyre!(message))?,
         );
     }
+    if kind == "cmux" {
+        return canonicalize_checked_panes(
+            super::backends::cmux::pane_sessions()
+                .map_err(|message| color_eyre::eyre::eyre!(message))?,
+        );
+    }
+    if kind == "zellij" {
+        return canonicalize_checked_panes(
+            super::backends::zellij::pane_sessions()
+                .map_err(|message| color_eyre::eyre::eyre!(message))?,
+        );
+    }
+    if kind == "wezterm" {
+        return canonicalize_checked_panes(
+            super::backends::wezterm::pane_sessions()
+                .map_err(|message| color_eyre::eyre::eyre!(message))?,
+        );
+    }
+    if kind == "kitty" {
+        return canonicalize_checked_panes(
+            super::backends::kitty::pane_sessions()
+                .map_err(|message| color_eyre::eyre::eyre!(message))?,
+        );
+    }
     checked_pane_sessions_with(kind, std::process::Command::new(kind))
 }
 

@@ -324,22 +324,59 @@ impl App {
                     }
                 });
             }
-            LaunchPlan::Rex { placement, command } => {
+            LaunchPlan::Backend {
+                mux,
+                placement,
+                command,
+            } => {
                 let tx = self.action_tx.clone();
                 tokio::task::spawn_blocking(move || {
-                    if let Err(error) =
-                        crate::session::backends::rex::launch(&placement, &dir, command.as_deref())
-                    {
-                        let _ = tx.send(Action::Error(format!("{label} failed: {error}")));
-                    }
-                });
-            }
-            LaunchPlan::Orca { placement, command } => {
-                let tx = self.action_tx.clone();
-                tokio::task::spawn_blocking(move || {
-                    if let Err(error) =
-                        crate::session::backends::orca::launch(&placement, &dir, command.as_deref())
-                    {
+                    let result = match mux {
+                        crate::session::env::Multiplexer::Rex => {
+                            crate::session::backends::rex::launch(
+                                &placement,
+                                &dir,
+                                command.as_deref(),
+                            )
+                        }
+                        crate::session::env::Multiplexer::Orca => {
+                            crate::session::backends::orca::launch(
+                                &placement,
+                                &dir,
+                                command.as_deref(),
+                            )
+                        }
+                        crate::session::env::Multiplexer::Cmux => {
+                            crate::session::backends::cmux::launch(
+                                &placement,
+                                &dir,
+                                command.as_deref(),
+                            )
+                        }
+                        crate::session::env::Multiplexer::Zellij => {
+                            crate::session::backends::zellij::launch(
+                                &placement,
+                                &dir,
+                                command.as_deref(),
+                            )
+                        }
+                        crate::session::env::Multiplexer::WezTerm => {
+                            crate::session::backends::wezterm::launch(
+                                &placement,
+                                &dir,
+                                command.as_deref(),
+                            )
+                        }
+                        crate::session::env::Multiplexer::Kitty => {
+                            crate::session::backends::kitty::launch(
+                                &placement,
+                                &dir,
+                                command.as_deref(),
+                            )
+                        }
+                        _ => Err("unsupported multiplexer launch".into()),
+                    };
+                    if let Err(error) = result {
                         let _ = tx.send(Action::Error(format!("{label} failed: {error}")));
                     }
                 });

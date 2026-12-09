@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 mod herdr;
 mod orca;
+mod peers;
 mod rex;
 mod tmux;
 
@@ -17,6 +18,7 @@ use crate::session::launcher::LaunchPlan;
 use crate::session::{launcher, liveness};
 use herdr::{core_choices, desktop_choices, herdr_choices, verified_created_tab};
 use orca::orca_choices;
+use peers::{cmux_choices, kitty_choices, wezterm_choices, zellij_choices};
 use rex::rex_choices;
 use tmux::tmux_choices;
 
@@ -196,6 +198,10 @@ fn collect(
         "herdr-app" => desktop_choices(action, identity),
         "rex" => rex_choices(action, identity),
         "orca" => orca_choices(action, identity, repo),
+        "cmux" => cmux_choices(action, identity),
+        "zellij" => zellij_choices(action, identity),
+        "wezterm" => wezterm_choices(action, identity),
+        "kitty" => kitty_choices(action, identity),
         _ => Err(error("invalid_request", "Unknown multiplexer backend.")),
     }
 }
@@ -353,23 +359,48 @@ pub(in crate::bridge) fn execute(
             crate::session::herdr_app::validate_launch_response(&output.stdout)
                 .map_err(|message| error("outcome_unknown", message))?;
         }
-        LaunchPlan::Rex { placement, command } => {
-            let context = crate::session::backends::rex::current_context().ok();
-            let create = crate::session::backends::rex::prepare_launch(
-                &placement,
-                &repo,
-                command.as_deref(),
-                context.as_ref(),
-            )
-            .map_err(|message| error("session_error", message))?;
-            launch(&create, &repo, false)?;
-        }
-        LaunchPlan::Orca { placement, command } => {
-            let create = crate::session::backends::orca::prepare_launch(
-                &placement,
-                &repo,
-                command.as_deref(),
-            )
+        LaunchPlan::Backend {
+            mux,
+            placement,
+            command,
+        } => {
+            let create = match mux {
+                Multiplexer::Rex => {
+                    let context = crate::session::backends::rex::current_context().ok();
+                    crate::session::backends::rex::prepare_launch(
+                        &placement,
+                        &repo,
+                        command.as_deref(),
+                        context.as_ref(),
+                    )
+                }
+                Multiplexer::Orca => crate::session::backends::orca::prepare_launch(
+                    &placement,
+                    &repo,
+                    command.as_deref(),
+                ),
+                Multiplexer::Cmux => crate::session::backends::cmux::prepare_launch(
+                    &placement,
+                    &repo,
+                    command.as_deref(),
+                ),
+                Multiplexer::Zellij => crate::session::backends::zellij::prepare_launch(
+                    &placement,
+                    &repo,
+                    command.as_deref(),
+                ),
+                Multiplexer::WezTerm => crate::session::backends::wezterm::prepare_launch(
+                    &placement,
+                    &repo,
+                    command.as_deref(),
+                ),
+                Multiplexer::Kitty => crate::session::backends::kitty::prepare_launch(
+                    &placement,
+                    &repo,
+                    command.as_deref(),
+                ),
+                _ => Err("Unsupported multiplexer backend.".into()),
+            }
             .map_err(|message| error("session_error", message))?;
             launch(&create, &repo, false)?;
         }

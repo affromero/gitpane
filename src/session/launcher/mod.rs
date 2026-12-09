@@ -71,13 +71,9 @@ pub(crate) enum LaunchPlan {
         placement: String,
         argv: Vec<String>,
     },
-    /// Rex: split a block, open a window, or create a session with `--autostart=false`.
-    Rex {
-        placement: String,
-        command: Option<String>,
-    },
-    /// Orca: create a worktree terminal tab or split a same-worktree terminal.
-    Orca {
+    /// Unified backend launch (`Rex`, `Orca`, `Cmux`, `Zellij`, `WezTerm`, `Kitty`).
+    Backend {
+        mux: Multiplexer,
         placement: String,
         command: Option<String>,
     },
@@ -343,8 +339,12 @@ fn plan_with_target_inner(
                     tab: true,
                 },
                 Multiplexer::HerdrApp => desktop_plan("split-window -h", dir, None),
-                Multiplexer::Rex => rex_plan("split-window -h", None),
-                Multiplexer::Orca => orca_plan("new-window", None),
+                Multiplexer::Rex => backend_plan(Multiplexer::Rex, "split-window -h", None),
+                Multiplexer::Orca => backend_plan(Multiplexer::Orca, "new-window", None),
+                Multiplexer::Cmux => backend_plan(Multiplexer::Cmux, "split-window -h", None),
+                Multiplexer::Zellij => backend_plan(Multiplexer::Zellij, "split-window -h", None),
+                Multiplexer::WezTerm => backend_plan(Multiplexer::WezTerm, "split-window -h", None),
+                Multiplexer::Kitty => backend_plan(Multiplexer::Kitty, "split-window -h", None),
                 Multiplexer::None => LaunchPlan::Error(
                     "set a command or run gitpane inside a supported multiplexer".into(),
                 ),
@@ -365,8 +365,12 @@ fn plan_with_target_inner(
             // placement instead.
             Multiplexer::HerdrCore => core_placement_plan(&flags, dir, shell.as_deref()),
             Multiplexer::HerdrApp => desktop_plan(&flags.join(" "), dir, shell.as_deref()),
-            Multiplexer::Rex => rex_plan(&flags.join(" "), shell),
-            Multiplexer::Orca => orca_plan(&flags.join(" "), shell),
+            Multiplexer::Rex
+            | Multiplexer::Orca
+            | Multiplexer::Cmux
+            | Multiplexer::Zellij
+            | Multiplexer::WezTerm
+            | Multiplexer::Kitty => backend_plan(mux, &flags.join(" "), shell),
             Multiplexer::None => {
                 if let Some(s) = shell {
                     LaunchPlan::Inline(s)
@@ -382,10 +386,12 @@ fn plan_with_target_inner(
                 LaunchPlan::Spawn(build_tmux_new_session_argv(dir, shell.as_deref()))
             }
             Multiplexer::HerdrApp => desktop_plan("new-session", dir, shell.as_deref()),
-            Multiplexer::Rex => rex_plan("new-session", shell),
-            Multiplexer::Orca => LaunchPlan::Error(
-                "Orca does not support new-workspace placement; use new-tab or split-right".into(),
-            ),
+            Multiplexer::Rex
+            | Multiplexer::Orca
+            | Multiplexer::Cmux
+            | Multiplexer::Zellij
+            | Multiplexer::WezTerm
+            | Multiplexer::Kitty => backend_plan(mux, "new-session", shell),
             Multiplexer::Herdr => LaunchPlan::Error(
                 "legacy herdr does not support new-workspace placement; use new-tab or split-right"
                     .into(),
@@ -420,7 +426,11 @@ fn plan_with_target_inner(
             | Multiplexer::Herdr
             | Multiplexer::HerdrApp
             | Multiplexer::Rex
-            | Multiplexer::Orca => LaunchPlan::Ask,
+            | Multiplexer::Orca
+            | Multiplexer::Cmux
+            | Multiplexer::Zellij
+            | Multiplexer::WezTerm
+            | Multiplexer::Kitty => LaunchPlan::Ask,
             Multiplexer::None => {
                 if let Some(command) = shell {
                     LaunchPlan::Inline(command)
@@ -462,19 +472,19 @@ fn desktop_plan(placement: &str, dir: &str, command: Option<&str>) -> LaunchPlan
     }
 }
 
-fn rex_plan(placement: &str, command: Option<String>) -> LaunchPlan {
-    match crate::session::backends::rex::validate_placement(placement) {
-        Ok(()) => LaunchPlan::Rex {
-            placement: placement.into(),
-            command,
-        },
-        Err(error) => LaunchPlan::Error(error),
-    }
-}
-
-fn orca_plan(placement: &str, command: Option<String>) -> LaunchPlan {
-    match crate::session::backends::orca::validate_placement(placement) {
-        Ok(()) => LaunchPlan::Orca {
+fn backend_plan(mux: Multiplexer, placement: &str, command: Option<String>) -> LaunchPlan {
+    let valid = match mux {
+        Multiplexer::Rex => crate::session::backends::rex::validate_placement(placement),
+        Multiplexer::Orca => crate::session::backends::orca::validate_placement(placement),
+        Multiplexer::Cmux => crate::session::backends::cmux::validate_placement(placement),
+        Multiplexer::Zellij => crate::session::backends::zellij::validate_placement(placement),
+        Multiplexer::WezTerm => crate::session::backends::wezterm::validate_placement(placement),
+        Multiplexer::Kitty => crate::session::backends::kitty::validate_placement(placement),
+        _ => Err("unsupported multiplexer backend".into()),
+    };
+    match valid {
+        Ok(()) => LaunchPlan::Backend {
+            mux,
             placement: placement.into(),
             command,
         },

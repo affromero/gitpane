@@ -393,11 +393,10 @@ async function waitForFile(file) {
       fs.writeFileSync(path.join(sessionDir, 'herdr'), '#!/bin/sh\nif [ "$1" = pane ] && [ "$2" = list ]; then /bin/cat "$GITPANE_TEST_PANES"; exit; fi\nif [ "$1" = tab ] && [ "$2" = focus ]; then printf %s "$3" > "$GITPANE_TEST_FOCUS"; exit; fi\nexit 1\n', { mode: 0o755 });
       gitEnv.GITPANE_TEST_PANES = paneFile;
       gitEnv.GITPANE_TEST_FOCUS = focusFile;
+      const { MUX_ENV_VARS } = require('../../src/session-backends');
       const sessionEnv = { ...gitEnv, PATH: `${sessionDir}${path.delimiter}${gitEnv.PATH || ''}` };
+      for (const name of MUX_ENV_VARS) delete sessionEnv[name];
       sessionEnv.HERDR_ENV = '1';
-      delete sessionEnv.TMUX;
-      delete sessionEnv.TMUX_PANE;
-      delete sessionEnv.HC_TERMINAL_ID;
       sessionClient = new BridgeClient(executable, { spawn: (program, args, options) => {
         sessionChild = spawn(program, args, { ...options, env: sessionEnv });
         sessionClosed = new Promise(resolve => sessionChild.once('close', resolve));

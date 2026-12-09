@@ -40,6 +40,14 @@ pub(crate) enum Multiplexer {
     Rex,
     /// Orca: `$ORCA_*` with a reachable local Orca runtime.
     Orca,
+    /// cmux: `$CMUX_*` with a reachable local Unix socket.
+    Cmux,
+    /// Zellij: `$ZELLIJ_SESSION_NAME` with a reachable local session.
+    Zellij,
+    /// WezTerm: `$WEZTERM_PANE` with a reachable `wezterm cli` on the local domain.
+    WezTerm,
+    /// Kitty: `$KITTY_WINDOW_ID` + local `unix:` `$KITTY_LISTEN_ON` with remote control enabled.
+    Kitty,
     /// A plain terminal, or a multiplexer gitpane does not know.
     None,
 }
@@ -78,8 +86,19 @@ impl Multiplexer {
             || present("ORCA_WORKTREE_ID")
         {
             Self::Orca
+        } else if present("CMUX_WORKSPACE_ID")
+            || present("CMUX_SURFACE_ID")
+            || present("CMUX_SOCKET_PATH")
+        {
+            Self::Cmux
+        } else if present("ZELLIJ") || present("ZELLIJ_SESSION_NAME") {
+            Self::Zellij
         } else if present("TMUX") || present("TMUX_PANE") {
             Self::Tmux
+        } else if present("WEZTERM_PANE") {
+            Self::WezTerm
+        } else if present("KITTY_WINDOW_ID") && present("KITTY_LISTEN_ON") {
+            Self::Kitty
         } else {
             Self::None
         }
@@ -94,6 +113,10 @@ impl Multiplexer {
             Self::HerdrApp => "herdr-app",
             Self::Rex => "rex",
             Self::Orca => "orca",
+            Self::Cmux => "cmux",
+            Self::Zellij => "zellij",
+            Self::WezTerm => "wezterm",
+            Self::Kitty => "kitty",
             Self::None => "none",
         }
     }
@@ -105,6 +128,13 @@ fn detect_uncached() -> Result<Multiplexer, String> {
         std::env::var_os("TMUX").is_some() || std::env::var_os("TMUX_PANE").is_some();
     let desktop_member = super::herdr_app::detected_context()?.is_some();
     let mut rex_block_id: Option<String> = None;
+    let fallback = |tmux_present: bool| {
+        if tmux_present {
+            Multiplexer::Tmux
+        } else {
+            Multiplexer::None
+        }
+    };
     let host = if desktop_member {
         Multiplexer::HerdrApp
     } else if mux == Multiplexer::Rex {
@@ -113,14 +143,35 @@ fn detect_uncached() -> Result<Multiplexer, String> {
                 rex_block_id = Some(ctx.block_id);
                 Multiplexer::Rex
             }
-            None if tmux_present => Multiplexer::Tmux,
-            None => Multiplexer::None,
+            None => fallback(tmux_present),
         }
     } else if mux == Multiplexer::Orca {
         if super::backends::orca::probe_detect_ready()? {
             Multiplexer::Orca
-        } else if tmux_present {
-            Multiplexer::Tmux
+        } else {
+            fallback(tmux_present)
+        }
+    } else if mux == Multiplexer::Cmux {
+        if super::backends::cmux::probe_detect_ready()? {
+            Multiplexer::Cmux
+        } else {
+            fallback(tmux_present)
+        }
+    } else if mux == Multiplexer::Zellij {
+        if super::backends::zellij::probe_detect_ready()? {
+            Multiplexer::Zellij
+        } else {
+            fallback(tmux_present)
+        }
+    } else if mux == Multiplexer::WezTerm {
+        if super::backends::wezterm::probe_detect_ready()? {
+            Multiplexer::WezTerm
+        } else {
+            Multiplexer::None
+        }
+    } else if mux == Multiplexer::Kitty {
+        if super::backends::kitty::probe_detect_ready()? {
+            Multiplexer::Kitty
         } else {
             Multiplexer::None
         }
@@ -136,12 +187,18 @@ fn detect_uncached() -> Result<Multiplexer, String> {
             | Multiplexer::HerdrApp
             | Multiplexer::Rex
             | Multiplexer::Orca
+            | Multiplexer::Cmux
+            | Multiplexer::Zellij
     ) && tmux_present;
     Ok(
         if nested
             && matches!(
                 host,
-                Multiplexer::HerdrApp | Multiplexer::Rex | Multiplexer::Orca
+                Multiplexer::HerdrApp
+                    | Multiplexer::Rex
+                    | Multiplexer::Orca
+                    | Multiplexer::Cmux
+                    | Multiplexer::Zellij
             )
         {
             let boundary_pid = match host {
@@ -329,9 +386,39 @@ mod tests {
     #[test]
     fn plain_terminal_is_none() {
         assert_eq!(Multiplexer::detect_from(present(&[])), Multiplexer::None);
+        // Default Kitty without KITTY_LISTEN_ON stays None; remote control is opt-in.
+        assert_eq!(
+            Multiplexer::detect_from(present(&["KITTY_WINDOW_ID"])),
+            Multiplexer::None
+        );
+        // Multiplexers outrank outer terminal emulators like WezTerm and Kitty.
         assert_eq!(
             Multiplexer::detect_from(present(&["WEZTERM_PANE"])),
-            Multiplexer::None
+            Multiplexer::WezTerm
+        );
+        assert_eq!(
+            Multiplexer::detect_from(present(&["TMUX", "WEZTERM_PANE"])),
+            Multiplexer::Tmux
+        );
+        assert_eq!(
+            Multiplexer::detect_from(present(&["KITTY_WINDOW_ID", "KITTY_LISTEN_ON"])),
+            Multiplexer::Kitty
+        );
+        assert_eq!(
+            Multiplexer::detect_from(present(&[
+                "REX_BLOCK",
+                "KITTY_WINDOW_ID",
+                "KITTY_LISTEN_ON"
+            ])),
+            Multiplexer::Rex
+        );
+        assert_eq!(
+            Multiplexer::detect_from(present(&["CMUX_WORKSPACE_ID", "WEZTERM_PANE"])),
+            Multiplexer::Cmux
+        );
+        assert_eq!(
+            Multiplexer::detect_from(present(&["ZELLIJ_SESSION_NAME", "WEZTERM_PANE"])),
+            Multiplexer::Zellij
         );
         // An HC terminal alone is a herdr-core terminal; the desktop display
         // check happens separately, once a live layout can confirm it.

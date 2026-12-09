@@ -370,7 +370,7 @@ fn rex_and_orca_backends_are_deserializable_for_bridge_liveness() {
     let root = temp.path().canonicalize().unwrap();
     repo(&root);
     let scope = Scope::new(vec![root.clone()]).unwrap();
-    for backend in ["rex", "orca"] {
+    for backend in ["rex", "orca", "cmux", "zellij", "wezterm", "kitty"] {
         let input: LivenessRequest = serde_json::from_value(json!({
             "repos": [root],
             "backend": backend,
