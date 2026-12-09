@@ -67,12 +67,24 @@ pub(crate) enum Action {
     /// against the selected repo/worktree. Sent by its bound key.
     RunKeybinding(usize),
     /// Open the branch-name input to create a new worktree for the given repo.
-    OpenNewWorktree(RepoId),
+    OpenNewWorktree {
+        repo_id: RepoId,
+        open_after: bool,
+    },
     /// Create a worktree for `repo` on a new branch `branch`
     /// (`git worktree add <dir> -b <branch>`).
     CreateWorktree {
         repo: std::path::PathBuf,
         branch: String,
+        open_after: bool,
+    },
+    /// Result of creating a worktree; handled directly in `handle_action` so
+    /// `open_after` can invoke `[open]` (including `Inline` and `Ask`) cleanly.
+    WorktreeCreated {
+        repo_id: RepoId,
+        worktree_path: std::path::PathBuf,
+        open_after: bool,
+        result: Result<String, String>,
     },
     /// Resolve the highlighted worktree and open a confirmation to remove it.
     /// Sent by the `d` key on a worktree row.
@@ -85,9 +97,9 @@ pub(crate) enum Action {
         repo: std::path::PathBuf,
         worktree_path: std::path::PathBuf,
     },
-    /// `(session, pane_cwd)` from the latest liveness probe; repos/worktrees
-    /// whose path contains a pane cwd are marked live with that session's name.
-    LiveSessionsLoaded(Result<Vec<(String, std::path::PathBuf)>, String>),
+    /// Live panes from the latest liveness probe; repos/worktrees whose path
+    /// contains a pane cwd are marked live with its session/agent state.
+    LiveSessionsLoaded(Result<Vec<crate::session::backends::LivePane>, String>),
     /// Result of the background Herdr desktop placement query.
     PlacementChoicesLoaded {
         generation: u64,
@@ -105,10 +117,13 @@ pub(crate) enum Action {
     /// Attach a named tmux session directly (from a context-menu "Attach
     /// <session>" item) via the `[goto] command`.
     GotoSession(String),
-    /// Open the picker for the tmux sessions live in this repo/worktree path
-    /// (from the context-menu "Attach session…" item). Path-bound so it targets
-    /// the clicked row, not the current selection.
+    /// Open the picker for the sessions live in this repo/worktree path
+    /// (from the context-menu "Open active sessions…" item). Path-bound so it
+    /// targets the clicked row, not the current selection.
     GotoSessionPicker(RepoId),
+    /// Jump selection in the repository list to the next repo or worktree
+    /// whose live session needs attention (`Blocked`, `Error`, or `Done`).
+    JumpNextAttention,
     GraphLoaded {
         generation: u64,
         rows: Vec<GraphRow>,

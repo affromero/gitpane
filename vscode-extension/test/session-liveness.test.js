@@ -96,6 +96,51 @@ test('changing the session host waits for an in-flight probe and then refreshes'
   assert.equal(f.controller.error, undefined);
 });
 
+test('optional agent status is stored alongside boolean live state and triggers updates on state transitions', async t => {
+  const f = fixture();
+  t.after(() => f.controller.dispose());
+  f.request(async paths => ({
+    enabled: true,
+    reason: null,
+    repos: paths.map(repo => repo.endsWith('/topic')
+      ? { repo, live: true, agent_state: 'working', agent_app: 'claude-code', agent_message: 'Running tests' }
+      : { repo, live: false })
+  }));
+  f.controller.setVisible(true);
+  await waitFor(() => f.changes === 1);
+  assert.equal(f.controller.live.get('/workspace/topic'), true);
+  assert.deepEqual(f.controller.status.get('/workspace/topic'), {
+    state: 'working',
+    app: 'claude-code',
+    message: 'Running tests'
+  });
+  assert.equal(f.controller.status.has('/workspace/main'), false);
+
+  // Transitioning from working to blocked with live still true notifies the tree.
+  f.request(async paths => ({
+    enabled: true,
+    reason: null,
+    repos: paths.map(repo => repo.endsWith('/topic')
+      ? { repo, live: true, agent_state: 'blocked', agent_app: 'claude-code', agent_message: 'Allow bash?' }
+      : { repo, live: false })
+  }));
+  f.controller.restart();
+  await waitFor(() => f.controller.status.get('/workspace/topic')?.state === 'blocked');
+  assert.equal(f.controller.live.get('/workspace/topic'), true);
+  assert.equal(f.controller.status.get('/workspace/topic')?.message, 'Allow bash?');
+
+  // Invalid agent_state is rejected and clears cached status.
+  f.request(async paths => ({
+    enabled: true,
+    reason: null,
+    repos: paths.map(repo => ({ repo, live: true, agent_state: 'unknown-state' }))
+  }));
+  f.controller.restart();
+  await waitFor(() => !!f.controller.error);
+  assert.match(f.controller.error, /invalid session liveness/i);
+  assert.equal(f.controller.status.size, 0);
+});
+
 test('discarded probes re-probe promptly when targets flip back to the same signature', async t => {
   const f = fixture();
   t.after(() => f.controller.dispose());

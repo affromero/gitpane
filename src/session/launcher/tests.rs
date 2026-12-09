@@ -638,3 +638,77 @@ fn core_placements_open_a_tab_and_refuse_a_split() {
         ),
     );
 }
+
+#[test]
+fn neutral_placement_aliases_normalize_across_backends() {
+    let dir = "/code/app";
+    assert_eq!(
+        plan(Some("claude"), "split-right", dir, None, Multiplexer::Tmux),
+        plan(
+            Some("claude"),
+            "split-window -h",
+            dir,
+            None,
+            Multiplexer::Tmux
+        )
+    );
+    assert_eq!(
+        plan(
+            Some("claude"),
+            "split-down -t %3",
+            dir,
+            None,
+            Multiplexer::Tmux
+        ),
+        plan(
+            Some("claude"),
+            "split-window -v -t %3",
+            dir,
+            None,
+            Multiplexer::Tmux
+        )
+    );
+    assert_eq!(
+        plan(Some("lazygit"), "new-tab", dir, None, Multiplexer::Herdr),
+        plan(Some("lazygit"), "new-window", dir, None, Multiplexer::Herdr)
+    );
+    assert_eq!(
+        plan(
+            Some("claude"),
+            "new-workspace",
+            dir,
+            None,
+            Multiplexer::Tmux
+        ),
+        LaunchPlan::Spawn(vec![
+            "tmux".into(),
+            "new-session".into(),
+            "-d".into(),
+            "-c".into(),
+            dir.into(),
+            "sh".into(),
+            "-c".into(),
+            "claude".into(),
+        ])
+    );
+    assert!(matches!(
+        plan(
+            Some("claude"),
+            "new-workspace",
+            dir,
+            None,
+            Multiplexer::HerdrApp
+        ),
+        LaunchPlan::HerdrApp { placement, .. } if placement == "new-session"
+    ));
+    assert!(matches!(
+        plan(
+            Some("claude"),
+            "new-workspace -t bad",
+            dir,
+            None,
+            Multiplexer::Tmux
+        ),
+        LaunchPlan::Error(msg) if msg.contains("takes no flags")
+    ));
+}

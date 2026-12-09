@@ -206,13 +206,14 @@ impl App {
                         let repository = row.repository().to_owned();
                         let number = row.number;
                         let paths = self.workflow_paths();
+                        let mux = self.mux;
                         self.workflow.detail = true;
                         self.workflow.preview = None;
                         self.workflow.target_index = None;
                         self.workflow.target_highlighted_at = None;
                         self.request_workflow(move || {
                             Page::Preview(
-                                inbox::inspect(&paths, &repository, number)
+                                inbox::inspect(&paths, &repository, number, mux)
                                     .map_err(|error| error.to_string()),
                             )
                         });
@@ -334,8 +335,15 @@ impl App {
                         if preview.targets.len() > 1 {
                             continue;
                         }
+                        let backend_label = match self.mux {
+                            crate::session::env::Multiplexer::None => "session",
+                            mux => mux.name(),
+                        };
                         for session in sessions {
-                            lines.push(Line::raw(format!("tmux      {}", safe_text(session))));
+                            lines.push(Line::raw(format!(
+                                "{backend_label:<9} {}",
+                                safe_text(session)
+                            )));
                         }
                     }
                 }

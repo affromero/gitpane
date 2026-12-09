@@ -1,5 +1,7 @@
 'use strict';
 
+const { backendItems } = require('./session-backends');
+
 function label(value) {
   const text = value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ')
     .replace(/\$\(/g, '＄(').trim();
@@ -32,9 +34,7 @@ class SessionProvider {
     const currentGuard = () => guard() && this.tree.isCurrentRepository(repo, token);
     try {
       this.requireCurrent(repo, generation, currentGuard);
-      const backends = [{ label: 'tmux', kind: 'tmux' }, { label: 'herdr (legacy)', kind: 'herdr' },
-        { label: 'Herdr core', kind: 'herdr-core' },
-        { label: 'Herdr desktop', kind: 'herdr-app' }];
+      const backends = backendItems();
       const selectedBackend = await this.vscode.window.showQuickPick(backends, { placeHolder: 'Choose a session type' });
       this.requireCurrent(repo, generation, currentGuard);
       if (!selectedBackend || !backends.includes(selectedBackend)) return;
@@ -45,11 +45,19 @@ class SessionProvider {
         result.sessions.some(session => typeof session !== 'string' || !session || session.includes('\0'))) {
         throw new Error('Gitpane returned an invalid session list.');
       }
+      if (result.items !== undefined && (!Array.isArray(result.items) ||
+        result.items.length !== result.sessions.length ||
+        result.items.some((item, index) => !item || typeof item !== 'object' ||
+          item.id !== result.sessions[index] || typeof item.label !== 'string' || !item.label))) {
+        throw new Error('Gitpane returned an invalid session list.');
+      }
       if (!result.sessions.length) {
         await this.vscode.window.showInformationMessage(`No ${selectedBackend.label} sessions found for this repository.`);
         return;
       }
-      const choices = result.sessions.map(session => ({ label: label(session), session }));
+      const choices = result.items
+        ? result.items.map(item => ({ label: label(item.label), session: item.id }))
+        : result.sessions.map(session => ({ label: label(session), session }));
       const selected = await this.vscode.window.showQuickPick(choices, { placeHolder: 'Choose a session to open' });
       this.requireCurrent(repo, generation, currentGuard);
       if (!selected || !choices.includes(selected)) return;

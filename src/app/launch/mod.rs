@@ -1,12 +1,50 @@
 use super::*;
 
+mod session;
+
 impl App {
     /// Run `git -C <repo_path> <args>` off-thread, marking the repo row busy and
     /// refreshing it on completion (via `GitOpComplete`). Used for worktree
-    /// add/remove; mirrors the push/pull op flow.
+    /// remove; mirrors the push/pull op flow.
     pub(super) fn spawn_repo_git_op(&mut self, repo_path: std::path::PathBuf, args: Vec<String>) {
         let refresh_id = RepoId(repo_path.clone());
         self.spawn_git_op_in(repo_path, refresh_id, args);
+    }
+
+    /// Create a new worktree off-thread and report a typed [`Action::WorktreeCreated`]
+    /// so the UI can optionally invoke `[open]` with `&mut Tui` after creation.
+    pub(super) fn spawn_create_worktree(
+        &mut self,
+        repo_path: std::path::PathBuf,
+        worktree_path: std::path::PathBuf,
+        args: Vec<String>,
+        open_after: bool,
+    ) {
+        let repo_id = RepoId(repo_path.clone());
+        let tx = self.action_tx.clone();
+        let guard = self.begin_git_op(&repo_id);
+        tokio::task::spawn_blocking(move || {
+            let output = crate::git::process::run_git_op_capturing(&repo_path, &args);
+            guard.complete();
+            let result = match output {
+                Ok(o) if o.status.success() => Ok(format!("git {} succeeded", args.join(" "))),
+                Ok(o) => {
+                    let first_line = first_stderr_line(&o.stderr, "unknown error");
+                    Err(format!("git {} failed: {first_line}", args.join(" ")))
+                }
+                Err(e) => Err(format!(
+                    "git {} failed: {}",
+                    args.join(" "),
+                    crate::git::describe_spawn_error(&e)
+                )),
+            };
+            let _ = tx.send(Action::WorktreeCreated {
+                repo_id,
+                worktree_path,
+                open_after,
+                result,
+            });
+        });
     }
 
     /// Run `git -C <exec_path> <args>` off-thread, then refresh `refresh_id` via
@@ -322,6 +360,63 @@ impl App {
                     }
                 });
             }
+            LaunchPlan::Backend {
+                mux,
+                placement,
+                command,
+            } => {
+                let tx = self.action_tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = match mux {
+                        crate::session::env::Multiplexer::Rex => {
+                            crate::session::backends::rex::launch(
+                                &placement,
+                                &dir,
+                                command.as_deref(),
+                            )
+                        }
+                        crate::session::env::Multiplexer::Orca => {
+                            crate::session::backends::orca::launch(
+                                &placement,
+                                &dir,
+                                command.as_deref(),
+                            )
+                        }
+                        crate::session::env::Multiplexer::Cmux => {
+                            crate::session::backends::cmux::launch(
+                                &placement,
+                                &dir,
+                                command.as_deref(),
+                            )
+                        }
+                        crate::session::env::Multiplexer::Zellij => {
+                            crate::session::backends::zellij::launch(
+                                &placement,
+                                &dir,
+                                command.as_deref(),
+                            )
+                        }
+                        crate::session::env::Multiplexer::WezTerm => {
+                            crate::session::backends::wezterm::launch(
+                                &placement,
+                                &dir,
+                                command.as_deref(),
+                            )
+                        }
+                        crate::session::env::Multiplexer::Kitty => {
+                            crate::session::backends::kitty::launch(
+                                &placement,
+                                &dir,
+                                command.as_deref(),
+                            )
+                        }
+                        _ => Err("unsupported multiplexer launch".into()),
+                    };
+                    if let Err(error) = result {
+                        let _ = tx.send(Action::Error(format!("{label} failed: {error}")));
+                    }
+                });
+            }
             LaunchPlan::Ask => {
                 self.action_tx
                     .send(Action::Error("ask placement isn't available yet".into()))?;
@@ -540,195 +635,6 @@ impl App {
             },
         );
         Ok(())
-    }
-    /// Park a launch and open the placement picker (`placement = "ask"`), listing
-    /// tmux windows as right-of/below targets, or herdr tabs/splits under herdr.
-    fn start_placement_picker(&mut self, request: PendingLaunch) {
-        match self.mux {
-            crate::session::env::Multiplexer::HerdrApp => {
-                self.start_herdr_placement_picker(
-                    request,
-                    crate::session::herdr_app::placement_choices,
-                );
-            }
-            crate::session::env::Multiplexer::Herdr => {
-                let choices = crate::session::launcher::herdr_placement_choices();
-                self.pending_pick = Some(PendingPick::Launch(request));
-                self.picker.show("Open where?", choices);
-            }
-            _ => {
-                self.start_herdr_placement_picker(request, || {
-                    Ok(crate::session::launcher::placement_choices(
-                        &crate::session::launcher::tmux_windows(),
-                    ))
-                });
-            }
-        }
-    }
-
-    fn start_herdr_placement_picker(
-        &mut self,
-        request: PendingLaunch,
-        query: impl FnOnce() -> Result<Vec<(String, String)>, String> + Send + 'static,
-    ) {
-        self.placement_generation = self.placement_generation.wrapping_add(1);
-        let generation = self.placement_generation;
-        self.pending_pick = Some(PendingPick::Launch(request));
-        self.picker.show("Loading placements...", Vec::new());
-        let tx = self.action_tx.clone();
-        tokio::task::spawn_blocking(move || {
-            let _ = tx.send(Action::PlacementChoicesLoaded {
-                generation,
-                result: query(),
-            });
-        });
-    }
-
-    pub(super) fn finish_placement_picker(
-        &mut self,
-        generation: u64,
-        result: Result<Vec<(String, String)>, String>,
-    ) {
-        if generation != self.placement_generation
-            || !self.picker.visible
-            || !matches!(self.pending_pick, Some(PendingPick::Launch(_)))
-        {
-            return;
-        }
-        match result {
-            Ok(choices) => self.picker.show("Open where?", choices),
-            Err(error) => {
-                self.picker.hide();
-                self.pending_pick = None;
-                let _ = self.action_tx.send(Action::Error(error));
-            }
-        }
-    }
-    /// Attach the live tmux session(s) for the currently selected row (the `G`
-    /// key path).
-    pub(super) fn goto_session_selected(&mut self) -> Result<()> {
-        let path = self.selected_launch_path();
-        if let Some(path) = path {
-            self.attach_sessions_for(&path)?;
-        }
-        Ok(())
-    }
-    /// Attach the live session(s) at `path`: none -> a hint, one -> attach
-    /// directly (a herdr tab focus, or the tmux `[goto] command`), several -> the
-    /// picker.
-    pub(super) fn attach_sessions_for(&mut self, path: &std::path::Path) -> Result<()> {
-        if let Some(error) = &self.liveness_error {
-            self.action_tx.send(Action::Error(format!(
-                "Herdr desktop liveness failed: {error}"
-            )))?;
-            return Ok(());
-        }
-        let mux = self.mux;
-        let sessions = crate::session::liveness::live_sessions(path, self.repo_list.live_panes());
-        match sessions.as_slice() {
-            [] => {
-                let msg = match mux {
-                    crate::session::env::Multiplexer::HerdrApp => "no live Herdr terminal here",
-                    crate::session::env::Multiplexer::Herdr => "no live herdr tab here",
-                    _ => "no live tmux session here",
-                };
-                self.action_tx.send(Action::Error(msg.into()))?;
-            }
-            [one] => self.goto_session(one),
-            many => {
-                let choices = many.iter().map(|s| (s.clone(), s.clone())).collect();
-                let title = match mux {
-                    crate::session::env::Multiplexer::HerdrApp => "Open Herdr terminal".into(),
-                    crate::session::env::Multiplexer::Herdr => "Open herdr tab".into(),
-                    _ => {
-                        match crate::session::launcher::goto_placement(&self.config.goto.command) {
-                            Some(p) => format!("Open session ({p})"),
-                            None => "Open session".to_string(),
-                        }
-                    }
-                };
-                self.pending_pick = Some(PendingPick::GotoSession);
-                self.picker.show(&title, choices);
-            }
-        }
-        Ok(())
-    }
-    /// Run the `[goto] command` for `session`. The command returns promptly
-    /// (switches the tmux client or spawns a terminal tab), so its exit status
-    /// is checked and a failure (e.g. a stale session) is surfaced.
-    pub(super) fn goto_session(&mut self, session: &str) {
-        if self.mux == crate::session::env::Multiplexer::HerdrApp {
-            let tx = self.action_tx.clone();
-            let terminal = session.to_string();
-            tokio::task::spawn_blocking(move || {
-                if let Err(error) = crate::session::herdr_app::focus(&terminal) {
-                    let _ = tx.send(Action::Error(format!("goto failed: {error}")));
-                }
-            });
-            return;
-        }
-        // herdr: focus the tab hosting the live pane — no `[goto] command` needed.
-        if self.mux == crate::session::env::Multiplexer::Herdr {
-            let tx = self.action_tx.clone();
-            let session = session.to_string();
-            tokio::task::spawn_blocking(move || {
-                let output = std::process::Command::new("herdr")
-                    .args(["tab", "focus", &session])
-                    .output();
-                match output {
-                    Ok(o) if o.status.success() => {}
-                    Ok(o) => {
-                        let first = first_stderr_line(&o.stderr, "herdr failed");
-                        let _ = tx.send(Action::Error(format!("goto failed: {first}")));
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Action::Error(format!(
-                            "goto failed: {}",
-                            crate::git::describe_spawn_error(&e)
-                        )));
-                    }
-                }
-            });
-            return;
-        }
-        // herdr-core: no window focus exists, so report the attach command
-        // instead of quietly running the generic [goto] command.
-        if self.mux == crate::session::env::Multiplexer::HerdrCore {
-            let _ = self.action_tx.send(Action::Error(format!(
-                "goto failed: {}",
-                crate::session::herdr_core::focus_error(session)
-            )));
-            return;
-        }
-        // tmux / plain terminal: the `[goto] command` opens a terminal tab/window.
-        let argv = crate::session::launcher::build_goto_argv(&self.config.goto.command, session);
-        if argv.is_empty() {
-            // Unknown terminal (no detected new-tab/window command) and no
-            // override: tell the user to configure it rather than switch in place.
-            let _ = self.action_tx.send(Action::Error(
-                "set [goto] command for your terminal (no new-tab/window command detected)".into(),
-            ));
-            return;
-        }
-        let tx = self.action_tx.clone();
-        tokio::task::spawn_blocking(move || {
-            let output = std::process::Command::new(&argv[0])
-                .args(&argv[1..])
-                .output();
-            match output {
-                Ok(o) if o.status.success() => {}
-                Ok(o) => {
-                    let first = first_stderr_line(&o.stderr, "command failed");
-                    let _ = tx.send(Action::Error(format!("goto failed: {first}")));
-                }
-                Err(e) => {
-                    let _ = tx.send(Action::Error(format!(
-                        "goto failed: {}",
-                        crate::git::describe_spawn_error(&e)
-                    )));
-                }
-            }
-        });
     }
     /// Point the detail panels (changes + graph) at `path` as the active
     /// context, clearing the file list while a background status query loads

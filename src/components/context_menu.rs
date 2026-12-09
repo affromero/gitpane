@@ -27,6 +27,7 @@ enum MenuAction {
     /// Several live sessions: open the picker to choose.
     GotoSessionPicker,
     NewWorktree,
+    NewWorktreeAndOpen,
     RemoveWorktree,
     OpenGraph,
     Refresh,
@@ -76,7 +77,7 @@ pub(crate) struct MenuContext {
     pub has_submodules: bool,
     pub is_worktree: bool,
     /// Sessions/tabs live in this row's path; surfaced as session menu items.
-    pub live_sessions: Vec<String>,
+    pub live_sessions: Vec<crate::session::backends::LivePane>,
     /// The resolved `[goto] command`, used to label the session item with where
     /// it opens (new tab / new window).
     pub goto_command: String,
@@ -169,33 +170,19 @@ impl ContextMenu {
             item("Open".into(), MenuAction::Open),
             item("Review changes".into(), MenuAction::Review),
         ];
-        // The session item label says what is live and where it opens: tmux
-        // sessions infer "(new tab)"/"(new window)" from the [goto] command;
-        // herdr tabs focus in place.
-        let (live_kind, live_plural) = match mux {
-            crate::session::env::Multiplexer::Herdr => ("herdr tab", "herdr tabs"),
-            crate::session::env::Multiplexer::HerdrCore => ("Herdr terminal", "Herdr terminals"),
-            crate::session::env::Multiplexer::HerdrApp => ("Herdr terminal", "Herdr terminals"),
-            _ => ("tmux", "tmux sessions"),
-        };
-        let where_suffix = match mux {
-            crate::session::env::Multiplexer::Herdr => " (focus tab)".to_string(),
-            crate::session::env::Multiplexer::HerdrApp => " (focus terminal)".to_string(),
-            // A core has no window focus: attaching takes over this terminal.
-            crate::session::env::Multiplexer::HerdrCore => " (attach)".to_string(),
-            _ => match crate::session::launcher::goto_placement(&goto_command) {
-                Some(p) => format!(" ({p})"),
-                None => String::new(),
-            },
-        };
+        // The session item label says what is live and where it opens.
+        let (live_kind, live_plural) = mux.session_nouns();
+        let where_suffix = mux.focus_suffix(&goto_command);
         match live_sessions.len() {
             0 => {}
             1 => {
-                let s = live_sessions.into_iter().next().unwrap();
-                launch.push(item(
-                    format!("Open {s} active {live_kind}{where_suffix}"),
-                    MenuAction::GotoSession(s),
-                ));
+                let pane = live_sessions.into_iter().next().unwrap();
+                let item_label = if pane.label.is_none() && pane.status.is_none() {
+                    format!("Open {} active {live_kind}{where_suffix}", pane.handle)
+                } else {
+                    format!("Open {}{where_suffix}", pane.format_picker_label())
+                };
+                launch.push(item(item_label, MenuAction::GotoSession(pane.handle)));
             }
             _ => launch.push(item(
                 format!("Open active {live_plural}…{where_suffix}"),
@@ -246,7 +233,13 @@ impl ContextMenu {
         let worktree = if is_worktree {
             vec![item("Remove worktree".into(), MenuAction::RemoveWorktree)]
         } else {
-            vec![item("New worktree…".into(), MenuAction::NewWorktree)]
+            vec![
+                item("New worktree…".into(), MenuAction::NewWorktree),
+                item(
+                    "New worktree & open…".into(),
+                    MenuAction::NewWorktreeAndOpen,
+                ),
+            ]
         };
 
         self.rows.clear();
@@ -428,7 +421,14 @@ impl ContextMenu {
             MenuAction::Review => Action::ReviewAt(id),
             MenuAction::GotoSession(ref s) => Action::GotoSession(s.clone()),
             MenuAction::GotoSessionPicker => Action::GotoSessionPicker(id),
-            MenuAction::NewWorktree => Action::OpenNewWorktree(id),
+            MenuAction::NewWorktree => Action::OpenNewWorktree {
+                repo_id: id,
+                open_after: false,
+            },
+            MenuAction::NewWorktreeAndOpen => Action::OpenNewWorktree {
+                repo_id: id,
+                open_after: true,
+            },
             MenuAction::RemoveWorktree => Action::RemoveWorktreeAt(id),
             MenuAction::OpenGraph => Action::ShowGitGraph,
             MenuAction::Refresh => Action::RefreshRepo(id),
@@ -692,5 +692,90 @@ mod file_menu_tests {
         let labels = item_labels(&show_pinned(false, true, false, true, true));
         assert!(labels.contains(&"Remove from repositories".to_string()));
         assert!(!labels.iter().any(|l| l == "Add to repositories"));
+    }
+
+    #[test]
+    fn single_live_session_uses_readable_label_and_dispatches_exact_handle() {
+        use crate::session::backends::{AgentStatus, LivePane};
+        use crate::session::env::Multiplexer;
+
+        let mut menu = ContextMenu::new(Arc::new(Theme::default()));
+        menu.show(
+            RepoId(PathBuf::from("/repo")),
+            0,
+            0,
+            MenuContext {
+                ahead: 0,
+                behind: 0,
+                has_submodules: false,
+                is_worktree: false,
+                live_sessions: vec![LivePane {
+                    handle: "t17".into(),
+                    cwd: PathBuf::from("/repo"),
+                    label: Some("main / agent".into()),
+                    status: AgentStatus::from_osc7501(
+                        "blocked",
+                        Some("permission"),
+                        Some("claude-code"),
+                        None,
+                        Some("Allow bash?"),
+                        None,
+                    ),
+                }],
+                goto_command: String::new(),
+                mux: Multiplexer::HerdrApp,
+            },
+        );
+        let idx = menu
+            .rows
+            .iter()
+            .position(|row| {
+                matches!(
+                    row,
+                    MenuRow::Item(item) if item.label.contains("claude-code [blocked: permission]")
+                )
+            })
+            .expect("readable single-session label present");
+        menu.state.select(Some(idx));
+        assert!(matches!(
+            menu.activate_selected(),
+            Some(Action::GotoSession(handle)) if handle == "t17"
+        ));
+    }
+
+    #[test]
+    fn repo_menu_offers_new_worktree_and_open_after_flag() {
+        use crate::session::env::Multiplexer;
+
+        let mut menu = ContextMenu::new(Arc::new(Theme::default()));
+        menu.show(
+            RepoId(PathBuf::from("/repo")),
+            0,
+            0,
+            MenuContext {
+                ahead: 0,
+                behind: 0,
+                has_submodules: false,
+                is_worktree: false,
+                live_sessions: Vec::new(),
+                goto_command: String::new(),
+                mux: Multiplexer::None,
+            },
+        );
+        let idx = menu
+            .rows
+            .iter()
+            .position(
+                |row| matches!(row, MenuRow::Item(item) if item.label == "New worktree & open…"),
+            )
+            .expect("new worktree & open item present");
+        menu.state.select(Some(idx));
+        assert!(matches!(
+            menu.activate_selected(),
+            Some(Action::OpenNewWorktree {
+                repo_id,
+                open_after: true,
+            }) if repo_id == RepoId(PathBuf::from("/repo"))
+        ));
     }
 }

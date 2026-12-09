@@ -37,6 +37,10 @@ const FIELDS = {
     'commit_files_status_renamed', 'commit_files_status_other', 'commit_files_path']
 };
 
+const OPTIONAL_FIELDS = {
+  repo_list: ['agent_working', 'agent_blocked', 'agent_done', 'agent_error']
+};
+
 function validateTheme(theme) {
   if (!theme || typeof theme.name !== 'string' || !theme.name || theme.name.length > 256) throw new Error('Gitpane returned an invalid theme.');
   const values = {};
@@ -44,6 +48,14 @@ function validateTheme(theme) {
     const item = theme[section];
     if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Gitpane returned an invalid theme.');
     for (const name of names) values[`${section.replaceAll('_', '-')}-${name.replaceAll('_', '-')}`] = color(item[name]);
+  }
+  for (const [section, names] of Object.entries(OPTIONAL_FIELDS)) {
+    const item = theme[section];
+    for (const name of names) {
+      if (Object.prototype.hasOwnProperty.call(item, name) && item[name] !== undefined) {
+        values[`${section.replaceAll('_', '-')}-${name.replaceAll('_', '-')}`] = color(item[name]);
+      }
+    }
   }
   const palette = key => {
     if (!Array.isArray(theme.graph[key]) || theme.graph[key].length > 4096) throw new Error('Gitpane returned an invalid theme palette.');

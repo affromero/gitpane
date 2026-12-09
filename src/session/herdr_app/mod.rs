@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::herdr_core::valid_address as local_terminal;
+use super::backends::{AgentStatus, LivePane};
+use super::herdr_core::{parse_hc_status, valid_address as local_terminal};
 use super::liveness::bounded_output;
 
 const MAX_PANES: usize = 128;
@@ -321,17 +322,25 @@ pub(crate) fn current_terminal_pid() -> Option<u32> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Placement<'a> {
-    Tab(Option<&'a str>),
+enum Placement {
+    Space,
+    Tab(Option<String>),
     Split {
         direction: &'static str,
-        target: Option<&'a str>,
+        target: Option<String>,
     },
 }
 
-fn placement(value: &str) -> Result<Placement<'_>, String> {
-    let mut words = value.split_whitespace();
+fn placement(value: &str) -> Result<Placement, String> {
+    let normalized = crate::session::launcher::normalize_placement_str(value);
+    let mut words = normalized.split_whitespace();
     let head = words.next().ok_or("empty herdr-app placement")?;
+    if matches!(head, "new-session" | "new-workspace") {
+        if let Some(extra) = words.next() {
+            return Err(format!("unsupported herdr-app placement flag: {extra}"));
+        }
+        return Ok(Placement::Space);
+    }
     let mut direction = "right";
     let mut target = None;
     while let Some(word) = words.next() {
@@ -343,7 +352,7 @@ fn placement(value: &str) -> Result<Placement<'_>, String> {
                     .next()
                     .filter(|id| valid_id(id))
                     .ok_or("placement -t needs a valid Herdr target")?;
-                target = Some(id);
+                target = Some(id.to_owned());
             }
             _ => return Err(format!("unsupported herdr-app placement flag: {word}")),
         }
@@ -358,10 +367,10 @@ fn placement(value: &str) -> Result<Placement<'_>, String> {
 fn resolve_target<'a>(
     layout: &'a Layout,
     source: &Context,
-    value: &Placement<'_>,
+    value: &Placement,
 ) -> Result<DisplayedPane<'a>, String> {
     let selected = match value {
-        Placement::Tab(None) | Placement::Split { target: None, .. } => layout
+        Placement::Space | Placement::Tab(None) | Placement::Split { target: None, .. } => layout
             .contexts()
             .find(|(_, _, pane)| pane.terminal == source.terminal),
         Placement::Tab(Some(target)) => layout.contexts().find(|(space, tab, pane)| {
@@ -409,6 +418,17 @@ fn create_argv(
     let placement = placement(value)?;
     let (space, _, pane) = resolve_target(layout, context, &placement)?;
     let (command, args) = match placement {
+        Placement::Space => {
+            let name = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.is_empty())
+                .unwrap_or("workspace");
+            (
+                "space.new",
+                json!({ "name": name, "folder": dir, "argv": argv, "focus": false }),
+            )
+        }
         Placement::Tab(_) => (
             "tab.new",
             json!({ "space": space.id, "folder": dir, "argv": argv }),
@@ -533,6 +553,8 @@ struct Terminal {
     state: String,
     cwd: String,
     #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
     foreground: Option<Foreground>,
 }
 
@@ -541,7 +563,14 @@ struct Foreground {
     cwd: String,
 }
 
-fn terminal_cwd(value: Value, address: &str) -> Result<Option<PathBuf>, String> {
+struct TerminalInfo {
+    cwd: PathBuf,
+    name: Option<String>,
+    status: Option<AgentStatus>,
+}
+
+fn terminal_info(value: Value, address: &str) -> Result<Option<TerminalInfo>, String> {
+    let status = parse_hc_status(&value);
     let terminal: Terminal = serde_json::from_value(value)
         .map_err(|error| format!("invalid hc terminal response: {error}"))?;
     if terminal.address != address || !matches!(terminal.state.as_str(), "live" | "finished") {
@@ -559,12 +588,23 @@ fn terminal_cwd(value: Value, address: &str) -> Result<Option<PathBuf>, String> 
     if !path.is_absolute() {
         return Err("hc returned a non-absolute terminal directory".into());
     }
-    Ok(Some(path))
+    let name = terminal.name.filter(|value| !value.is_empty());
+    Ok(Some(TerminalInfo {
+        cwd: path,
+        name,
+        status,
+    }))
+}
+
+#[cfg(test)]
+fn terminal_cwd(value: Value, address: &str) -> Result<Option<PathBuf>, String> {
+    terminal_info(value, address).map(|info| info.map(|info| info.cwd))
 }
 
 /// Only displayed local terminals count; hidden workers and remote paths do not.
-/// `hc ls` reports launch cwd, so get the foreground cwd for each displayed pane.
-pub(crate) fn pane_sessions() -> Result<Vec<(String, PathBuf)>, String> {
+/// `hc ls` reports launch cwd, so get the foreground cwd and OSC 7501 status
+/// for each displayed pane.
+pub(crate) fn pane_sessions() -> Result<Vec<LivePane>, String> {
     pane_sessions_with(
         layout()?,
         |terminal| output_json("hc", &["get", terminal, "--json"]),
@@ -572,39 +612,54 @@ pub(crate) fn pane_sessions() -> Result<Vec<(String, PathBuf)>, String> {
     )
 }
 
+fn format_layout_label(space: &Space, tab: &Tab, terminal_name: Option<String>) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(space_name) = space.name.as_deref().filter(|s| !s.is_empty()) {
+        parts.push(space_name.to_owned());
+    }
+    if let Some(tab_name) = tab.name.as_deref().filter(|t| !t.is_empty()) {
+        parts.push(tab_name.to_owned());
+    }
+    if parts.is_empty() {
+        terminal_name
+    } else {
+        Some(parts.join(" / "))
+    }
+}
+
 fn pane_sessions_with(
     initial_layout: Layout,
     get_terminal: impl Fn(&str) -> Result<Value, String> + Sync,
     mut refresh_layout: impl FnMut() -> Result<Layout, String>,
-) -> Result<Vec<(String, PathBuf)>, String> {
-    let terminals: Vec<&str> = initial_layout
+) -> Result<Vec<LivePane>, String> {
+    let entries: Vec<(&Space, &Tab, &str)> = initial_layout
         .contexts()
-        .map(|(_, _, pane)| pane.terminal.as_str())
+        .map(|(space, tab, pane)| (space, tab, pane.terminal.as_str()))
         .collect();
-    if terminals.is_empty() {
+    if entries.is_empty() {
         return Ok(Vec::new());
     }
-    let raw_results: Vec<Result<Value, String>> = if terminals.len() == 1 {
-        vec![get_terminal(terminals[0])]
+    let raw_results: Vec<Result<Value, String>> = if entries.len() == 1 {
+        vec![get_terminal(entries[0].2)]
     } else {
-        let worker_count = terminals.len().min(MAX_PROBE_CONCURRENCY);
+        let worker_count = entries.len().min(MAX_PROBE_CONCURRENCY);
         let next = AtomicUsize::new(0);
         let mut ordered: Vec<Option<Result<Value, String>>> =
-            (0..terminals.len()).map(|_| None).collect();
+            (0..entries.len()).map(|_| None).collect();
         std::thread::scope(|scope| {
             let handles: Vec<_> = (0..worker_count)
                 .map(|_| {
-                    let terminals = &terminals;
+                    let entries = &entries;
                     let next = &next;
                     let get_terminal = &get_terminal;
                     scope.spawn(move || {
                         let mut local = Vec::new();
                         loop {
                             let idx = next.fetch_add(1, Ordering::Relaxed);
-                            if idx >= terminals.len() {
+                            if idx >= entries.len() {
                                 break;
                             }
-                            local.push((idx, get_terminal(terminals[idx])));
+                            local.push((idx, get_terminal(entries[idx].2)));
                         }
                         local
                     })
@@ -624,9 +679,9 @@ fn pane_sessions_with(
             .collect()
     };
 
-    let mut panes = Vec::with_capacity(terminals.len());
+    let mut panes = Vec::with_capacity(entries.len());
     let mut refreshed_layout: Option<Layout> = None;
-    for (address, result) in terminals.into_iter().zip(raw_results) {
+    for ((space, tab, address), result) in entries.into_iter().zip(raw_results) {
         let terminal = match result {
             Ok(terminal) => terminal,
             Err(error) => {
@@ -647,8 +702,13 @@ fn pane_sessions_with(
                 return Err(error);
             }
         };
-        if let Some(cwd) = terminal_cwd(terminal, address)? {
-            panes.push((address.to_owned(), cwd));
+        if let Some(info) = terminal_info(terminal, address)? {
+            panes.push(LivePane {
+                handle: address.to_owned(),
+                cwd: info.cwd,
+                label: format_layout_label(space, tab, info.name),
+                status: info.status,
+            });
         }
     }
     Ok(panes)

@@ -254,6 +254,13 @@ impl App {
             KeyCode::Char('G') => {
                 self.action_tx.send(Action::GotoSessionSelected)?;
             }
+            KeyCode::Char('A')
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.action_tx.send(Action::JumpNextAttention)?;
+            }
             KeyCode::Char('o') => {
                 self.action_tx.send(Action::OpenSelected)?;
             }

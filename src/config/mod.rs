@@ -65,6 +65,8 @@ pub(crate) struct Config {
     #[serde(default)]
     pub herdr: HerdrConfig,
     #[serde(default)]
+    pub session: SessionConfig,
+    #[serde(default)]
     pub goto: GotoConfig,
     /// User-defined keybindings. Each binds a single key to a templated shell
     /// command run against the selected repo/worktree. See [`Keybinding`].
@@ -295,6 +297,21 @@ pub(crate) struct GotoConfig {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct SessionConfig {
+    /// Multiplexer backend selection: `"auto"` (default) detects the running
+    /// host from the environment, `"none"` disables multiplexer integration,
+    /// or name a specific backend (`"tmux"`, `"herdr"`, `"herdr-core"`,
+    /// `"herdr-app"`, etc.) to pin it in nested setups.
+    #[serde(default = "default_session_backend")]
+    pub backend: String,
+    /// Emit OSC 7501 program status escape sequences while explicit git
+    /// operations (`push`, `pull`, `rebase`, `commit`, worktree ops) run.
+    /// Opt-in so a passive dashboard never spams multiplexer attention inboxes.
+    #[serde(default)]
+    pub emit_osc7501: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct HerdrConfig {
     /// Ask herdr to forward right-click gestures to gitpane's pane at
     /// startup (`herdr pane input --current --right-click pane`), so the
@@ -312,6 +329,9 @@ pub(crate) struct WorktreeConfig {
     /// When unset, a worktree is created as a sibling of its repo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<PathBuf>,
+    /// Automatically invoke `[open]` after creating a worktree.
+    #[serde(default)]
+    pub open_on_create: bool,
 }
 
 /// One user-defined keybinding: press `key` to run `command` against the
@@ -327,7 +347,7 @@ pub(crate) struct WorktreeConfig {
 /// ```
 ///
 /// `key` is a single character. Keys already bound to built-in actions
-/// (`o v G r R t g p P q y a d s =`, `Tab`, `Esc`, `?`, `Menu`) are consumed
+/// (`o v G A r R t g p P q y a d s =`, `Tab`, `Esc`, `?`, `Menu`) are consumed
 /// by the built-in handler first, so a binding on one of them never fires; a
 /// panel-local key (`j`/`k`/`Enter`/…) can be shadowed but then no
 /// longer navigates that panel. `command` uses the same `{path}` substitution

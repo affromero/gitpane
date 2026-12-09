@@ -218,8 +218,12 @@ impl RepoList {
                 Style::default().fg(t.file_count),
             ));
         }
-        if crate::session::liveness::is_live(&wt.path, &self.live_panes) {
-            spans.push(Span::styled("\u{25c9} ", Style::default().fg(t.live)));
+        if let Some(summary) = crate::session::liveness::live_summary(&wt.path, &self.live_panes) {
+            let (glyph, color) = super::item::live_indicator(&summary, t);
+            spans.push(Span::styled(
+                format!("{glyph} "),
+                Style::default().fg(color),
+            ));
         }
         let item = ListItem::new(Line::from(spans));
         let item = if matched.is_some() {

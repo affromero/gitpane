@@ -365,6 +365,10 @@ impl App {
             Line::from(vec![key("v"), desc("Review changes (new window)")]),
             Line::from(vec![key("G"), desc("Attach live session")]),
             Line::from(vec![
+                key("A"),
+                desc("Jump to next session needing attention"),
+            ]),
+            Line::from(vec![
                 key("Menu"),
                 desc("Context menu (right-click fallback)"),
             ]),

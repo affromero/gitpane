@@ -67,6 +67,25 @@ test('native colors map to safe ANSI, indexed, RGB and inherited colors', () => 
   assert.throws(() => validateTheme(theme), /invalid theme color/i);
 });
 
+test('optional agent status theme fields are accepted when present and omitted safely on older backends', () => {
+  const legacy = validateTheme(fixture());
+  assert.equal(legacy.values['repo-list-agent-blocked'], undefined);
+
+  const modern = fixture();
+  modern.repo_list.agent_working = { type: 'ansi', name: 'cyan' };
+  modern.repo_list.agent_blocked = { type: 'indexed', value: 208 };
+  modern.repo_list.agent_done = { type: 'ansi', name: 'green' };
+  modern.repo_list.agent_error = { type: 'ansi', name: 'red' };
+  const converted = validateTheme(modern);
+  assert.equal(converted.values['repo-list-agent-working'], 'var(--vscode-terminal-ansiCyan)');
+  assert.equal(converted.values['repo-list-agent-blocked'], 'rgb(255, 135, 0)');
+  assert.equal(converted.values['repo-list-agent-done'], 'var(--vscode-terminal-ansiGreen)');
+  assert.equal(converted.values['repo-list-agent-error'], 'var(--vscode-terminal-ansiRed)');
+
+  modern.repo_list.agent_error = { type: 'ansi', name: 'bogus' };
+  assert.throws(() => validateTheme(modern), /invalid theme color/i);
+});
+
 test('theme reloads on backend generation changes, reports errors and ignores stale responses', async () => {
   let notify;
   let finish;

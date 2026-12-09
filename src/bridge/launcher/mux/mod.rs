@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 mod herdr;
+mod orca;
+mod peers;
+mod rex;
 mod tmux;
 
 use super::{Action, BridgeError, Scope, selected_with_base};
@@ -14,6 +17,9 @@ use crate::session::env::Multiplexer;
 use crate::session::launcher::LaunchPlan;
 use crate::session::{launcher, liveness};
 use herdr::{core_choices, desktop_choices, herdr_choices, verified_created_tab};
+use orca::orca_choices;
+use peers::{cmux_choices, kitty_choices, wezterm_choices, zellij_choices};
+use rex::rex_choices;
 use tmux::tmux_choices;
 
 #[derive(Deserialize)]
@@ -162,7 +168,12 @@ pub(super) fn requested_target(placement: &str) -> Result<Option<&str>, BridgeEr
     Ok(target)
 }
 
-fn collect(action: &Action, identity: &str, backend: &str) -> Result<Vec<Choice>, BridgeError> {
+fn collect(
+    action: &Action,
+    identity: &str,
+    backend: &str,
+    repo: &Path,
+) -> Result<Vec<Choice>, BridgeError> {
     if action.kind != "review"
         && action
             .command
@@ -174,12 +185,7 @@ fn collect(action: &Action, identity: &str, backend: &str) -> Result<Vec<Choice>
             "A review base is not available for this launcher.",
         ));
     }
-    if action.placement.trim() != "ask"
-        && !matches!(
-            action.placement.split_whitespace().next(),
-            Some("split-window" | "new-window")
-        )
-    {
+    if action.placement.trim() != "ask" && !launcher::is_multiplexer_placement(&action.placement) {
         return Err(error(
             "unsupported_placement",
             "This launcher does not use a multiplexer placement.",
@@ -190,6 +196,12 @@ fn collect(action: &Action, identity: &str, backend: &str) -> Result<Vec<Choice>
         "herdr" => herdr_choices(action, identity),
         "herdr-core" => core_choices(action, identity),
         "herdr-app" => desktop_choices(action, identity),
+        "rex" => rex_choices(action, identity),
+        "orca" => orca_choices(action, identity, repo),
+        "cmux" => cmux_choices(action, identity),
+        "zellij" => zellij_choices(action, identity),
+        "wezterm" => wezterm_choices(action, identity),
+        "kitty" => kitty_choices(action, identity),
         _ => Err(error("invalid_request", "Unknown multiplexer backend.")),
     }
 }
@@ -207,7 +219,7 @@ pub(in crate::bridge) fn choices(
         &input.fingerprint,
         input.expected_base_ref.as_deref(),
     )?;
-    let choices = collect(&action, &fingerprint, &input.backend)?;
+    let choices = collect(&action, &fingerprint, &input.backend, &repo)?;
     selected_with_base(
         &repo,
         &input.id,
@@ -231,6 +243,9 @@ fn launch(
         return Err(error("invalid_request", "Empty launcher command."));
     };
     let mut process = Command::new(program);
+    if program == "rex" && argv.iter().any(|arg| arg == "-b" || arg == "-s") {
+        process.env_remove("REX_BLOCK");
+    }
     process.args(&argv[1..]).current_dir(repo);
     let output = liveness::bounded_output(&mut process).map_err(|e| {
         let code = if partial {
@@ -296,18 +311,14 @@ pub(in crate::bridge) fn execute(
         &input.fingerprint,
         input.expected_base_ref.as_deref(),
     )?;
-    let choices = collect(&action, &fingerprint, &input.backend)?;
+    let choices = collect(&action, &fingerprint, &input.backend, &repo)?;
     let choice = choices
         .iter()
         .find(|choice| choice.id == input.choice && choice.token == input.context_token)
         .ok_or_else(stale)?;
-    let mux = match input.backend.as_str() {
-        "tmux" => Multiplexer::Tmux,
-        "herdr" => Multiplexer::Herdr,
-        "herdr-core" => Multiplexer::HerdrCore,
-        "herdr-app" => Multiplexer::HerdrApp,
-        _ => return Err(error("invalid_request", "Unknown multiplexer backend.")),
-    };
+    let mux = Multiplexer::from_name(&input.backend)
+        .filter(|m| *m != Multiplexer::None)
+        .ok_or_else(|| error("invalid_request", "Unknown multiplexer backend."))?;
     let path = repo
         .to_str()
         .ok_or_else(|| error("invalid_request", "Repository path is not valid UTF-8."))?;
@@ -351,6 +362,51 @@ pub(in crate::bridge) fn execute(
             crate::session::herdr_app::validate_launch_response(&output.stdout)
                 .map_err(|message| error("outcome_unknown", message))?;
         }
+        LaunchPlan::Backend {
+            mux,
+            placement,
+            command,
+        } => {
+            let create = match mux {
+                Multiplexer::Rex => {
+                    let context = crate::session::backends::rex::current_context().ok();
+                    crate::session::backends::rex::prepare_launch(
+                        &placement,
+                        &repo,
+                        command.as_deref(),
+                        context.as_ref(),
+                    )
+                }
+                Multiplexer::Orca => crate::session::backends::orca::prepare_launch(
+                    &placement,
+                    &repo,
+                    command.as_deref(),
+                ),
+                Multiplexer::Cmux => crate::session::backends::cmux::prepare_launch(
+                    &placement,
+                    &repo,
+                    command.as_deref(),
+                ),
+                Multiplexer::Zellij => crate::session::backends::zellij::prepare_launch(
+                    &placement,
+                    &repo,
+                    command.as_deref(),
+                ),
+                Multiplexer::WezTerm => crate::session::backends::wezterm::prepare_launch(
+                    &placement,
+                    &repo,
+                    command.as_deref(),
+                ),
+                Multiplexer::Kitty => crate::session::backends::kitty::prepare_launch(
+                    &placement,
+                    &repo,
+                    command.as_deref(),
+                ),
+                _ => Err("Unsupported multiplexer backend.".into()),
+            }
+            .map_err(|message| error("session_error", message))?;
+            launch(&create, &repo, false)?;
+        }
         // A core launch is one `hc run`, and its reply names the terminal it
         // created. Read the space again here: the token above proves it has not
         // moved since the choice was made, so this is the value to use.
@@ -383,7 +439,7 @@ pub(in crate::bridge) fn execute(
                     input.expected_base_ref.as_deref(),
                 )
                 .is_ok()
-                    && collect(&action, &fingerprint, &input.backend).is_ok_and(|values| {
+                    && collect(&action, &fingerprint, &input.backend, &repo).is_ok_and(|values| {
                         values.iter().any(|value| {
                             value.id == input.choice && value.token == input.context_token
                         })

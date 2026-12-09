@@ -429,6 +429,12 @@ class RepositoryTree {
     return !!resolved && this.liveness.live.get(resolved.path) === true;
   }
 
+  sessionStatus(value, identity) {
+    if (!this.liveness?.status?.size) return undefined;
+    const resolved = identity || directoryIdentity(value);
+    return resolved ? this.liveness.status.get(resolved.path) : undefined;
+  }
+
   changed() {
     if (this.disposed) return;
     this.liveness?.changed();

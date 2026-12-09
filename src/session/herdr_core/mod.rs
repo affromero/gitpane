@@ -24,6 +24,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
+use super::backends::{AgentStatus, LivePane};
 use super::herdr_app::error_detail;
 use super::liveness::bounded_output;
 
@@ -252,10 +253,25 @@ fn classify_created(output: &[u8]) -> Created {
     }
 }
 
-/// Live core terminals as `(address, cwd)`, the address being what `hc attach`
-/// takes. Foreign-machine terminals (`machine/t7`) are left out: their
-/// directories do not describe this host.
-pub(crate) fn pane_sessions() -> Result<Vec<(String, PathBuf)>, String> {
+/// Parse an OSC 7501 `status` object from a `herdr-core` terminal payload.
+pub(crate) fn parse_hc_status(value: &Value) -> Option<AgentStatus> {
+    let status = value.get("status").and_then(Value::as_object)?;
+    let state = status.get("state").and_then(Value::as_str)?;
+    let kind = status.get("kind").and_then(Value::as_str);
+    let app = status.get("app").and_then(Value::as_str);
+    let title = status.get("title").and_then(Value::as_str);
+    let message = status.get("msg").and_then(Value::as_str);
+    let progress = status
+        .get("progress")
+        .and_then(Value::as_u64)
+        .and_then(|v| u8::try_from(v).ok());
+    AgentStatus::from_osc7501(state, kind, app, title, message, progress)
+}
+
+/// Live core terminals as [`LivePane`] entries, keyed by address (`hc attach`).
+/// Foreign-machine terminals (`machine/t7`) are left out: their directories do
+/// not describe this host.
+pub(crate) fn pane_sessions() -> Result<Vec<LivePane>, String> {
     let mut command = Command::new("hc");
     command.arg("ls");
     let output =
@@ -274,7 +290,7 @@ fn is_rooted(cwd: &str) -> bool {
     cwd.starts_with('/') || cwd.starts_with('\\') || cwd.as_bytes().get(1) == Some(&b':')
 }
 
-fn parse_terminals(output: &[u8]) -> Result<Vec<(String, PathBuf)>, String> {
+fn parse_terminals(output: &[u8]) -> Result<Vec<LivePane>, String> {
     let value: Value =
         serde_json::from_slice(output).map_err(|error| format!("invalid hc response: {error}"))?;
     let terminals = value
@@ -315,7 +331,18 @@ fn parse_terminals(output: &[u8]) -> Result<Vec<(String, PathBuf)>, String> {
         if !is_rooted(cwd) {
             continue;
         }
-        panes.push((address.to_string(), PathBuf::from(cwd)));
+        let label = terminal
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let status = parse_hc_status(terminal);
+        panes.push(LivePane {
+            handle: address.to_string(),
+            cwd: PathBuf::from(cwd),
+            label,
+            status,
+        });
     }
     Ok(panes)
 }
@@ -525,17 +552,30 @@ mod tests {
     #[test]
     fn parse_terminals_prefers_foreground_cwd_and_drops_finished_and_remote() {
         let out = ls(concat!(
-            r#"{"address":"t8","state":"live","cwd":"/code/app","foreground":{"cwd":"/code/app/src"}},"#,
+            r#"{"address":"t8","name":"agent","state":"live","cwd":"/code/app","foreground":{"cwd":"/code/app/src"},"reported":true,"status":{"state":"blocked","kind":"permission","app":"claude-code","msg":"Allow bash?"}},"#,
             r#"{"address":"t9","state":"finished","cwd":"/code/app"},"#,
             r#"{"address":"vps/t7","state":"live","cwd":"/code/app"},"#,
             r#"{"address":"t1b","state":"live","cwd":"/code/app"},{"address":"t1b","state":"live"}"#
         ));
+        let parsed = parse_terminals(&out).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].handle, "t8");
+        assert_eq!(parsed[0].cwd, PathBuf::from("/code/app/src"));
+        assert_eq!(parsed[0].label.as_deref(), Some("agent"));
+        let status = parsed[0].status.as_ref().expect("OSC 7501 status parsed");
         assert_eq!(
-            parse_terminals(&out).unwrap(),
-            vec![
-                ("t8".to_string(), PathBuf::from("/code/app/src")),
-                ("t1b".to_string(), PathBuf::from("/code/app")),
-            ]
+            status.state,
+            super::super::backends::types::AgentState::Blocked
+        );
+        assert_eq!(
+            status.kind,
+            Some(super::super::backends::types::AgentBlockedKind::Permission)
+        );
+        assert_eq!(status.app.as_deref(), Some("claude-code"));
+        assert_eq!(status.message.as_deref(), Some("Allow bash?"));
+        assert_eq!(
+            parsed[1],
+            LivePane::simple("t1b", PathBuf::from("/code/app"))
         );
     }
 
@@ -554,9 +594,9 @@ mod tests {
         assert_eq!(
             parse_terminals(&out).unwrap(),
             vec![
-                ("t1".to_string(), PathBuf::from("/code/app")),
-                ("t2".to_string(), PathBuf::from("C:\\code\\app")),
-                ("t3".to_string(), PathBuf::from("\\\\server\\share")),
+                LivePane::simple("t1", PathBuf::from("/code/app")),
+                LivePane::simple("t2", PathBuf::from("C:\\code\\app")),
+                LivePane::simple("t3", PathBuf::from("\\\\server\\share")),
             ]
         );
     }

@@ -129,7 +129,20 @@ pub(super) fn tmux_choices(action: &Action, identity: &str) -> Result<Vec<Choice
         }
         return Ok(result);
     }
-    let configured = requested_target(&action.placement)?;
+    let normalized = crate::session::launcher::normalize_placement_str(&action.placement);
+    if normalized == "new-session" {
+        let first = panes.first().ok_or_else(stale)?;
+        add_choice(
+            &mut result,
+            identity,
+            action,
+            "tmux",
+            &format!("{}\0{}", first.server_pid, first.socket),
+            ("configured".into(), "New tmux session".into(), normalized),
+        );
+        return Ok(result);
+    }
+    let configured = requested_target(&normalized)?;
     let inherited = std::env::var("TMUX_PANE").ok();
     let target = configured.or(inherited.as_deref()).ok_or_else(|| {
         error(
@@ -161,7 +174,7 @@ pub(super) fn tmux_choices(action: &Action, identity: &str) -> Result<Vec<Choice
             ));
         }
     }
-    let resolved_target = if action.placement.trim_start().starts_with("new-window") {
+    let resolved_target = if normalized.starts_with("new-window") {
         if explicitly_targeted && target.contains(':') && !target.ends_with(':') {
             return Err(error(
                 "unsupported_placement",
@@ -173,9 +186,9 @@ pub(super) fn tmux_choices(action: &Action, identity: &str) -> Result<Vec<Choice
         pane.pane.clone()
     };
     let placement = if explicitly_targeted {
-        replace_target(&action.placement, &resolved_target)?
+        replace_target(&normalized, &resolved_target)?
     } else {
-        format!("{} -t {resolved_target}", action.placement)
+        format!("{normalized} -t {resolved_target}")
     };
     add_choice(
         &mut result,

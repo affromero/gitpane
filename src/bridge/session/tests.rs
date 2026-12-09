@@ -99,7 +99,7 @@ fn explicit_backend_works_without_a_host_environment_and_honors_preference() {
         || panic!("explicit backend should not inspect the environment"),
         |kind| {
             assert_eq!(kind, "tmux");
-            Ok(vec![("session".into(), root.clone())])
+            Ok(vec![LivePane::simple("session", root.clone())])
         },
     )
     .unwrap();
@@ -155,7 +155,7 @@ fn liveness_matches_nested_panes_and_linked_worktrees() {
         || Ok(Multiplexer::Tmux),
         |kind| {
             assert_eq!(kind, "tmux");
-            Ok(vec![("session".into(), linked.join("nested"))])
+            Ok(vec![LivePane::simple("session", linked.join("nested"))])
         },
     )
     .unwrap();
@@ -296,7 +296,7 @@ fn official_desktop_backend_is_deserializable_and_auto_detectable() {
             },
             |kind| {
                 assert_eq!(kind, "herdr-app");
-                Ok(vec![("t7".into(), root.clone())])
+                Ok(vec![LivePane::simple("t7", root.clone())])
             },
         )
         .unwrap();
@@ -304,6 +304,95 @@ fn official_desktop_backend_is_deserializable_and_auto_detectable() {
             result,
             json!({
                 "enabled": true, "reason": null, "repos": [{"repo": root, "live": true}],
+            })
+        );
+    }
+}
+
+#[test]
+fn liveness_includes_optional_agent_fields_only_when_status_is_present() {
+    use crate::session::backends::AgentStatus;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let plain_repo = root.join("plain");
+    let agent_repo = root.join("agent");
+    repo(&plain_repo);
+    repo(&agent_repo);
+    let scope = Scope::new(vec![root]).unwrap();
+    let result = liveness_with(
+        &scope,
+        request(vec![plain_repo.clone(), agent_repo.clone()]),
+        true,
+        || Ok(Multiplexer::HerdrApp),
+        |_| {
+            Ok(vec![
+                LivePane::simple("t1", plain_repo.clone()),
+                LivePane {
+                    handle: "t2".into(),
+                    cwd: agent_repo.clone(),
+                    label: Some("main / claude".into()),
+                    status: AgentStatus::from_osc7501(
+                        "blocked",
+                        Some("permission"),
+                        Some("claude-code"),
+                        None,
+                        Some("Approve tool"),
+                        None,
+                    ),
+                },
+            ])
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        json!({
+            "enabled": true,
+            "reason": null,
+            "repos": [
+                {"repo": plain_repo, "live": true},
+                {
+                    "repo": agent_repo,
+                    "live": true,
+                    "agent_state": "blocked",
+                    "agent_app": "claude-code",
+                    "agent_message": "Approve tool"
+                }
+            ]
+        })
+    );
+}
+
+#[test]
+fn rex_and_orca_backends_are_deserializable_for_bridge_liveness() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    repo(&root);
+    let scope = Scope::new(vec![root.clone()]).unwrap();
+    for backend in ["rex", "orca", "cmux", "zellij", "wezterm", "kitty"] {
+        let input: LivenessRequest = serde_json::from_value(json!({
+            "repos": [root],
+            "backend": backend,
+        }))
+        .unwrap();
+        let result = liveness_with(
+            &scope,
+            input,
+            true,
+            || panic!("explicit backend should not detect"),
+            |kind| {
+                assert_eq!(kind, backend);
+                Ok(vec![LivePane::simple("id-1", root.clone())])
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            result,
+            json!({
+                "enabled": true,
+                "reason": null,
+                "repos": [{"repo": root, "live": true}],
             })
         );
     }

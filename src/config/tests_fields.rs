@@ -362,11 +362,15 @@ fn test_worktree_path_sibling_when_dir_unset() {
 fn test_worktree_path_under_configured_dir() {
     let cfg = WorktreeConfig {
         dir: Some(PathBuf::from("/wt")),
+        ..WorktreeConfig::default()
     };
     assert_eq!(
         worktree_path(&cfg, Path::new("/home/me/code/app"), "bugfix"),
         PathBuf::from("/wt/app-bugfix")
     );
+    let parsed: Config = toml::from_str("[worktree]\nopen_on_create = true\n").unwrap();
+    assert!(parsed.worktree.open_on_create);
+    assert!(!Config::default().worktree.open_on_create);
 }
 
 #[test]
@@ -416,6 +420,24 @@ fn test_goto_config_parse_overrides_default() {
         parsed.goto.command,
         "wezterm cli spawn -- tmux attach -t {session}"
     );
+}
+
+#[test]
+fn test_session_config_defaults_and_override() {
+    let default_cfg: Config = toml::from_str("").unwrap();
+    assert_eq!(default_cfg.session.backend, "auto");
+    assert!(!default_cfg.session.emit_osc7501);
+
+    let custom: Config = toml::from_str(
+        r#"
+        [session]
+        backend = "tmux"
+        emit_osc7501 = true
+        "#,
+    )
+    .unwrap();
+    assert_eq!(custom.session.backend, "tmux");
+    assert!(custom.session.emit_osc7501);
 }
 
 #[test]

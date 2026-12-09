@@ -150,8 +150,8 @@ pub(super) fn first_stderr_line<'a>(stderr: &'a [u8], default: &'a str) -> Strin
         .to_string()
 }
 
-/// Simple base64 encoder for OSC 52 clipboard
-pub(super) fn base64_encode(data: &[u8]) -> String {
+/// Simple base64 encoder for OSC 52 clipboard and OSC 7501 status messages.
+pub(crate) fn base64_encode(data: &[u8]) -> String {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut result = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {

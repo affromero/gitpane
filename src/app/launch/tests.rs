@@ -90,7 +90,7 @@ async fn herdr_placement_query_keeps_picker_responsive_and_ignores_cancelled_res
         label: "open",
     };
     let (release, wait) = std::sync::mpsc::channel();
-    app.start_herdr_placement_picker(request(), move || {
+    app.start_async_placement_picker(request(), move || {
         wait.recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
         Ok(vec![("Old".into(), "old".into())])
@@ -104,7 +104,7 @@ async fn herdr_placement_query_keeps_picker_responsive_and_ignores_cancelled_res
     ));
     app.picker.hide();
     app.pending_pick = None;
-    app.start_herdr_placement_picker(request(), || Ok(vec![("New".into(), "new".into())]));
+    app.start_async_placement_picker(request(), || Ok(vec![("New".into(), "new".into())]));
     release.send(()).unwrap();
     for _ in 0..2 {
         let action = tokio::time::timeout(std::time::Duration::from_secs(5), app.action_rx.recv())

@@ -254,12 +254,17 @@ impl App {
                     self.launch_keybinding(idx, path, tui)?;
                 }
             }
-            Action::OpenNewWorktree(ref repo_id) => {
-                self.path_input.show_new_worktree(repo_id.clone());
+            Action::OpenNewWorktree {
+                ref repo_id,
+                open_after,
+            } => {
+                self.path_input
+                    .show_new_worktree(repo_id.clone(), open_after);
             }
             Action::CreateWorktree {
                 ref repo,
                 ref branch,
+                open_after,
             } => {
                 // A leading '-' would be read as an option by git; reject
                 // it up front with a clear message rather than a cryptic
@@ -276,9 +281,28 @@ impl App {
                     // The new row arrives with the next status poll; make
                     // sure a collapsed repo is showing by the time it does.
                     self.repo_list.expand_repo(repo);
-                    self.spawn_repo_git_op(repo.clone(), args);
+                    let should_open = open_after || self.config.worktree.open_on_create;
+                    self.spawn_create_worktree(repo.clone(), new_path, args, should_open);
                 }
             }
+            Action::WorktreeCreated {
+                ref repo_id,
+                ref worktree_path,
+                open_after,
+                ref result,
+            } => match result {
+                Ok(message) => {
+                    self.success_message = Some((message.clone(), Instant::now()));
+                    self.action_tx.send(Action::RefreshRepo(repo_id.clone()))?;
+                    if open_after {
+                        self.launch_open(worktree_path.clone(), tui)?;
+                    }
+                }
+                Err(error) => {
+                    self.action_tx.send(Action::Error(error.clone()))?;
+                    self.action_tx.send(Action::RefreshRepo(repo_id.clone()))?;
+                }
+            },
             Action::RemoveWorktreeSelected => {
                 // `d` key: resolve the selected worktree, then confirm.
                 let wt = self
@@ -358,7 +382,7 @@ impl App {
 
     pub(super) fn complete_liveness_probe(
         &mut self,
-        result: Result<Vec<(String, std::path::PathBuf)>, String>,
+        result: Result<Vec<crate::session::backends::LivePane>, String>,
     ) {
         self.liveness_probe_in_flight = false;
         match result {
@@ -370,7 +394,8 @@ impl App {
                 self.repo_list.set_live_panes(Vec::new());
                 if self.liveness_error.is_none() {
                     let _ = self.action_tx.send(Action::Error(format!(
-                        "Herdr desktop liveness failed: {error}"
+                        "{} liveness failed: {error}",
+                        self.mux.display_name()
                     )));
                 }
                 self.liveness_error = Some(error);
@@ -379,29 +404,14 @@ impl App {
     }
 
     pub(super) fn poll_local(&mut self) {
-        // Probe live panes once per poll so repos/worktrees get a
-        // marker. One `tmux list-panes` (or `herdr pane list`) call,
-        // off-thread; empty set otherwise.
+        // Probe live panes once per poll so repos/worktrees get live/agent
+        // markers. Runs off-thread through the active session backend.
         if self.config.ui.show_liveness && !self.liveness_probe_in_flight {
             self.liveness_probe_in_flight = true;
             let tx = self.action_tx.clone();
             let mux = self.mux;
             tokio::task::spawn_blocking(move || {
-                let panes = match mux {
-                    crate::session::env::Multiplexer::Tmux => {
-                        Ok(crate::session::liveness::tmux_pane_sessions())
-                    }
-                    crate::session::env::Multiplexer::Herdr => {
-                        Ok(crate::session::liveness::herdr_live_panes())
-                    }
-                    crate::session::env::Multiplexer::HerdrApp => {
-                        crate::session::liveness::herdr_app_live_panes()
-                    }
-                    crate::session::env::Multiplexer::HerdrCore => {
-                        crate::session::herdr_core::pane_sessions()
-                    }
-                    crate::session::env::Multiplexer::None => Ok(Vec::new()),
-                };
+                let panes = mux.probe_live_panes();
                 let _ = tx.send(Action::LiveSessionsLoaded(panes));
             });
         }

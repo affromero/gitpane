@@ -439,7 +439,9 @@ function render() {
       worktreeDetails.push(...window.GitpaneBranchLagLabels(worktree));
       if (worktree.hasDirtySubmodules) worktreeDetails.push('dirty submodules');
       if (worktree.hasUnpushedSubmodules) worktreeDetails.push('submodules need attention');
-      if (worktree.live) worktreeDetails.push('live session');
+      const wtLive = window.GitpaneLiveIndicator?.(worktree);
+      if (wtLive) worktreeDetails.push(wtLive.aria);
+      else if (worktree.live) worktreeDetails.push('live session');
       if (!worktree.available && !worktree.external) worktreeDetails.push('repository unavailable');
       const worktreeLabel = worktreeDetails.filter(Boolean).join(', ');
       const worktreeGroups = worktree.available && Array.isArray(worktree.groups) ? worktree.groups : [];

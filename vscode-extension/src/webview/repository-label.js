@@ -47,6 +47,21 @@ window.GitpaneAddGitStatus = (add, tail, owner) => {
   if (owner.hasUnpushedSubmodules) add(tail, 'unpushed-submodule', '⇡', window.GitpaneAttentionHelp + '\nSee Submodules needing attention in the change list for details.');
 };
 
+window.GitpaneLiveIndicator = owner => {
+  if (!owner?.live) return undefined;
+  const status = owner.sessionStatus;
+  const spec = {
+    blocked: { glyph: '▲', className: 'live live-blocked', stateLabel: 'agent blocked' },
+    error: { glyph: '✕', className: 'live live-error', stateLabel: 'agent error' },
+    working: { glyph: '◐', className: 'live live-working', stateLabel: 'agent working' },
+    done: { glyph: '✓', className: 'live live-done', stateLabel: 'agent done' },
+  }[status?.state] || { glyph: '◉', className: 'live', stateLabel: 'live session' };
+  const details = [status?.app, status?.state ? spec.stateLabel : undefined, status?.message].filter(Boolean);
+  const title = details.length ? details.join(' · ') : 'Live session';
+  const aria = status?.state ? `live session (${spec.stateLabel})` : 'live session';
+  return { ...spec, title, aria };
+};
+
 window.GitpaneRepositoryLabel = (repo, count) => {
   const details = [repo.name, repo.submodule ? 'submodule' : '', repo.worktree ? 'worktree' : '', repo.branch || 'unknown branch',
     repo.statusUnavailable ? 'status unavailable' : repo.dirty ? 'has changes' : 'clean',
@@ -60,7 +75,8 @@ window.GitpaneRepositoryLabel = (repo, count) => {
     if (repo.hasDirtySubmodules) details.push('dirty submodules');
     if (repo.hasUnpushedSubmodules) details.push('submodules need attention');
   }
-  if (repo.live) details.push('live session');
+  const liveBadge = window.GitpaneLiveIndicator(repo);
+  if (liveBadge) details.push(liveBadge.aria);
   if (repo.pinned) details.push('pinned submodule');
   return details.filter(Boolean).join(', ');
 };

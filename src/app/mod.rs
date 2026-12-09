@@ -52,11 +52,11 @@ mod stash;
 mod tests;
 pub(crate) mod workflow;
 
-pub(crate) use guards::mutating_git_ops;
 use guards::{
     GitOpGuard, MUTATING_GIT_OPS, StatusGuard, WatcherSlot, WorktreeRefreshGuard, emit_osc52_copy,
     first_stderr_line,
 };
+pub(crate) use guards::{base64_encode, mutating_git_ops};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FocusPanel {
@@ -218,6 +218,11 @@ pub(crate) struct App {
     power: PowerState,
     /// A `ReposRootChanged` arrived while deep asleep; replay it on wake.
     discovery_deferred: bool,
+    /// Tracks terminal window focus (`FocusGained` / `FocusLost`) for opt-in
+    /// OSC 7501 error badges.
+    window_focused: bool,
+    /// True after emitting an unfocused OSC 7501 `error` badge until cleared.
+    osc7501_error_active: bool,
 }
 
 #[derive(Clone)]
@@ -307,9 +312,9 @@ fn graph_status_changed(
 
 impl App {
     pub fn new(config: Config) -> color_eyre::Result<Self> {
-        let mux = crate::session::env::Multiplexer::detect().map_err(|error| {
-            color_eyre::eyre::eyre!("Could not detect Herdr desktop session: {error}")
-        })?;
+        let mux = crate::session::env::Multiplexer::resolve(&config.session.backend).map_err(
+            |error| color_eyre::eyre::eyre!("Could not resolve session backend: {error}"),
+        )?;
         let repo_paths = scanner::discover_repos(&config);
         let (action_tx, action_rx) = mpsc::unbounded_channel();
         let theme = Arc::new(config.theme.clone());
@@ -395,6 +400,8 @@ impl App {
             discovery_pending: false,
             power: PowerState::Awake,
             discovery_deferred: false,
+            window_focused: true,
+            osc7501_error_active: false,
         };
         // `discover_repos` orders by basename, but rows are labelled and
         // re-sorted by breadcrumb path. Sorting here means the list the user
@@ -611,9 +618,16 @@ impl App {
 
     fn begin_git_op(&mut self, id: &RepoId) -> GitOpGuard {
         *self.active_git_ops.entry(id.clone()).or_insert(0) += 1;
-        if let Some(idx) = self.repo_list.resolve_index(id) {
+        let repo_name = self.repo_list.resolve_index(id).map(|idx| {
             self.repo_list.repos[idx].git_op = true;
-        }
+            self.repo_list.repos[idx].name.clone()
+        });
+        self.osc7501_error_active = false;
+        crate::session::backends::osc7501::emit(
+            self.config.session.emit_osc7501,
+            crate::session::backends::AgentState::Working,
+            repo_name.as_deref(),
+        );
         GitOpGuard::new(id.clone(), self.action_tx.clone())
     }
 
@@ -636,6 +650,13 @@ impl App {
             if self.dirty_repos.remove(id) {
                 self.schedule_refresh(id);
             }
+        }
+        if self.active_git_ops.is_empty() && !self.osc7501_error_active {
+            crate::session::backends::osc7501::emit(
+                self.config.session.emit_osc7501,
+                crate::session::backends::AgentState::Idle,
+                None,
+            );
         }
     }
 
@@ -668,6 +689,8 @@ impl App {
     pub async fn run(&mut self) -> Result<()> {
         let mut tui = Tui::new()?
             .mouse(true)
+            .mux(self.mux)
+            .emit_osc7501(self.config.session.emit_osc7501)
             .poll_local_interval(std::time::Duration::from_secs(
                 self.config.watch.poll_local_secs,
             ))
@@ -888,11 +911,25 @@ impl App {
                 self.action_tx.send(Action::PollFetch)?;
             }
             Event::FocusGained => {
+                self.window_focused = true;
+                if self.osc7501_error_active {
+                    self.osc7501_error_active = false;
+                    if self.active_git_ops.is_empty() {
+                        crate::session::backends::osc7501::emit(
+                            self.config.session.emit_osc7501,
+                            crate::session::backends::AgentState::Idle,
+                            None,
+                        );
+                    }
+                }
                 self.sync_shared_config();
                 if let Some(entry) = self.repo_list.selected_repo() {
                     self.action_tx
                         .send(Action::RefreshRepo(RepoId(entry.path.clone())))?;
                 }
+            }
+            Event::FocusLost => {
+                self.window_focused = false;
             }
             Event::Power(state) => {
                 let was_deep = self.power == PowerState::DeepSleep;

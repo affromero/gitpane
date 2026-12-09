@@ -4,7 +4,10 @@ use super::*;
 fn liveness_failure_clears_markers_and_reports_once_per_outage() {
     let mut app = power_test_app();
     drain_actions(&mut app);
-    let initial = vec![("t1".to_string(), Path::new("repo").to_path_buf())];
+    let initial = vec![crate::session::backends::LivePane::simple(
+        "t1",
+        Path::new("repo").to_path_buf(),
+    )];
     app.complete_liveness_probe(Ok(initial.clone()));
     app.liveness_probe_in_flight = true;
     app.complete_liveness_probe(Err("desktop offline".into()));
@@ -22,7 +25,10 @@ fn liveness_failure_clears_markers_and_reports_once_per_outage() {
         matches!(app.action_rx.try_recv(), Ok(Action::Error(error)) if error.contains("still offline"))
     );
 
-    let recovered = vec![("t2".to_string(), Path::new("other").to_path_buf())];
+    let recovered = vec![crate::session::backends::LivePane::simple(
+        "t2",
+        Path::new("other").to_path_buf(),
+    )];
     app.complete_liveness_probe(Ok(recovered.clone()));
     assert_eq!(app.repo_list.live_panes(), recovered);
     app.complete_liveness_probe(Err("offline again".into()));

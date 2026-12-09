@@ -20,7 +20,7 @@ enum InputPurpose {
     /// Add a repo by path (Tab completes paths).
     AddRepo,
     /// Name a branch for a new worktree of `repo` (no path completion).
-    NewWorktree { repo: RepoId },
+    NewWorktree { repo: RepoId, open_after: bool },
 }
 
 pub(crate) struct PathInput {
@@ -58,8 +58,8 @@ impl PathInput {
     }
 
     /// Show the input to name a branch for a new worktree of `repo`.
-    pub fn show_new_worktree(&mut self, repo: RepoId) {
-        self.reset(InputPurpose::NewWorktree { repo });
+    pub fn show_new_worktree(&mut self, repo: RepoId, open_after: bool) {
+        self.reset(InputPurpose::NewWorktree { repo, open_after });
         self.visible = true;
     }
 
@@ -110,10 +110,11 @@ impl PathInput {
                         self.completion_index = None;
                         Ok(Some(Action::AddRepo(expand_tilde(&self.input))))
                     }
-                    InputPurpose::NewWorktree { repo } => {
+                    InputPurpose::NewWorktree { repo, open_after } => {
                         let action = Action::CreateWorktree {
                             repo: repo.0.clone(),
                             branch: self.input.trim().to_string(),
+                            open_after: *open_after,
                         };
                         self.hide();
                         Ok(Some(action))
@@ -315,10 +316,19 @@ impl PathInput {
                 " Add repo: ",
                 " Path (Tab: complete, Enter: add, Esc: cancel) ",
             ),
-            InputPurpose::NewWorktree { .. } => (
-                " New worktree branch: ",
-                " Branch (Enter: create, Esc: cancel) ",
-            ),
+            InputPurpose::NewWorktree { open_after, .. } => {
+                if open_after {
+                    (
+                        " New worktree & open: ",
+                        " Branch (Enter: create & open, Esc: cancel) ",
+                    )
+                } else {
+                    (
+                        " New worktree branch: ",
+                        " Branch (Enter: create, Esc: cancel) ",
+                    )
+                }
+            }
         };
 
         let t = &self.theme.overlay;
@@ -574,5 +584,26 @@ mod tests {
         // `~other` must stay literal, not become $HOME/other.
         assert_eq!(expand_tilde("~other"), PathBuf::from("~other"));
         assert_eq!(expand_tilde("/abs/path"), PathBuf::from("/abs/path"));
+    }
+
+    #[test]
+    fn new_worktree_input_preserves_open_after_flag() {
+        let mut p = input();
+        p.show_new_worktree(RepoId(PathBuf::from("/repo")), true);
+        for c in "feat/mux".chars() {
+            let _ = p.handle_key_event(key(c));
+        }
+        let action = p
+            .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(
+            action,
+            Some(Action::CreateWorktree {
+                repo,
+                branch,
+                open_after: true,
+            }) if repo == std::path::Path::new("/repo") && branch == "feat/mux"
+        ));
+        assert!(!p.visible);
     }
 }

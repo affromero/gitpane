@@ -180,6 +180,9 @@ impl App {
             Action::GotoSessionPicker(ref id) => {
                 self.attach_sessions_for(&id.0)?;
             }
+            Action::JumpNextAttention => {
+                self.jump_next_attention()?;
+            }
             Action::GraphLoaded { generation, rows } => {
                 if generation == self.git_graph.current_generation() {
                     self.git_graph.set_rows(rows);
@@ -274,7 +277,10 @@ impl App {
                 is_worktree,
             } => {
                 let live_sessions =
-                    crate::session::liveness::live_sessions(&id.0, self.repo_list.live_panes());
+                    crate::session::liveness::live_panes_for(&id.0, self.repo_list.live_panes())
+                        .into_iter()
+                        .cloned()
+                        .collect();
                 if let Some(target) = self.repo_list.resolve_target(id) {
                     self.context_menu.show(
                         id.clone(),
@@ -852,6 +858,14 @@ impl App {
                 } else {
                     clean
                 };
+                if !self.window_focused {
+                    self.osc7501_error_active = true;
+                    crate::session::backends::osc7501::emit(
+                        self.config.session.emit_osc7501,
+                        crate::session::backends::AgentState::Error,
+                        Some(&truncated),
+                    );
+                }
                 self.error_message = Some((truncated, Instant::now()));
             }
             Action::OpenThemePicker => {

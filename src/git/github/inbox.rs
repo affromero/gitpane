@@ -136,7 +136,12 @@ pub(crate) struct Preview {
     pub targets: Vec<(PathBuf, Vec<String>)>,
 }
 
-pub(crate) fn inspect(paths: &[PathBuf], base: &str, number: u64) -> Result<Preview> {
+pub(crate) fn inspect(
+    paths: &[PathBuf],
+    base: &str,
+    number: u64,
+    mux: crate::session::env::Multiplexer,
+) -> Result<Preview> {
     let (owner, repo) = base
         .split_once('/')
         .ok_or_else(|| eyre!("Expected OWNER/REPO"))?;
@@ -163,7 +168,7 @@ pub(crate) fn inspect(paths: &[PathBuf], base: &str, number: u64) -> Result<Prev
     };
     let remote = format!("{}/{}", owner.login, repo.name);
     let matches = matching_worktrees(paths, base, &remote, &inspected.head_ref_name);
-    let panes = crate::session::liveness::tmux_pane_sessions();
+    let panes = mux.probe_live_panes().unwrap_or_default();
     for path in matches {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
         let sessions = crate::session::liveness::live_sessions(&canonical, &panes);

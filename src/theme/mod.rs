@@ -47,8 +47,16 @@ pub(crate) struct RepoListTheme {
     pub repo_name: Color,
     pub worktree_subtree_icon: Color,
     pub worktree_subtree_branch: Color,
-    /// Marker for a repo/worktree with a live tmux session inside it.
+    /// Marker for a repo/worktree with a live session inside it.
     pub live: Color,
+    /// Agent status marker when a session reports `working`.
+    pub agent_working: Color,
+    /// Agent status marker when a session reports `blocked` (waiting on user).
+    pub agent_blocked: Color,
+    /// Agent status marker when a session reports `done`.
+    pub agent_done: Color,
+    /// Agent status marker when a session reports `error`.
+    pub agent_error: Color,
     pub border_focused: Color,
     pub border_unfocused: Color,
     pub selection_bg: Color,
@@ -74,6 +82,10 @@ impl Default for RepoListTheme {
             worktree_subtree_branch: Color::Indexed(214),
             // Vivid spring-green (xterm 48), unused elsewhere, reads as "online".
             live: Color::Indexed(48),
+            agent_working: Color::Cyan,
+            agent_blocked: Color::Indexed(208),
+            agent_done: Color::Green,
+            agent_error: Color::Red,
             border_focused: Color::Cyan,
             border_unfocused: Color::DarkGray,
             selection_bg: Color::Indexed(237),

@@ -25,7 +25,9 @@ fn run_child(name: &str, root: &Path, backend: &str) {
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
     ))
     .unwrap();
-    let output = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    crate::session::backends::clear_mux_env(&mut command);
+    let output = command
         .args(["--exact", name, "--nocapture"])
         .env(CHILD, "1")
         .env("GITPANE_LAUNCHER_TEST_ROOT", root)
@@ -34,8 +36,6 @@ fn run_child(name: &str, root: &Path, backend: &str) {
         .env("HERDR_SOCKET_PATH", root.join("mux.sock"))
         .env("HERDR_PANE_ID", "w1:p1")
         .env("HC_TERMINAL_ID", "t1")
-        .env_remove("TMUX")
-        .env_remove("TMUX_PANE")
         .env("GITPANE_LAUNCHER_TEST_BACKEND", backend)
         .output()
         .unwrap();

@@ -218,9 +218,7 @@ fn make_plan_with_base(
             )
         }
         "ask" => Ok(json!({ "kind": "ask", "fingerprint": fingerprint })),
-        placement
-            if placement.starts_with("split-window") || placement.starts_with("new-window") =>
-        {
+        placement if launcher::is_multiplexer_placement(placement) => {
             match launcher::plan(command, placement, path, base, Multiplexer::Tmux) {
                 LaunchPlan::Spawn(_) => {
                     Ok(json!({ "kind": "multiplexer", "fingerprint": fingerprint }))
