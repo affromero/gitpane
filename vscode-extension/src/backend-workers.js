@@ -5,10 +5,10 @@ const { BridgeError } = require('./bridge-client');
 const { isSha256Hex } = require('./shared');
 
 async function openPinValidationSession(manager) {
-  if (manager.activeValidations >= 4 || manager.pinValidationClient) {
+  if (manager.pinValidationActive || manager.pinValidationClient) {
     throw new BridgeError('busy', 'A pinned submodule check is already running.');
   }
-  manager.activeValidations++;
+  manager.pinValidationActive = true;
   const epoch = manager.validationEpoch;
   const pinEpoch = manager.pinValidationEpoch;
   let client;
@@ -16,9 +16,12 @@ async function openPinValidationSession(manager) {
   const close = () => {
     if (closing) return closing;
     closing = (async () => {
-      if (client) await client.shutdown({ immediate: true, closeStreams: true });
-      if (manager.pinValidationClient === client) manager.pinValidationClient = undefined;
-      manager.activeValidations--;
+      try {
+        if (client) await client.shutdown({ immediate: true, closeStreams: true });
+      } finally {
+        if (client && manager.pinValidationClient === client) manager.pinValidationClient = undefined;
+        manager.pinValidationActive = false;
+      }
     })();
     return closing;
   };
@@ -54,6 +57,9 @@ async function openPinValidationSession(manager) {
     };
   } catch (error) {
     await close();
+    if (manager.disposed || epoch !== manager.validationEpoch || pinEpoch !== manager.pinValidationEpoch) {
+      throw new BridgeError('workspace_changed', 'Submodule pin validation was cancelled.');
+    }
     throw error;
   }
 }
@@ -97,11 +103,12 @@ function validatePointerBatch(manager, repo, identity, snapshots) {
       }
       return result;
     } finally {
-      if (client) {
-        await client.shutdown({ immediate: true, closeStreams: true });
-        manager.pointerClients.delete(client);
+      try {
+        if (client) await client.shutdown({ immediate: true, closeStreams: true });
+      } finally {
+        if (client) manager.pointerClients.delete(client);
+        manager.activePointerChecks--;
       }
-      manager.activePointerChecks--;
     }
   })();
   manager.pointerChecks.set(key, pending);

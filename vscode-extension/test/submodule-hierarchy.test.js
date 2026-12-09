@@ -36,6 +36,7 @@ test('verified submodules follow their immediate visible parent and stale proofs
   } };
   const original = Module._load;
   let RepositoryTree;
+  delete require.cache[require.resolve('../src/repository-tree')];
   try {
     Module._load = function(name, ...args) { return name === 'vscode' ? vscode : original.call(this, name, ...args); };
     ({ RepositoryTree } = require('../src/repository-tree'));
@@ -89,4 +90,96 @@ test('verified submodules follow their immediate visible parent and stale proofs
   view = tree.presentationView();
   assert.equal(view.nested.has(paths[1]), false, 'an explicit workspace folder remains a root');
   assert.deepEqual(view.submodules.get(paths[1]), [paths[2]], 'an explicit root retains its own children');
+});
+
+test('submodule hierarchy serializes validations across overlapping refreshes and retries transient busy', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gitpane-hierarchy-busy-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const parent = path.join(root, 'parent');
+  fs.mkdirSync(path.join(parent, '.git'), { recursive: true });
+  const children = Array.from({ length: 5 }, (_, index) => {
+    const child = path.join(parent, `sub${index + 1}`);
+    fs.mkdirSync(child, { recursive: true });
+    fs.writeFileSync(path.join(child, '.git'), `gitdir: ../.git/modules/sub${index + 1}\n`);
+    return child;
+  });
+  const uri = value => ({ scheme: 'file', fsPath: value, toString: () => value });
+  const event = () => ({ dispose() {} });
+  const repos = [parent, ...children].map(value => ({
+    rootUri: uri(value),
+    state: { onDidChange: event, submodules: value === parent ? children.map((_, i) => ({ path: `sub${i + 1}` })) : [] }
+  }));
+  const vscode = { EventEmitter: class { constructor() { this.event = event; } fire() {} dispose() {} },
+    workspace: { workspaceFolders: [{ uri: uri(root) }], onDidChangeWorkspaceFolders: event } };
+  const api = { repositories: repos, onDidOpenRepository: event, onDidCloseRepository: event };
+  let active = 0, maxConcurrent = 0, mode = 'ok';
+  const backend = {
+    state: { status: 'ready' },
+    onDidChange: event,
+    async validateSubmodulePin(parentPath, chain) {
+      active++;
+      maxConcurrent = Math.max(maxConcurrent, active);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        if (mode === 'transient-busy') {
+          mode = 'ok';
+          throw Object.assign(new Error('Too many submodule checks are running. Try again.'), { code: 'busy' });
+        }
+        if (mode === 'workspace-changed') {
+          throw Object.assign(new Error('Workspace changed while validating the submodule pin.'), { code: 'workspace_changed' });
+        }
+        if (mode === 'persistent-busy') {
+          throw Object.assign(new Error('Too many submodule checks are running. Try again.'), { code: 'busy' });
+        }
+        return { repos: [parentPath, path.join(parentPath, chain[0].path)] };
+      } finally { active--; }
+    }
+  };
+  const original = Module._load;
+  let RepositoryTree;
+  delete require.cache[require.resolve('../src/repository-tree')];
+  try {
+    Module._load = function(name, ...args) { return name === 'vscode' ? vscode : original.call(this, name, ...args); };
+    ({ RepositoryTree } = require('../src/repository-tree'));
+  } finally { Module._load = original; }
+  const tree = new RepositoryTree(api, { appendLine() {} }, backend);
+  t.after(() => tree.dispose());
+  repos.forEach((repo, index) => tree.backendStatuses.set(repo.rootUri.toString(), {
+    repo_identity: String(index + 1).repeat(64), common_dir: path.join(repo.rootUri.fsPath, '.git'), worktrees: []
+  }));
+
+  await Promise.all([
+    tree.submoduleHierarchy.refresh(),
+    tree.submoduleHierarchy.refresh(),
+    tree.submoduleHierarchy.refresh()
+  ]);
+  assert.equal(maxConcurrent, 1, 'overlapping refreshes must serialize validation calls');
+  assert.equal(tree.submoduleHierarchy.error, undefined);
+  assert.equal(tree.presentationView().submodules.get(parent)?.length, 5);
+
+  mode = 'workspace-changed';
+  await tree.submoduleHierarchy.refresh();
+  assert.equal(tree.submoduleHierarchy.error, undefined, 'workspace_changed does not surface a hierarchy error');
+  assert.equal(tree.presentationView().submodules.get(parent)?.length, 5, 'workspace_changed preserves verified edges');
+
+  mode = 'transient-busy';
+  await tree.submoduleHierarchy.refresh();
+  assert.equal(tree.submoduleHierarchy.error, undefined, 'transient busy does not immediately surface an error');
+  assert.equal(tree.presentationView().submodules.get(parent)?.length, 5, 'transient busy preserves verified edges');
+  const deadline = Date.now() + 2000;
+  while (mode !== 'ok' || tree.submoduleHierarchy.retryTimer !== undefined || tree.submoduleHierarchy.inFlight) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for busy retry recovery');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(tree.submoduleHierarchy.error, undefined);
+  assert.equal(tree.presentationView().submodules.get(parent)?.length, 5);
+
+  mode = 'persistent-busy';
+  await tree.submoduleHierarchy.refresh();
+  const errorDeadline = Date.now() + 3000;
+  while (!tree.submoduleHierarchy.error) {
+    if (Date.now() > errorDeadline) throw new Error('Persistent busy error was not reported after retries');
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.match(tree.submoduleHierarchy.error, /Too many submodule checks are running/);
 });

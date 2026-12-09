@@ -38,9 +38,40 @@ async function runWithConcurrency(items, limit, action) {
   }));
 }
 
+function createLimiter(limit) {
+  let active = 0;
+  let closedError;
+  const waiters = [];
+  const acquire = () => {
+    if (closedError) return Promise.reject(closedError);
+    if (active < limit) {
+      active++;
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => waiters.push({ resolve, reject }));
+  };
+  const release = () => {
+    const next = waiters.shift();
+    if (next) next.resolve();
+    else active--;
+  };
+  return {
+    async run(task) {
+      await acquire();
+      try { return await task(); }
+      finally { release(); }
+    },
+    dispose(error = new Error('Operation cancelled.')) {
+      closedError = error;
+      for (const waiter of waiters.splice(0)) waiter.reject(error);
+    }
+  };
+}
+
 module.exports = {
   UTF8_DECODER,
   cleanQuickPickText,
+  createLimiter,
   isAnyCaseOidHex,
   isOidHex,
   isSha256Hex,

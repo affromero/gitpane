@@ -375,7 +375,7 @@ class SubmodulePins {
   }
 
   configureView({ refreshInterval }) {
-    if (this.customRevalidateInterval || !Number.isSafeInteger(refreshInterval) || refreshInterval <= 0 ||
+    if (this.disposed || this.customRevalidateInterval || !Number.isSafeInteger(refreshInterval) || refreshInterval <= 0 ||
         this.revalidateIntervalMs === refreshInterval) return;
     this.revalidateIntervalMs = refreshInterval;
     if (this.retryTimer !== undefined) {
@@ -422,16 +422,18 @@ class SubmodulePins {
       const epoch = this.visibilityEpoch;
       const restoreEpoch = this.restoreEpoch;
       const version = this.version;
+      const backendGeneration = this.backend.generation;
       let cancelSweep;
       const cancelled = new Promise(resolve => { cancelSweep = () => resolve({ cancelled: true }); });
       this.cancelSweep = cancelSweep;
       const current = () => !this.disposed && this.visible && !this.interactive && this.visibilityEpoch === epoch &&
-        this.restoreEpoch === restoreEpoch && this.version === version;
+        this.restoreEpoch === restoreEpoch && this.version === version && this.backend.generation === backendGeneration;
       (async () => {
         const previousError = this.error;
         const previousActive = new Map([...this.active].map(([key, item]) => [key, `${item.path}\0${item.token}`]));
         const errors = [];
         let session;
+        let pendingClose;
         try {
           for (const pin of [...this.pins]) {
             if (!current()) return;
@@ -442,9 +444,7 @@ class SubmodulePins {
                 const pending = this.backend.openPinValidationSession().then(value => ({ value }), error => ({ error }));
                 const opened = await Promise.race([pending, cancelled]);
                 if (opened.cancelled) {
-                  void pending.then(result => result.value?.close()).catch(error => {
-                    if (this.visible && !this.disposed) { this.error = `Could not close pinned submodule validation: ${error.message}`; this.tree.changed(); }
-                  });
+                  pendingClose = pending.then(result => result.value?.close());
                   return;
                 }
                 if (opened.error) throw opened.error;
@@ -459,7 +459,7 @@ class SubmodulePins {
               if (!current()) return;
               this.active.set(key, opened);
             } catch (error) {
-              if (!current()) return;
+              if (!current() || error?.code === 'workspace_changed') return;
               this.active.delete(key);
               errors.push(error?.message || String(error));
               if (!['stale_target', 'outside_workspace', 'repository_error', 'invalid_request', 'open_pending'].includes(error?.code)) {
@@ -468,7 +468,18 @@ class SubmodulePins {
               }
             }
           }
-        } finally { if (session) await session.close(); }
+        } finally {
+          if (session) await session.close();
+          else if (pendingClose) {
+            try { await pendingClose; }
+            catch (error) {
+              if (this.visible && !this.disposed) {
+                this.error = `Could not close pinned submodule validation: ${error.message}`;
+                this.tree.changed();
+              }
+            }
+          }
+        }
         if (!current()) return;
         this.error = errors.length ? `Could not restore pinned submodule: ${errors.join('; ')}` : undefined;
         const activeChanged = this.active.size !== previousActive.size ||
@@ -502,6 +513,8 @@ class SubmodulePins {
     this.backend.cancelPinValidation?.();
     if (this.timer !== undefined) clearTimeout(this.timer);
     if (this.retryTimer !== undefined) clearTimeout(this.retryTimer);
+    this.timer = undefined;
+    this.retryTimer = undefined;
     this.subscription?.dispose();
   }
 }

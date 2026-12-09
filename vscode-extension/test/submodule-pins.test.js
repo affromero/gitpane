@@ -623,3 +623,43 @@ test('a timed-out open is skipped so a sweep can restore another pin', async t =
   assert.equal(f.sessions, 1);
   assert.equal(f.sessionCloses, 1);
 });
+
+test('toggling visibility during pin session startup waits for close and reconfigure does not clear active pins', async t => {
+  const f = fixture(t);
+  f.setSaved({ version: 1, pins: [{ root: f.root, chain: [f.first] }] });
+  let sessionActive = false, releaseOpen, releaseClose;
+  let openCalls = 0;
+  f.backend.openPinValidationSession = async () => {
+    if (sessionActive) throw Object.assign(new Error('A pinned submodule check is already running.'), { code: 'busy' });
+    sessionActive = true;
+    openCalls++;
+    if (openCalls === 1) await new Promise(resolve => { releaseOpen = resolve; });
+    return {
+      validate: (rootPath, chain) => f.backend.validateSubmodulePin(rootPath, chain),
+      async close() {
+        if (openCalls === 1) await new Promise(resolve => { releaseClose = resolve; });
+        sessionActive = false;
+      }
+    };
+  };
+  const pins = f.manager({ restoreDelayMs: 0, revalidateIntervalMs: 10000 });
+  t.after(() => pins.dispose());
+  await waitFor(() => !!releaseOpen);
+  pins.setVisible(false);
+  pins.setVisible(true);
+  releaseOpen();
+  await waitFor(() => !!releaseClose);
+  assert.equal(openCalls, 1, 'a restarted sweep waits for the cancelled session to close before opening another');
+  releaseClose();
+  await waitFor(() => pins.isPinned(f.childRepo) && !pins.restoreQueued);
+  assert.equal(pins.error, undefined);
+
+  f.setValidation(async () => {
+    f.backend.generation++;
+    throw Object.assign(new Error('Submodule pin validation was cancelled.'), { code: 'workspace_changed' });
+  });
+  f.tree.changed();
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(pins.isPinned(f.childRepo), true, 'backend reconfiguration does not wipe active pins');
+  assert.equal(pins.error, undefined, 'backend reconfiguration does not surface a cancellation error');
+});

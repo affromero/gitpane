@@ -189,3 +189,33 @@ test('a worktree replaced while another fetch holds the shared lock keeps its or
   assert.ok(!executedGit.includes(f.linked), 'the replacement is not fetched');
   assert.ok(f.logs.some(line => line.includes(f.linked) && /changed/i.test(line)));
 });
+
+test('pooled preview sessions reset after response_too_large so subsequent repositories recover', async () => {
+  const f = fixture();
+  const extra1 = path.join(f.root, 'extra1');
+  const extra2 = path.join(f.root, 'extra2');
+  f.setTargets([
+    { path: f.main, commonDir: f.common, commonIdentity: 'same', repoIdentity: 'a'.repeat(64), guard: 'main:1' },
+    { path: f.other, commonDir: path.join(f.root, 'other-common'), commonIdentity: 'other', repoIdentity: 'a'.repeat(64), guard: 'other:1' },
+    { path: extra1, commonDir: path.join(f.root, 'extra1-common'), commonIdentity: 'extra1', repoIdentity: 'a'.repeat(64), guard: 'extra1:1' },
+    { path: extra2, commonDir: path.join(f.root, 'extra2-common'), commonIdentity: 'extra2', repoIdentity: 'a'.repeat(64), guard: 'extra2:1' }
+  ]);
+  f.controller.backend.openPreviewFetchSession = async () => {
+    let dead = false;
+    return {
+      async preview(repo) {
+        if (dead) throw Object.assign(new Error('Gitpane service has not been initialized.'), { code: 'not_initialized' });
+        if (repo === f.main) {
+          dead = true;
+          throw Object.assign(new Error('Gitpane service response exceeds the size limit.'), { code: 'response_too_large' });
+        }
+        await new Promise(resolve => setTimeout(resolve, repo === extra2 ? 0 : 20));
+        return { repo_identity: 'a'.repeat(64), fetch_token: 'c'.repeat(64) };
+      },
+      async close() {}
+    };
+  };
+  await f.controller.run();
+  assert.ok(f.calls.some(([, params]) => params.repo === extra2), 'subsequent target on the same worker fetches after session reset');
+  assert.ok(!f.logs.some(line => /not been initialized/i.test(line)), 'reset session avoids cascading not_initialized errors');
+});
