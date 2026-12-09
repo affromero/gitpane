@@ -98,7 +98,7 @@ def check_startup(binary: Path) -> None:
                 "probe failure",
                 "herdr-app: layout request failed",
                 1,
-                b"Could not detect Herdr desktop session: herdr-app ls failed: herdr-app: layout request failed",
+                b"Could not resolve session backend: herdr-app ls failed: herdr-app: layout request failed",
             ),
         ):
             if diagnostic is not None:

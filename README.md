@@ -511,7 +511,7 @@ Gitpane auto-detects the active terminal or workspace multiplexer from the envir
 |---------|-----------|-------------------------|-----------------------|
 | `tmux` | `$TMUX` | Pane cwds (`◉`) | Splits, windows, `-t` targets, `[goto]` new tab/window, visibility probing |
 | `rex` | `$REX_BLOCK` | Local blocks + OSC 7501 (`▲ ✕ ◐ ✓ ◉`) | Splits (`--autostart=false`), new windows, `block focus`, visibility probing |
-| `orca` | `$ORCA_TERMINAL_HANDLE` / `$ORCA_WORKTREE_ID` | Local terminals + `worktree ps` OSC 7501 (`▲ ✕ ◐ ✓ ◉`) | Tabs, same-cwd splits, `terminal focus` |
+| `orca` | `$ORCA_TERMINAL_HANDLE` / `$ORCA_WORKTREE_ID` | Local terminals + `worktree ps` OSC 7501 (`▲ ✕ ◐ ✓ ◉`) | Tabs, same-cwd splits, `terminal switch` |
 | `herdr-app` | `$HC_TERMINAL_ID` (displayed local) | Local desktop terminals via `hc get` (`◉`) | Right/down splits, tabs, `agent.focus`, visibility probing |
 | `herdr-core` | `$HC_TERMINAL_ID` (headless/remote) | `hc ls` foreground cwds (`◉`) | Background runs in space/tab, prints `hc attach` hint |
 | `herdr` | `$HERDR_ENV` / `$HERDR_PANE_ID` | `herdr pane list` (`◉`) | Right/down splits, tabs, `tab focus` |
@@ -551,7 +551,7 @@ Verified with `rex 1.0.1` on macOS. Gitpane runs `rex --autostart=false` so prob
 Verified against `orca 1.4.301` on macOS. Always uses `--environment local` and ignores remote or WSL terminals.
 
 - **Liveness and agent status:** merges `orca terminal list --json` with `orca worktree ps --json` so both active terminals and agent state (`working`, `blocked`, `done`, plus OSC 7501 details) appear on each repo and worktree.
-- **Open / review / focus:** `o` and `v` create new Orca tabs (`orca terminal create --cwd <dir>`), and `G` focuses the chosen terminal (`orca terminal focus`). Because `orca terminal split` has no `--cwd` flag, gitpane only splits when the target directory matches the current pane's directory and tells you to use `new-tab` for cross-directory opens.
+- **Open / review / focus:** `o` and `v` create new Orca tabs (`orca terminal create --worktree path:<dir>`), and `G` focuses the chosen terminal (`orca terminal switch`). Because `orca terminal split` has no `--cwd` flag, gitpane only splits when the target directory matches the current pane's directory and tells you to use `new-tab` for cross-directory opens.
 
 ### herdr
 
