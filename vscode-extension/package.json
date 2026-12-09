@@ -122,7 +122,7 @@
           "default": true,
           "scope": "window",
           "order": 40,
-          "description": "Monitor live tmux or herdr sessions and show their indicators while the Explorer view is visible. Gitpane's native session configuration still applies."
+          "description": "Monitor live multiplexer sessions and show their indicators while the Explorer view is visible. Gitpane's native session configuration still applies."
         },
         "gitpane.graph.firstParent": {
           "type": "boolean",

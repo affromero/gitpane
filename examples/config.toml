@@ -53,8 +53,9 @@ check_for_updates = true
 # Where to show the update notification: "top-right" or "top-left" (default: "top-right")
 update_position = "top-right"
 
-# Mark repos/worktrees with a live tmux, legacy herdr, or official Herdr desktop
-# terminal cwd'd inside them with ◉ (default: true).
+# Mark repos/worktrees with a live multiplexer session inside them.
+# Shows ▲ (blocked), ✕ (error), ◐ (working), ✓ (done) when OSC 7501 agent status
+# is reported by Rex or Orca, or ◉ for any live pane (default: true).
 show_liveness = true
 
 # Show each repo's worktrees on startup (default: true). Set false if many
@@ -84,24 +85,36 @@ show_stats = true
 # gitpane keeps the usual three panels and shows no error (default: true).
 enabled = true
 
+[session]
+# Multiplexer backend override. "auto" (default) detects the active multiplexer
+# from the environment and local socket reachability.
+# Supported values: "auto", "tmux", "rex", "orca", "herdr-app", "herdr-core",
+# "herdr", "cmux", "zellij", "wezterm", "kitty", "none".
+# backend = "auto"
+
+# Emit OSC 7501 program-status sequences from gitpane itself so agent-aware
+# multiplexers (Rex, Orca) show when gitpane is busy or reports an error while
+# unfocused. Opt-in (default: false).
+# emit_osc7501 = false
+
 [open]
 # Command run by `o` to open the selected repo/worktree. `{path}` is its dir.
 # command = "cursor {path}"          # GUI editor (launched directly)
-# Unset + placement "command": open a tmux shell pane or a Herdr split to the right.
-# Official desktop uses herdr-app/hc; legacy Herdr uses the herdr CLI.
+# Unset + placement "command": open a split in the active multiplexer (tmux,
+# Rex, Orca, Herdr desktop/core/legacy, cmux, Zellij, WezTerm, or Kitty).
 #
 # placement controls WHERE/HOW the command runs:
 #   "command" (default) the command IS the launcher, run directly as argv
-#   "split-window"/"new-window" (+ tmux flags) gitpane runs it in a tmux
-#       pane/window, e.g. "split-window -h -t agents" = right of window 'agents',
+#   "split-right" / "split-down" / "new-tab" / "new-workspace"
+#       backend-neutral placements that map to the active multiplexer's native
+#       split, tab/window, or workspace command (with optional `-t <target>`).
+#   "split-window" / "new-window" (+ tmux flags) tmux-shaped placements, e.g.
+#       "split-window -h -t agents" = right of window 'agents',
 #       "split-window -v -t agents" = below it, "new-window -t work:" = a new
-#       window in session 'work'.
+#       window in session 'work'. Supported across multiplexers where possible.
 #   "inline" suspend gitpane and run the command in this terminal.
-#   "ask" pick where (right of / below a named window, or new window) each time.
-# Outside supported multiplexers, split/new-window placements run inline.
-# Under either Herdr client, split-window -h/-v map to right/down and new-window
-# creates a tab. -t <pane-id> targets a split; official desktop new-window also
-# accepts a space/tab/pane ID to choose the destination space.
+#   "ask" pick where (right of / below a pane, or new tab/window) each time.
+# Outside supported multiplexers, split/new-tab/new-window placements run inline.
 # placement = "command"
 
 [review]
@@ -110,14 +123,17 @@ enabled = true
 # command = "git diff {base}...HEAD | delta --side-by-side"
 # base ref to diff against. Unset: the repo's resolved default branch.
 # base = "origin/main"
-# placement: same vocabulary as [open]; default opens a new tmux window (a new
-# herdr tab when inside herdr).
-# placement = "split-window -h"      # beside gitpane instead of a new window
+# placement: same vocabulary as [open]; default opens a new tab/window in the
+# active multiplexer.
+# placement = "split-right"          # beside gitpane instead of a new tab/window
 
 [worktree]
 # Directory new worktrees are created under, each as <repo>-<branch>.
 # Unset (default): a worktree is created as a sibling of its repo.
 # dir = "~/worktrees"
+# Automatically run [open] after creating a new worktree (default: false).
+# You can also trigger this once from the context menu ("New worktree & open…").
+# open_on_create = false
 
 [herdr]
 # Legacy herdr CLI only; official herdr-app does not use this routing option.

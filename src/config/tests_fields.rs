@@ -362,11 +362,15 @@ fn test_worktree_path_sibling_when_dir_unset() {
 fn test_worktree_path_under_configured_dir() {
     let cfg = WorktreeConfig {
         dir: Some(PathBuf::from("/wt")),
+        ..WorktreeConfig::default()
     };
     assert_eq!(
         worktree_path(&cfg, Path::new("/home/me/code/app"), "bugfix"),
         PathBuf::from("/wt/app-bugfix")
     );
+    let parsed: Config = toml::from_str("[worktree]\nopen_on_create = true\n").unwrap();
+    assert!(parsed.worktree.open_on_create);
+    assert!(!Config::default().worktree.open_on_create);
 }
 
 #[test]

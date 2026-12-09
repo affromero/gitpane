@@ -5,10 +5,46 @@ mod session;
 impl App {
     /// Run `git -C <repo_path> <args>` off-thread, marking the repo row busy and
     /// refreshing it on completion (via `GitOpComplete`). Used for worktree
-    /// add/remove; mirrors the push/pull op flow.
+    /// remove; mirrors the push/pull op flow.
     pub(super) fn spawn_repo_git_op(&mut self, repo_path: std::path::PathBuf, args: Vec<String>) {
         let refresh_id = RepoId(repo_path.clone());
         self.spawn_git_op_in(repo_path, refresh_id, args);
+    }
+
+    /// Create a new worktree off-thread and report a typed [`Action::WorktreeCreated`]
+    /// so the UI can optionally invoke `[open]` with `&mut Tui` after creation.
+    pub(super) fn spawn_create_worktree(
+        &mut self,
+        repo_path: std::path::PathBuf,
+        worktree_path: std::path::PathBuf,
+        args: Vec<String>,
+        open_after: bool,
+    ) {
+        let repo_id = RepoId(repo_path.clone());
+        let tx = self.action_tx.clone();
+        let guard = self.begin_git_op(&repo_id);
+        tokio::task::spawn_blocking(move || {
+            let output = crate::git::process::run_git_op_capturing(&repo_path, &args);
+            guard.complete();
+            let result = match output {
+                Ok(o) if o.status.success() => Ok(format!("git {} succeeded", args.join(" "))),
+                Ok(o) => {
+                    let first_line = first_stderr_line(&o.stderr, "unknown error");
+                    Err(format!("git {} failed: {first_line}", args.join(" ")))
+                }
+                Err(e) => Err(format!(
+                    "git {} failed: {}",
+                    args.join(" "),
+                    crate::git::describe_spawn_error(&e)
+                )),
+            };
+            let _ = tx.send(Action::WorktreeCreated {
+                repo_id,
+                worktree_path,
+                open_after,
+                result,
+            });
+        });
     }
 
     /// Run `git -C <exec_path> <args>` off-thread, then refresh `refresh_id` via

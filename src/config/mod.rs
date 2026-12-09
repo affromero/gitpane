@@ -329,6 +329,9 @@ pub(crate) struct WorktreeConfig {
     /// When unset, a worktree is created as a sibling of its repo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<PathBuf>,
+    /// Automatically invoke `[open]` after creating a worktree.
+    #[serde(default)]
+    pub open_on_create: bool,
 }
 
 /// One user-defined keybinding: press `key` to run `command` against the

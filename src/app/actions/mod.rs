@@ -254,12 +254,17 @@ impl App {
                     self.launch_keybinding(idx, path, tui)?;
                 }
             }
-            Action::OpenNewWorktree(ref repo_id) => {
-                self.path_input.show_new_worktree(repo_id.clone());
+            Action::OpenNewWorktree {
+                ref repo_id,
+                open_after,
+            } => {
+                self.path_input
+                    .show_new_worktree(repo_id.clone(), open_after);
             }
             Action::CreateWorktree {
                 ref repo,
                 ref branch,
+                open_after,
             } => {
                 // A leading '-' would be read as an option by git; reject
                 // it up front with a clear message rather than a cryptic
@@ -276,9 +281,28 @@ impl App {
                     // The new row arrives with the next status poll; make
                     // sure a collapsed repo is showing by the time it does.
                     self.repo_list.expand_repo(repo);
-                    self.spawn_repo_git_op(repo.clone(), args);
+                    let should_open = open_after || self.config.worktree.open_on_create;
+                    self.spawn_create_worktree(repo.clone(), new_path, args, should_open);
                 }
             }
+            Action::WorktreeCreated {
+                ref repo_id,
+                ref worktree_path,
+                open_after,
+                ref result,
+            } => match result {
+                Ok(message) => {
+                    self.success_message = Some((message.clone(), Instant::now()));
+                    self.action_tx.send(Action::RefreshRepo(repo_id.clone()))?;
+                    if open_after {
+                        self.launch_open(worktree_path.clone(), tui)?;
+                    }
+                }
+                Err(error) => {
+                    self.action_tx.send(Action::Error(error.clone()))?;
+                    self.action_tx.send(Action::RefreshRepo(repo_id.clone()))?;
+                }
+            },
             Action::RemoveWorktreeSelected => {
                 // `d` key: resolve the selected worktree, then confirm.
                 let wt = self

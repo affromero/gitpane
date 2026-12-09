@@ -53,6 +53,7 @@ pub(crate) struct Tui {
     doze_after: Duration,
     mouse: bool,
     mux: crate::session::env::Multiplexer,
+    emit_osc7501: bool,
 }
 
 impl Tui {
@@ -75,11 +76,17 @@ impl Tui {
             doze_after: Duration::from_secs(120),
             mouse: false,
             mux: crate::session::env::Multiplexer::None,
+            emit_osc7501: false,
         })
     }
 
     pub fn mux(mut self, mux: crate::session::env::Multiplexer) -> Self {
         self.mux = mux;
+        self
+    }
+
+    pub fn emit_osc7501(mut self, enabled: bool) -> Self {
+        self.emit_osc7501 = enabled;
         self
     }
 
@@ -153,6 +160,12 @@ impl Tui {
         if let Some(task) = self.task.take() {
             task.abort();
         }
+        // Clear any emitted OSC 7501 badge before leaving the terminal.
+        crate::session::backends::osc7501::emit(
+            self.emit_osc7501,
+            crate::session::backends::AgentState::Idle,
+            None,
+        );
         // Best-effort teardown: attempt every step even if an earlier one fails,
         // so the terminal is restored as fully as possible (important for the
         // inline-suspend path, which re-enters afterward). Return the first error.
@@ -249,15 +262,15 @@ impl Tui {
         let poll_local = self.poll_local_interval;
         let poll_fetch = self.poll_fetch_interval;
         let doze_after = self.doze_after;
-        let probe_pane = (self.sleep_when_hidden
-            && self.mux == crate::session::env::Multiplexer::Tmux)
+        let mux = self.mux;
+        let sleep_when_hidden = self.sleep_when_hidden;
+        let probe_pane = (sleep_when_hidden && mux == crate::session::env::Multiplexer::Tmux)
             .then(|| std::env::var("TMUX_PANE").ok())
             .flatten();
-        // Outside tmux (herdr, plain terminals) there is no pane to probe, so
-        // the input-idle fallback drives the power state instead — as long as
-        // the feature is enabled. Each key / meaningful mouse event is
-        // forwarded to the probe so it can wake the instance immediately.
-        let (input_tx, input_rx) = if probe_pane.is_none() && self.sleep_when_hidden {
+        // Outside tmux (Rex, Herdr desktop, plain terminals) local input
+        // events drive activity / doze clocks. Each key / meaningful mouse
+        // event wakes the instance immediately.
+        let (input_tx, input_rx) = if probe_pane.is_none() && sleep_when_hidden {
             let (tx, rx) = mpsc::unbounded_channel();
             (Some(tx), Some(rx))
         } else {
@@ -278,7 +291,7 @@ impl Tui {
             fetch_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
             let mut power_rx =
-                spawn_visibility_probe(probe_pane, input_rx, doze_after, token.clone());
+                spawn_visibility_probe(mux, probe_pane, input_rx, doze_after, token.clone());
             let mut power = PowerState::Awake;
             let mut reset_fetch = false;
             let mut retune_tick: Option<Duration> = None;
@@ -411,6 +424,7 @@ fn emit_if_changed(
 /// [`PowerState::DeepSleep`] — without visibility information, idle is
 /// treated as the user having left (see that fn's docs for why not `Doze`).
 fn spawn_visibility_probe(
+    mux: crate::session::env::Multiplexer,
     pane: Option<String>,
     input_rx: Option<UnboundedReceiver<()>>,
     doze_after: Duration,
@@ -418,11 +432,41 @@ fn spawn_visibility_probe(
 ) -> UnboundedReceiver<PowerState> {
     let (tx, rx) = mpsc::unbounded_channel();
     let Some(pane) = pane else {
-        // Outside tmux: fall back to input-idle gating when the feature is on
-        // (input_rx wired); otherwise drop the sender to stay always awake.
         let Some(input_rx) = input_rx else {
             return rx;
         };
+        match mux {
+            crate::session::env::Multiplexer::Rex => {
+                if let Ok(block_id) = std::env::var("REX_BLOCK")
+                    && !block_id.trim().is_empty()
+                {
+                    let cached_session = std::sync::Mutex::new(None);
+                    spawn_backend_visibility_probe(
+                        move || visibility::probe_rex_block(&cached_session, &block_id),
+                        input_rx,
+                        doze_after,
+                        token,
+                        tx,
+                    );
+                    return rx;
+                }
+            }
+            crate::session::env::Multiplexer::HerdrApp => {
+                if let Ok(terminal_id) = std::env::var("HC_TERMINAL_ID")
+                    && !terminal_id.trim().is_empty()
+                {
+                    spawn_backend_visibility_probe(
+                        move || visibility::probe_herdr_app(&terminal_id),
+                        input_rx,
+                        doze_after,
+                        token,
+                        tx,
+                    );
+                    return rx;
+                }
+            }
+            _ => {}
+        }
         spawn_input_idle_probe(input_rx, doze_after, token, tx);
         return rx;
     };
@@ -457,6 +501,75 @@ fn spawn_visibility_probe(
         }
     });
     rx
+}
+
+/// Backend visibility + local input-idle probe (Rex and Herdr desktop):
+/// combines periodic visibility queries (`Visible` / `Hidden`, failing open to
+/// `Visible`) with local input activity so a visible side-by-side pane enters
+/// `Doze` (watcher updates keep landing) while a hidden pane drops cleanly to
+/// `DeepSleep`.
+fn spawn_backend_visibility_probe<F>(
+    probe_fn: F,
+    mut input_rx: UnboundedReceiver<()>,
+    doze_after: Duration,
+    token: CancellationToken,
+    tx: UnboundedSender<PowerState>,
+) where
+    F: Fn() -> Option<visibility::BackendVisibility> + Send + Sync + 'static,
+{
+    let probe_fn = std::sync::Arc::new(probe_fn);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval_at(
+            tokio::time::Instant::now() + VISIBILITY_PROBE_INTERVAL,
+            VISIBILITY_PROBE_INTERVAL,
+        );
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last: Option<PowerState> = None;
+        let mut visible = true;
+        let mut idle_deadline = tokio::time::Instant::now() + doze_after;
+        let mut idle = false;
+        if !emit_if_changed(&tx, &mut last, PowerState::Awake) {
+            return;
+        }
+        loop {
+            tokio::select! {
+                _ = token.cancelled() => break,
+                maybe = input_rx.recv() => {
+                    let Some(()) = maybe else { break };
+                    // User interaction proves the pane is active right now;
+                    // wake immediately instead of waiting for the next tick.
+                    visible = true;
+                    idle = false;
+                    idle_deadline = tokio::time::Instant::now() + doze_after;
+                    if !emit_if_changed(&tx, &mut last, PowerState::Awake) {
+                        break;
+                    }
+                }
+                _ = tokio::time::sleep_until(idle_deadline), if !idle => {
+                    idle = true;
+                    let next = if visible { PowerState::Doze } else { PowerState::DeepSleep };
+                    if !emit_if_changed(&tx, &mut last, next) {
+                        break;
+                    }
+                }
+                _ = interval.tick() => {
+                    let f = probe_fn.clone();
+                    let probed = tokio::task::spawn_blocking(move || f()).await.ok().flatten();
+                    visible = probed != Some(visibility::BackendVisibility::Hidden);
+                    let next = if !visible {
+                        PowerState::DeepSleep
+                    } else if idle {
+                        PowerState::Doze
+                    } else {
+                        PowerState::Awake
+                    };
+                    if !emit_if_changed(&tx, &mut last, next) {
+                        break;
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// Non-tmux fallback probe: there is no tmux pane to ask about visibility, so
@@ -566,5 +679,61 @@ mod tests {
 
         token.cancel();
         assert_eq!(state_rx.recv().await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn backend_visibility_probe_combines_visibility_and_doze() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let visible_flag = Arc::new(AtomicBool::new(true));
+        let flag = visible_flag.clone();
+        let (input_tx, input_rx) = mpsc::unbounded_channel();
+        let (state_tx, mut state_rx) = mpsc::unbounded_channel();
+        let token = CancellationToken::new();
+
+        spawn_backend_visibility_probe(
+            move || {
+                Some(if flag.load(Ordering::Relaxed) {
+                    visibility::BackendVisibility::Visible
+                } else {
+                    visibility::BackendVisibility::Hidden
+                })
+            },
+            input_rx,
+            Duration::from_millis(100),
+            token.clone(),
+            state_tx,
+        );
+
+        assert_eq!(state_rx.recv().await, Some(PowerState::Awake));
+        // Visible but idle -> Doze (not DeepSleep).
+        tokio::time::advance(Duration::from_millis(120)).await;
+        assert_eq!(state_rx.recv().await, Some(PowerState::Doze));
+
+        // Pane hidden -> DeepSleep on next visibility tick.
+        visible_flag.store(false, Ordering::Relaxed);
+        tokio::time::advance(VISIBILITY_PROBE_INTERVAL).await;
+        assert_eq!(state_rx.recv().await, Some(PowerState::DeepSleep));
+
+        // Direct user input wakes immediately even before the next visibility tick.
+        input_tx.send(()).unwrap();
+        assert_eq!(state_rx.recv().await, Some(PowerState::Awake));
+
+        // Next idle window enters Doze, then visibility tick returns to DeepSleep if still hidden.
+        tokio::time::advance(Duration::from_millis(120)).await;
+        assert_eq!(state_rx.recv().await, Some(PowerState::Doze));
+        tokio::time::advance(VISIBILITY_PROBE_INTERVAL).await;
+        assert_eq!(state_rx.recv().await, Some(PowerState::DeepSleep));
+
+        // Pane visible again while still idle -> Doze; input wakes to Awake.
+        visible_flag.store(true, Ordering::Relaxed);
+        tokio::time::advance(VISIBILITY_PROBE_INTERVAL).await;
+        assert_eq!(state_rx.recv().await, Some(PowerState::Doze));
+
+        input_tx.send(()).unwrap();
+        assert_eq!(state_rx.recv().await, Some(PowerState::Awake));
+
+        token.cancel();
     }
 }

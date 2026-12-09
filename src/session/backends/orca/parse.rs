@@ -186,22 +186,23 @@ pub(crate) fn parse_terminal_list(bytes: &[u8]) -> Result<Vec<OrcaTerminal>, Str
     Ok(out)
 }
 
+#[derive(Deserialize)]
+struct RawProgramStatus {
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    app: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default, alias = "msg")]
+    message: Option<String>,
+    #[serde(default)]
+    progress: Option<u8>,
+}
+
 pub(crate) fn parse_worktree_ps(bytes: &[u8]) -> Result<OrcaAgentMap, String> {
-    #[derive(Deserialize)]
-    struct RawProgramStatus {
-        #[serde(default)]
-        state: Option<String>,
-        #[serde(default)]
-        kind: Option<String>,
-        #[serde(default)]
-        app: Option<String>,
-        #[serde(default)]
-        title: Option<String>,
-        #[serde(default, alias = "msg")]
-        message: Option<String>,
-        #[serde(default)]
-        progress: Option<u8>,
-    }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct RawAgent {
@@ -261,16 +262,7 @@ pub(crate) fn parse_worktree_ps(bytes: &[u8]) -> Result<OrcaAgentMap, String> {
                 agent.state.as_deref(),
                 agent.agent_type.as_deref(),
                 agent.last_assistant_message.as_deref(),
-                agent.program_status.as_ref().map(|ps| {
-                    (
-                        ps.state.as_deref(),
-                        ps.kind.as_deref(),
-                        ps.app.as_deref(),
-                        ps.title.as_deref(),
-                        ps.message.as_deref(),
-                        ps.progress,
-                    )
-                }),
+                agent.program_status.as_ref(),
             );
             let Some(status) = status else {
                 continue;
@@ -286,30 +278,22 @@ pub(crate) fn parse_worktree_ps(bytes: &[u8]) -> Result<OrcaAgentMap, String> {
     Ok(map)
 }
 
-#[allow(clippy::type_complexity)]
 fn build_agent_status(
     row_state: Option<&str>,
     agent_type: Option<&str>,
     last_message: Option<&str>,
-    program_status: Option<(
-        Option<&str>,
-        Option<&str>,
-        Option<&str>,
-        Option<&str>,
-        Option<&str>,
-        Option<u8>,
-    )>,
+    program_status: Option<&RawProgramStatus>,
 ) -> Option<AgentStatus> {
     let base_state = row_state.and_then(AgentState::parse);
-    if let Some((ps_state, ps_kind, ps_app, ps_title, ps_msg, ps_progress)) = program_status
-        && let Some(ps_state_str) = ps_state
+    if let Some(ps) = program_status
+        && let Some(ps_state_str) = ps.state.as_deref()
         && let Some(parsed_ps) = AgentStatus::from_osc7501(
             ps_state_str,
-            ps_kind,
-            ps_app.or(agent_type),
-            ps_title,
-            ps_msg.or(last_message),
-            ps_progress,
+            ps.kind.as_deref(),
+            ps.app.as_deref().or(agent_type),
+            ps.title.as_deref(),
+            ps.message.as_deref().or(last_message),
+            ps.progress,
         )
     {
         // Program status can elevate a live row to blocked or error; avoid

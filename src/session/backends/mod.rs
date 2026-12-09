@@ -7,6 +7,7 @@
 pub(crate) mod cmux;
 pub(crate) mod kitty;
 pub(crate) mod orca;
+pub(crate) mod osc7501;
 pub(crate) mod rex;
 pub(crate) mod types;
 pub(crate) mod wezterm;

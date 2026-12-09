@@ -67,12 +67,24 @@ pub(crate) enum Action {
     /// against the selected repo/worktree. Sent by its bound key.
     RunKeybinding(usize),
     /// Open the branch-name input to create a new worktree for the given repo.
-    OpenNewWorktree(RepoId),
+    OpenNewWorktree {
+        repo_id: RepoId,
+        open_after: bool,
+    },
     /// Create a worktree for `repo` on a new branch `branch`
     /// (`git worktree add <dir> -b <branch>`).
     CreateWorktree {
         repo: std::path::PathBuf,
         branch: String,
+        open_after: bool,
+    },
+    /// Result of creating a worktree; handled directly in `handle_action` so
+    /// `open_after` can invoke `[open]` (including `Inline` and `Ask`) cleanly.
+    WorktreeCreated {
+        repo_id: RepoId,
+        worktree_path: std::path::PathBuf,
+        open_after: bool,
+        result: Result<String, String>,
     },
     /// Resolve the highlighted worktree and open a confirmation to remove it.
     /// Sent by the `d` key on a worktree row.

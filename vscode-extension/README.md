@@ -186,11 +186,7 @@ against the workspace before Git acts on it. Pull with Submodules first pulls
 the parent, then updates the submodules that were already initialized; it
 reports partial completion if a later step fails.
 
-The repository menu can open an integrated terminal or find and open tmux or
-herdr sessions belonging to the repository on the workspace host. tmux
-navigation uses Gitpane's `[goto]` configuration. Session navigation and
-submodule actions are not yet supported on Windows. Remote workspace hosts may
-not be able to focus a local terminal window.
+The repository menu can open an integrated terminal or find and focus live multiplexer sessions belonging to the repository on the workspace host across tmux, Rex, Orca, Herdr (desktop, core, legacy), cmux, Zellij, WezTerm, and Kitty. tmux navigation uses Gitpane's `[goto]` configuration. Session navigation and submodule actions are not yet supported on Windows. Remote workspace hosts may not be able to focus a local terminal window.
 
 Use **Gitpane: Fetch Workspace** or the cloud download button to fetch the
 current workspace repositories. Each linked worktree is fetched separately so
@@ -234,16 +230,14 @@ before removing its pin. VS Code does not provide a way to cancel an open in
 progress. If the workspace changes during that call, the repository may still
 open, but Gitpane rejects the stale pin and does not close the repository.
 
-The ◉ marker shows a live session for a repository or worktree. Set
-`gitpane.sessionBackend` to `tmux`, legacy `herdr`, or official `herdr-app` when
-VS Code does not inherit the multiplexer environment. The default, `auto`, uses
-the detected host. Gitpane's `ui.show_liveness` setting also controls the marker.
+The `◉` marker shows a live session for a repository or worktree. When the active multiplexer reports OSC 7501 agent status (Rex or Orca), Gitpane shows `▲` (blocked), `✕` (error), `◐` (working), or `✓` (done) with status details in the hover tooltip and QuickPick session list. Set `gitpane.sessionBackend` to `tmux`, `rex`, `orca`, `herdr-app`, `herdr-core`, `herdr`, `cmux`, `zellij`, `wezterm`, or `kitty` when VS Code does not inherit the multiplexer environment. The default, `auto`, uses the detected host. Gitpane's `ui.show_liveness` setting also controls the marker.
 
 Configured Launchers offers Gitpane's `[open]`, `[review]`, and custom
-keybinding commands. Review commands receive `{base}` from `[review] base` or
+keybinding commands, including neutral placements (`split-right`, `split-down`,
+`new-tab`, `new-workspace`). Review commands receive `{base}` from `[review] base` or
 the repository's detected default branch. A missing base reports an error.
-Command and inline placements open integrated terminals. On Unix, tmux, legacy
-herdr, and official Herdr desktop placements can open a split or tab/window on
+Command and inline placements open integrated terminals. On Unix, supported
+multiplexer placements can open a split, tab, window, or workspace on
 the workspace host. Set `gitpane.sessionBackend` to select a backend, or choose
 one when it is set to `auto`. Install and start the selected client on that host.
 
@@ -373,7 +367,7 @@ also search Settings for `@ext:affromero.gitpane-vscode`.
 | `gitpane.showSessionLiveness` | `true` | Monitor live sessions while the Explorer view is visible. Disabling it clears session indicators and stops probes. |
 | `gitpane.graph.firstParent` | `false` | Start new graphs in first-parent mode. The graph toggle controls the graph already open. |
 | `gitpane.graph.labelMaxLength` | `-1` | Inherit the native graph label length. Values from 0 to 120 override it; 0 displays only an ellipsis. Hover still shows the full label. |
-| `gitpane.sessionBackend` | `auto` | Detect the multiplexer, or select `tmux` or `herdr`. Excluded from Settings Sync. |
+| `gitpane.sessionBackend` | `auto` | Detect the multiplexer, or select `tmux`, `rex`, `orca`, `herdr-app`, `herdr-core`, `herdr`, `cmux`, `zellij`, `wezterm`, or `kitty`. Excluded from Settings Sync. |
 | `gitpane.backendPath` | empty | Use the bundled backend, or a compatible executable on the workspace host. Set this in User or Remote settings. |
 
 All view preferences support User and Workspace settings and apply without

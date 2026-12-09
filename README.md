@@ -134,7 +134,7 @@ VS Code Settings for **Gitpane**:
 | `gitpane.graph.firstParent` | `false` | Start newly opened graphs in first-parent mode. |
 | `gitpane.graph.labelMaxLength` | `-1` | Inherit native label length, or set 0 to 120 characters. Zero displays an ellipsis. |
 | `gitpane.backendPath` | empty | Use the bundled backend, or enter an absolute path to a compatible Gitpane executable on the workspace host. |
-| `gitpane.sessionBackend` | `auto` | Detect live sessions automatically, or select `tmux`, legacy `herdr`, or official `herdr-app`. |
+| `gitpane.sessionBackend` | `auto` | Detect live sessions automatically, or select `tmux`, `rex`, `orca`, `herdr-app`, `herdr-core`, `herdr`, `cmux`, `zellij`, `wezterm`, or `kitty`. |
 
 View settings apply immediately. Graph first-parent changes apply to the next
 graph opened. All preferences support User and Workspace settings except
@@ -213,7 +213,7 @@ remote default. To remove the comparison, run
 - **Submodule visibility**: Submodules show under their owning repository or worktree. Press `m` on an owner or click its `▾◈` indicator to collapse them; toggle again to expand them. Each owner keeps its own setting during the session.
 - **Open / jump in**: Press `o` (or the `Open` context menu item) to drop into the selected repo or worktree, a new tmux pane at its directory by default, or any `[open]` command you configure (`cursor {path}`, `code {path}`, ...). Turns the overview into a launchpad instead of a dead end.
 - **Custom keybindings**: Bind your own keys to shell commands with `[[keybindings]]`, each run against the selected repo/worktree with `{path}` substitution and the same placement options as `[open]`. Extend gitpane with your own verbs without waiting on a feature.
-- **Agent liveness**: A `◉` marks any repo or worktree that has a live tmux pane (or herdr pane) open inside it, so at a glance you can see which parallel agents are actively working where. tmux and herdr; toggle with `[ui] show_liveness`.
+- **Agent liveness & status**: Marks any repo or worktree with a live multiplexer session across tmux, Rex, Orca, Herdr (desktop, core, legacy), cmux, Zellij, WezTerm, and Kitty. Multiplexers that report OSC 7501 agent status (Rex and Orca) display semantic glyphs (`▲` blocked, `✕` error, `◐` working, `✓` done) instead of the generic `◉` active marker. Press `A` to jump to the next repo or worktree needing attention. Toggle with `[ui] show_liveness`.
 - **Filesystem awareness**: Watches repo roots and Git metadata for commits, checkouts, and new repos. Local polling catches nested worktree file changes without overwhelming Linux inotify.
 - **Commit graph**: Lane based graph with colored box drawing characters, up to 200 commits.
 - **Split diff views**: Click a file to see its diff side by side. Click a commit to see its files, with the diff of the highlighted file alongside them. Panes with more rows than fit carry a scrollbar thumb and a `seen/total` counter (`12/340`, ending at `340/340`), so a long diff never hides how much is left.
@@ -238,9 +238,10 @@ remote default. To remove the comparison, run
 | `r` | Refresh all repo statuses |
 | `R` | Rescan directories for repos (clears exclusions) |
 | `g` | Reload git graph for selected repo |
-| `o` | Open selected repo/worktree (new tmux pane, herdr pane, or `[open]` command) |
-| `v` | Review selected repo/worktree's diff vs its base branch (new tmux window / herdr tab) |
-| `G` | Open live tmux sessions, legacy herdr tabs, or official Herdr desktop terminals for the selected repo/worktree |
+| `o` | Open selected repo/worktree (new multiplexer split/pane or `[open]` command) |
+| `v` | Review selected repo/worktree's diff vs its base branch (new multiplexer tab/window) |
+| `G` | Open or focus live multiplexer sessions for the selected repo/worktree |
+| `A` | Jump to the next repo or worktree with an agent needing attention (`▲` blocked, `✕` error, `✓` done) |
 | `p` | Pull the selected repo/worktree |
 | `P` | Push the selected repo/worktree |
 | `=` | Toggle the GitHub panel (issues/PRs) for the selected repo |
@@ -408,12 +409,11 @@ watch_worktree_dirs = false   # Opt in to nested worktree watches; polling still
 poll_local_secs = 5           # Local status poll interval (catches missed watcher events)
 poll_fetch_secs = 30          # Remote fetch poll interval (updates ahead/behind from origin)
 discovery_cooldown_secs = 5   # Min seconds between automatic rescans on root dir changes (new clones)
-sleep_when_hidden = true      # Stop polling when idle/hidden: under tmux when the pane is hidden or the
-                              # session is idle; outside tmux when the user has been input-idle (no pane
-                              # visibility to probe, so idle means the user has left: polling, fetching and
-                              # watcher-driven refreshes all pause until the next input: key, click, scroll, paste, resize, or focus change)
+sleep_when_hidden = true      # Stop polling when idle/hidden: probes pane visibility under tmux, Rex, and
+                              # official Herdr desktop; elsewhere pauses polling, fetching, and watcher
+                              # refreshes after input-idle until the next key, click, scroll, paste, resize, or focus change
 doze_after_secs = 120         # Input-idle seconds before a visible pane stops polling (watcher still refreshes
-                              # under tmux Doze; outside tmux this gates everything until input wakes it)
+                              # under Doze; without visibility probing this gates everything until input wakes it)
 
 [ui]
 sync_repos = true            # Refresh additions/removals from other running instances
@@ -441,9 +441,14 @@ cache_max_size_mib = 32
 [github]
 enabled = true           # Show the GitHub issues/PRs panel (via `gh`); opt-out, on by default
 
+[session]
+# backend = "auto"         # Override multiplexer detection ("tmux", "rex", "orca", "herdr-app",
+                           # "herdr-core", "herdr", "cmux", "zellij", "wezterm", "kitty", "none")
+# emit_osc7501 = false     # Opt in to emit OSC 7501 status for git operations and unfocused errors
+
 [open]
 # Command run by `o` to open the selected repo/worktree. `{path}` is replaced
-# with its directory. Unset: open a new tmux pane when running inside tmux.
+# with its directory. Unset: open a new split in the active multiplexer.
 command = "cursor {path}"
 ```
 
@@ -459,7 +464,7 @@ continues to refresh known repositories when a watch cannot be installed.
 
 Press `o` (or pick `Open` from the right click menu) to launch the highlighted repo, or worktree if a worktree row is selected, in its own directory.
 
-- **Default (no config):** when gitpane is running inside tmux, `o` opens a new tmux pane (`tmux split-window`) at the target directory. Inside official [Herdr](https://herdr.dev) desktop it opens a right-hand split through `herdr-app`; legacy Herdr uses `herdr pane split`. Outside a supported multiplexer it shows a hint to configure `[open] command` (a `command` launches directly).
+- **Default (no config):** when gitpane is running inside a supported multiplexer (tmux, Rex, Orca, Herdr desktop/core/legacy, cmux, Zellij, WezTerm, or Kitty), `o` opens a new split or pane at the target directory. Outside a supported multiplexer it shows a hint to configure `[open] command` (a `command` launches directly).
 - **Custom:** set `[open] command` to any launcher, with `{path}` standing in for the directory:
 
 ```toml
@@ -485,16 +490,68 @@ With `placement = "command"`, the template is split on whitespace and run direct
 ```toml
 [open]
 command = "lazygit"
-placement = "split-window -h -t agents"   # right of the 'agents' window
-# placement = "split-window -v -t agents"  # below it
-# placement = "new-window -t work:"        # a new window in session 'work'
+placement = "split-right"                 # neutral alias, works across multiplexers
+# placement = "split-down"                # split below
+# placement = "new-tab"                   # new tab or tmux window
+# placement = "new-workspace"             # new workspace (cmux) or session/window
+# placement = "split-window -h -t agents" # tmux-style target flags also work
 ```
 
-So "right of \<named\>" is `split-window -h -t <named>` and "below" is `split-window -v -t <named>`. The path is supplied safely by gitpane (`-c <dir>`), so the placement string only carries tmux flags.
+Backend-neutral placements (`split-right`, `split-down`, `new-tab`, `new-workspace`) translate to each multiplexer's native split, tab/window, or workspace operation, and accept an optional `-t <target>` suffix where the backend supports explicit targets. Existing tmux-shaped strings (`split-window -h -t <named>`, `split-window -v -t <named>`, `new-window -t <session>:`) continue to work the same way. The path is supplied safely by gitpane, so the placement string only carries placement options.
 
 Prefer to choose per launch? Set `placement = "ask"` and gitpane pops a small picker listing your tmux windows ("Right of …", "Below …", or "New window") each time you press `o`/`v`. The fast path stays a fixed config string; `ask` is there when you want it. (`inline` runs the command in the current terminal by suspending gitpane — handy outside tmux.)
 
 The selection drives the target: highlight a repo row and `o` opens the repo root; highlight one of the worktree rows listed under it, and `o` opens that worktree instead. This is the parallel agents workflow, glance at the dashboard, press `o` on the worktree an agent is using, and you are in it.
+
+### Multiplexers
+
+Gitpane auto-detects the active terminal or workspace multiplexer from the environment and verifies local CLI/socket reachability before choosing a backend. Set `[session] backend` in `config.toml` (or `gitpane.sessionBackend` in VS Code) to pin a specific backend or `"none"` to disable multiplexer integration:
+
+| Backend | Detection | Liveness & Agent Status | Open / Review / Focus |
+|---------|-----------|-------------------------|-----------------------|
+| `tmux` | `$TMUX` | Pane cwds (`◉`) | Splits, windows, `-t` targets, `[goto]` new tab/window, visibility probing |
+| `rex` | `$REX_BLOCK` | Local blocks + OSC 7501 (`▲ ✕ ◐ ✓ ◉`) | Splits (`--autostart=false`), new windows, `block focus`, visibility probing |
+| `orca` | `$ORCA_TERMINAL_HANDLE` / `$ORCA_WORKTREE_ID` | Local terminals + `worktree ps` OSC 7501 (`▲ ✕ ◐ ✓ ◉`) | Tabs, same-cwd splits, `terminal focus` |
+| `herdr-app` | `$HC_TERMINAL_ID` (displayed local) | Local desktop terminals via `hc get` (`◉`) | Right/down splits, tabs, `agent.focus`, visibility probing |
+| `herdr-core` | `$HC_TERMINAL_ID` (headless/remote) | `hc ls` foreground cwds (`◉`) | Background runs in space/tab, prints `hc attach` hint |
+| `herdr` | `$HERDR_ENV` / `$HERDR_PANE_ID` | `herdr pane list` (`◉`) | Right/down splits, tabs, `tab focus` |
+| `cmux` | `$CMUX_SURFACE_ID` / `$CMUX_SOCKET_PATH` | Local surfaces + workspace status (`◉`) | Splits, tabs, `new-workspace`, surface focus |
+| `zellij` | `$ZELLIJ` / `$ZELLIJ_SESSION_NAME` | Session/pane layout (`◉`) | Splits, tabs |
+| `wezterm` | `$WEZTERM_PANE` | `wezterm cli list` (`◉`) | Splits, tabs, `activate-pane` |
+| `kitty` | `$KITTY_LISTEN_ON` / `$KITTY_WINDOW_ID` | `kitten @ ls` (`◉`) | Splits, tabs, `focus-window` |
+
+All local-desktop multiplexers (`rex`, `orca`, `herdr-app`, `cmux`, `zellij`, `wezterm`, `kitty`) filter out remote hosts and operate only on local panes.
+
+#### Agent status indicators and attention jump
+
+Multiplexers that expose structured OSC 7501 program status (Rex and Orca) upgrade the liveness indicator from the generic `◉` dot to a priority-ordered semantic glyph:
+
+| Glyph | State | Meaning |
+|-------|-------|---------|
+| `▲` | Blocked | Waiting on user approval or input |
+| `✕` | Error | Agent or command reported an error |
+| `◐` | Working | Actively running |
+| `✓` | Done | Finished and ready for review |
+| `◉` | Active | Live shell or process without structured status |
+
+When multiple panes point into the same repository or worktree, the highest-priority state wins (`▲` > `✕` > `◐` > `✓` > `◉`). Press `A` to jump directly to the next repository or worktree whose agent needs attention (`▲`, `✕`, or `✓`), expanding collapsed worktrees automatically when needed.
+
+Set `[session] emit_osc7501 = true` if you want gitpane itself to emit OSC 7501 status sequences (`working` during Git operations, `error` on unfocused failures, `idle` once finished or refocused) so Rex or Orca can show gitpane's status in their own UI.
+
+#### Rex (`rex`)
+
+Verified with `rex 1.0.1` on macOS. Gitpane runs `rex --autostart=false` so probing never launches a background server when Rex is stopped.
+
+- **Liveness and agent status:** inspects local terminal blocks via `rex ls --json` and `rex session inspect`, probes foreground cwd via `block call process`, and reads OSC 7501 status via `block call program_status`.
+- **Open / review / focus:** `o` splits to the right (`block split-right`), `v` creates a new window, and `G` focuses the chosen block (`block focus`). Commands run with `--shell=none -- sh -c` so user shell aliases and init scripts cannot alter arguments.
+- **Visibility probing:** when `[watch] sleep_when_hidden = true`, gitpane checks whether its block is in the active window of an attached Rex client and pauses polling when hidden.
+
+#### Orca (`orca`)
+
+Verified against `orca 1.4.301` on macOS. Always uses `--environment local` and ignores remote or WSL terminals.
+
+- **Liveness and agent status:** merges `orca terminal list --json` with `orca worktree ps --json` so both active terminals and agent state (`working`, `blocked`, `done`, plus OSC 7501 details) appear on each repo and worktree.
+- **Open / review / focus:** `o` and `v` create new Orca tabs (`orca terminal create --cwd <dir>`), and `G` focuses the chosen terminal (`orca terminal focus`). Because `orca terminal split` has no `--cwd` flag, gitpane only splits when the target directory matches the current pane's directory and tells you to use `new-tab` for cross-directory opens.
 
 ### herdr
 
@@ -611,21 +668,22 @@ The command runs via `sh -c` in the target directory, so pipes work. `{base}` an
 
 gitpane manages the worktree lifecycle for the parallel-agents workflow, so you can spin up and tear down task worktrees without leaving the dashboard.
 
-- **Create:** right click a repo row and pick `New worktree…`, type a branch name, press Enter. gitpane runs `git worktree add <dir> -b <branch>` and the new worktree appears under the repo.
+- **Create:** right click a repo row and pick `New worktree…` (or `New worktree & open…` to immediately launch `[open]` in the new checkout), type a branch name, and press Enter. gitpane runs `git worktree add <dir> -b <branch>` and the new worktree appears under the repo.
 - **Remove:** select a worktree row and press `d`, or right click it and pick `Remove worktree`. After confirming, gitpane runs `git worktree remove`. A worktree with uncommitted changes is refused by git; commit or discard first.
 
-New worktrees are created as a sibling of the repo (`<repo>-<branch>`). Put them somewhere else with `[worktree] dir`:
+New worktrees are created as a sibling of the repo (`<repo>-<branch>`). Configure `[worktree]` to change the parent directory or auto-open every newly created worktree:
 
 ```toml
 [worktree]
 dir = "~/worktrees"   # each new worktree becomes <dir>/<repo>-<branch>
+open_on_create = true # automatically open each newly created worktree
 ```
 
 ### Going to a live session
 
-A `◉` marker on a repo/worktree means a tmux pane (or a herdr pane, see [herdr](#herdr)) is cwd'd inside it — a session has work parked there. Press `G` to open it — one session opens directly, several open a picker. Right click to see the session names: `Open <session> active tmux (new tab)` / `(new window)`, depending on your terminal.
+A liveness marker (`◉`, or an OSC 7501 agent glyph `▲ ✕ ◐ ✓`) on a repo/worktree means a multiplexer pane is cwd'd inside it. Press `G` to jump to it (one session opens or focuses directly; several open a picker showing readable pane titles and any agent status details). Press `A` to step directly to the next repo or worktree with an agent needing attention. Right click a repo or worktree to see the labeled sessions in its context menu.
 
-gitpane **auto-detects your terminal** and opens the session in a **new tab** (or window) — your current view never gets replaced. It never does an in-place `tmux switch-client`, which would strand you away from gitpane. Detected terminals:
+Inside multiplexers with native focus commands (Rex, Orca, Herdr desktop/legacy, cmux, WezTerm, Kitty), `G` focuses the pane directly. For tmux, gitpane **auto-detects your terminal** and opens the session in a **new tab** (or window) so your current view never gets replaced. It never does an in-place `tmux switch-client`, which would strand you away from gitpane. Detected terminals:
 
 | Terminal | Opens a… |
 |----------|----------|
@@ -659,7 +717,7 @@ placement = "inline"             # suspend gitpane and run in the current termin
 
 `command` and `placement` work exactly like [`[open]`](#opening-a-repo-or-worktree): `{path}` is the target directory, the default `command` placement runs the command directly (so embed your own `tmux …` for a pane/window), and `split-window`/`new-window`/`inline`/`ask` place a plain command for you. Only `{path}` is substituted (there is no review base).
 
-Keys already used by the built-in **Global** actions (`o v G r R t g p P q y a d s =`, plus `Tab`/`Esc`/`?`/`Menu`) are consumed by the built-in handler first, so a binding on one of them never fires. A key that a focused panel handles (`j`/`k`/`Enter`/…, and the repo panel's `w`/`m`/`S` subtree toggles) can be bound, but the custom binding then shadows that panel action. Run `gitpane diagnostic` to see the bindings gitpane loaded.
+Keys already used by the built-in **Global** actions (`o v G A r R t g p P q y a d s =`, plus `Tab`/`Esc`/`?`/`Menu`) are consumed by the built-in handler first, so a binding on one of them never fires. A key that a focused panel handles (`j`/`k`/`Enter`/…, and the repo panel's `w`/`m`/`S` subtree toggles) can be bound, but the custom binding then shadows that panel action. Run `gitpane diagnostic` to see the bindings gitpane loaded.
 
 ### Theming
 

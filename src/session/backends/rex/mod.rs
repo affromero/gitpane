@@ -252,16 +252,6 @@ pub(crate) fn probe_live_panes() -> Result<Vec<LivePane>, String> {
     Ok(canonicalize_panes_best_effort(pane_sessions()?))
 }
 
-/// Inspect a single session for visibility probing (Phase 4).
-#[allow(dead_code)]
-pub(crate) fn inspect_session(session_id: &str) -> Result<SessionInspect, String> {
-    if !valid_id(session_id) {
-        return Err(format!("invalid Rex session id '{session_id}'"));
-    }
-    let out = run_rex_checked(&["session", "inspect", session_id, "--json"])?;
-    parse_session_inspect(&out.stdout)
-}
-
 /// Placement picker choices for TUI `placement = "ask"`.
 pub(crate) fn placement_choices() -> Result<Vec<(String, String)>, String> {
     let (status, sessions) = inspect_all_sessions()?;

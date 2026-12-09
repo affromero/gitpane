@@ -137,6 +137,7 @@ mod tests {
         std::fs::create_dir(&worktrees).unwrap();
         let config = WorktreeConfig {
             dir: Some(PathBuf::from("../worktrees")),
+            ..WorktreeConfig::default()
         };
         let result = exchange(&workspace, std::slice::from_ref(&request), &config);
         assert_eq!(
@@ -147,6 +148,7 @@ mod tests {
 
         let config = WorktreeConfig {
             dir: Some(workspace.join("missing")),
+            ..WorktreeConfig::default()
         };
         let result = exchange(&workspace, std::slice::from_ref(&request), &config);
         assert_eq!(
@@ -161,6 +163,7 @@ mod tests {
         std::fs::create_dir(worktrees.join("repo-feature-search")).unwrap();
         let config = WorktreeConfig {
             dir: Some(worktrees),
+            ..WorktreeConfig::default()
         };
         let result = exchange(&workspace, &[request], &config);
         assert!(
@@ -206,7 +209,10 @@ mod tests {
         Repository::init(&repo).unwrap();
         let link = workspace.join("worktrees");
         symlink(&outside, &link).unwrap();
-        let config = WorktreeConfig { dir: Some(link) };
+        let config = WorktreeConfig {
+            dir: Some(link),
+            ..WorktreeConfig::default()
+        };
         let result = exchange(&workspace, &[request(&repo, "topic")], &config);
         assert_eq!(
             result[1]["result"]["path"],

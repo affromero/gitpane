@@ -27,6 +27,7 @@ enum MenuAction {
     /// Several live sessions: open the picker to choose.
     GotoSessionPicker,
     NewWorktree,
+    NewWorktreeAndOpen,
     RemoveWorktree,
     OpenGraph,
     Refresh,
@@ -232,7 +233,13 @@ impl ContextMenu {
         let worktree = if is_worktree {
             vec![item("Remove worktree".into(), MenuAction::RemoveWorktree)]
         } else {
-            vec![item("New worktree…".into(), MenuAction::NewWorktree)]
+            vec![
+                item("New worktree…".into(), MenuAction::NewWorktree),
+                item(
+                    "New worktree & open…".into(),
+                    MenuAction::NewWorktreeAndOpen,
+                ),
+            ]
         };
 
         self.rows.clear();
@@ -414,7 +421,14 @@ impl ContextMenu {
             MenuAction::Review => Action::ReviewAt(id),
             MenuAction::GotoSession(ref s) => Action::GotoSession(s.clone()),
             MenuAction::GotoSessionPicker => Action::GotoSessionPicker(id),
-            MenuAction::NewWorktree => Action::OpenNewWorktree(id),
+            MenuAction::NewWorktree => Action::OpenNewWorktree {
+                repo_id: id,
+                open_after: false,
+            },
+            MenuAction::NewWorktreeAndOpen => Action::OpenNewWorktree {
+                repo_id: id,
+                open_after: true,
+            },
             MenuAction::RemoveWorktree => Action::RemoveWorktreeAt(id),
             MenuAction::OpenGraph => Action::ShowGitGraph,
             MenuAction::Refresh => Action::RefreshRepo(id),
@@ -726,6 +740,42 @@ mod file_menu_tests {
         assert!(matches!(
             menu.activate_selected(),
             Some(Action::GotoSession(handle)) if handle == "t17"
+        ));
+    }
+
+    #[test]
+    fn repo_menu_offers_new_worktree_and_open_after_flag() {
+        use crate::session::env::Multiplexer;
+
+        let mut menu = ContextMenu::new(Arc::new(Theme::default()));
+        menu.show(
+            RepoId(PathBuf::from("/repo")),
+            0,
+            0,
+            MenuContext {
+                ahead: 0,
+                behind: 0,
+                has_submodules: false,
+                is_worktree: false,
+                live_sessions: Vec::new(),
+                goto_command: String::new(),
+                mux: Multiplexer::None,
+            },
+        );
+        let idx = menu
+            .rows
+            .iter()
+            .position(
+                |row| matches!(row, MenuRow::Item(item) if item.label == "New worktree & open…"),
+            )
+            .expect("new worktree & open item present");
+        menu.state.select(Some(idx));
+        assert!(matches!(
+            menu.activate_selected(),
+            Some(Action::OpenNewWorktree {
+                repo_id,
+                open_after: true,
+            }) if repo_id == RepoId(PathBuf::from("/repo"))
         ));
     }
 }

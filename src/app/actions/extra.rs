@@ -858,6 +858,14 @@ impl App {
                 } else {
                     clean
                 };
+                if !self.window_focused {
+                    self.osc7501_error_active = true;
+                    crate::session::backends::osc7501::emit(
+                        self.config.session.emit_osc7501,
+                        crate::session::backends::AgentState::Error,
+                        Some(&truncated),
+                    );
+                }
                 self.error_message = Some((truncated, Instant::now()));
             }
             Action::OpenThemePicker => {
