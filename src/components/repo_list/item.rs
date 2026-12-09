@@ -6,6 +6,24 @@ use ratatui::{
 
 use super::layout::*;
 use super::*;
+use crate::session::backends::{AgentState, LiveSummary};
+use crate::theme::RepoListTheme;
+
+/// Single-cell BMP glyph and semantic color for a live-pane summary.
+/// Every variant occupies exactly one terminal cell so row-layout math
+/// (`u16::from(live)`) remains exact without per-state width branching.
+pub(super) fn live_indicator(
+    summary: &LiveSummary,
+    t: &RepoListTheme,
+) -> (&'static str, ratatui::style::Color) {
+    match summary.state {
+        Some(AgentState::Blocked) => ("\u{25b2}", t.agent_blocked), // ▲
+        Some(AgentState::Error) => ("\u{2715}", t.agent_error),     // ✕
+        Some(AgentState::Working) => ("\u{25d0}", t.agent_working), // ◐
+        Some(AgentState::Done) => ("\u{2713}", t.agent_done),       // ✓
+        Some(AgentState::Idle) | None => ("\u{25c9}", t.live),      // ◉
+    }
+}
 
 impl RepoList {
     pub(super) fn render_repo_item(
@@ -25,7 +43,7 @@ impl RepoList {
             spans.push(Span::raw("  "));
         }
 
-        let live = crate::session::liveness::is_live(&entry.path, &self.live_panes);
+        let live = crate::session::liveness::live_summary(&entry.path, &self.live_panes);
 
         // Name column: packed left, ellipsized to the shared width. `x`
         // tracks the current column so the aligned columns can fill up to
@@ -111,8 +129,9 @@ impl RepoList {
                 t.dirty_submodule,
             ));
         }
-        if live {
-            tail.push(("\u{25c9}".to_string(), t.live));
+        if let Some(summary) = live {
+            let (glyph, color) = live_indicator(&summary, t);
+            tail.push((glyph.to_string(), color));
         }
         if let Some(status) = entry.status.as_ref()
             && !status.files.is_empty()

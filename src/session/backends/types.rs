@@ -36,6 +36,11 @@ impl AgentState {
         }
     }
 
+    /// Whether this state warrants human attention when cycling with `A`.
+    pub(crate) const fn needs_attention(self) -> bool {
+        matches!(self, Self::Blocked | Self::Error | Self::Done)
+    }
+
     /// Wire name serialized into the VS Code bridge and shown in status tags.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
@@ -246,6 +251,11 @@ pub(crate) struct LiveSummary {
 }
 
 impl LiveSummary {
+    /// Whether the highest-priority pane in this summary warrants attention.
+    pub(crate) fn needs_attention(&self) -> bool {
+        self.state.is_some_and(AgentState::needs_attention)
+    }
+
     /// Combine matching panes into one summary, prioritizing urgent agent
     /// states (`Blocked > Error > Working > Done > Idle > plain`).
     pub(crate) fn from_panes<'a>(mut panes: impl Iterator<Item = &'a LivePane>) -> Option<Self> {

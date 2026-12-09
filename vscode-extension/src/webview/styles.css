@@ -166,6 +166,10 @@ body[data-view="changes"] #column-layout { display: block; }
 .dirty-submodule { color: var(--gitpane-repo-list-dirty-submodule, var(--submodule)); }
 .unpushed-submodule { color: var(--gitpane-repo-list-unpushed-submodule, var(--behind)); }
 .live { color: var(--gitpane-repo-list-live, var(--ahead)); flex: none; }
+.live-working { color: var(--gitpane-repo-list-agent-working, var(--branch)); }
+.live-blocked { color: var(--gitpane-repo-list-agent-blocked, var(--worktree)); }
+.live-done { color: var(--gitpane-repo-list-agent-done, var(--ahead)); }
+.live-error { color: var(--gitpane-repo-list-agent-error, var(--behind)); }
 .pin { color: var(--gitpane-repo-list-worktree-count, var(--worktree)); flex: none; }
 .tail { display: flex; flex-wrap: nowrap; column-gap: .4ch; min-width: 0; width: max-content; max-width: 100%; overflow-x: auto; white-space: nowrap; }
 .repo-row > .tail, .worktree-row > .tail { justify-self: start; }
@@ -231,7 +235,7 @@ body.vscode-high-contrast-light .treeitem[aria-selected="true"] > .row button { 
   .treeitem[aria-selected="true"] > .row button,
   .treeitem:focus > .row .submodule-action { color: inherit; }
   .dirty, .count, .branch, .ahead, .behind, .worktree, .modified,
-  .added, .deleted, .renamed, .untracked, .conflicted, .stash, .dirty-submodule, .unpushed-submodule, .live, .pin,
+  .added, .deleted, .renamed, .untracked, .conflicted, .stash, .dirty-submodule, .unpushed-submodule, .live, .live-working, .live-blocked, .live-done, .live-error, .pin,
   .graph-action, .menu-action, .worktree-action, .repo-row .submodule-action,
   .worktree-row .submodule-action, .worktree-row > .name { color: CanvasText; }
   .treeitem:focus > .row { outline: 1px solid Highlight; }

@@ -77,6 +77,25 @@ impl App {
         Ok(())
     }
 
+    /// Jump to the next repository or worktree whose live session needs
+    /// attention (`Blocked`, `Error`, or `Done`), focusing the Repos panel.
+    pub(in crate::app) fn jump_next_attention(&mut self) -> Result<()> {
+        if let Some(error) = &self.liveness_error {
+            self.action_tx.send(Action::Error(format!(
+                "{} liveness failed: {error}",
+                self.mux.display_name()
+            )))?;
+            return Ok(());
+        }
+        if let Some(action) = self.repo_list.jump_next_attention() {
+            self.focus = FocusPanel::Repos;
+            self.action_tx.send(action)?;
+        } else {
+            self.success_message = Some(("No sessions need attention".to_string(), Instant::now()));
+        }
+        Ok(())
+    }
+
     /// Attach or focus the live session(s) at `path`: none -> a hint, one ->
     /// focus directly, several -> the picker with readable labels.
     pub(in crate::app) fn attach_sessions_for(&mut self, path: &std::path::Path) -> Result<()> {

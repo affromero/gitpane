@@ -842,3 +842,87 @@ fn renders_submodules_beneath_their_own_checkout() {
     let x = row.split_once("worktree-child").unwrap().0.chars().count() as u16;
     assert_eq!(buffer[(x, 4)].fg, ratatui::style::Color::Magenta);
 }
+
+#[test]
+fn agent_status_renders_distinct_glyphs_and_theme_colors_on_repos_and_worktrees() {
+    use crate::session::backends::{AgentStatus, LivePane};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let mut list = make_list(&[
+        "/r-blocked",
+        "/r-working",
+        "/r-done",
+        "/r-error",
+        "/r-plain",
+    ]);
+    let mut status = empty_status("main");
+    let mut wt = worktree_entry("feat");
+    wt.path = PathBuf::from("/wt-blocked");
+    status.worktree_info.push(wt);
+    list.update_status(4, status);
+
+    list.set_live_panes(vec![
+        LivePane {
+            handle: "p1".into(),
+            cwd: PathBuf::from("/r-blocked"),
+            label: None,
+            status: AgentStatus::from_osc7501("working", None, Some("codex"), None, None, None),
+        },
+        LivePane {
+            handle: "p2".into(),
+            cwd: PathBuf::from("/r-blocked"),
+            label: None,
+            status: AgentStatus::from_osc7501(
+                "blocked",
+                Some("permission"),
+                Some("claude-code"),
+                None,
+                Some("Allow?"),
+                None,
+            ),
+        },
+        LivePane {
+            handle: "p3".into(),
+            cwd: PathBuf::from("/r-working"),
+            label: None,
+            status: AgentStatus::from_osc7501("working", None, None, None, None, None),
+        },
+        LivePane {
+            handle: "p4".into(),
+            cwd: PathBuf::from("/r-done"),
+            label: None,
+            status: AgentStatus::from_osc7501("done", None, None, None, None, None),
+        },
+        LivePane {
+            handle: "p5".into(),
+            cwd: PathBuf::from("/r-error"),
+            label: None,
+            status: AgentStatus::from_osc7501("error", None, None, None, None, None),
+        },
+        LivePane::simple("p6", PathBuf::from("/r-plain")),
+        LivePane {
+            handle: "p7".into(),
+            cwd: PathBuf::from("/wt-blocked"),
+            label: None,
+            status: AgentStatus::from_osc7501("blocked", None, None, None, None, None),
+        },
+    ]);
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+    terminal
+        .draw(|frame| list.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let t = &list.theme.repo_list;
+    let find_cell = |y: u16, glyph: &str| {
+        (0..80)
+            .find(|&x| buffer[(x, y)].symbol() == glyph)
+            .map(|x| buffer[(x, y)].fg)
+    };
+    assert_eq!(find_cell(1, "\u{25b2}"), Some(t.agent_blocked));
+    assert_eq!(find_cell(2, "\u{25d0}"), Some(t.agent_working));
+    assert_eq!(find_cell(3, "\u{2713}"), Some(t.agent_done));
+    assert_eq!(find_cell(4, "\u{2715}"), Some(t.agent_error));
+    assert_eq!(find_cell(5, "\u{25c9}"), Some(t.live));
+    assert_eq!(find_cell(6, "\u{25b2}"), Some(t.agent_blocked));
+}

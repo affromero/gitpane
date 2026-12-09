@@ -641,3 +641,72 @@ fn stash_selection_survives_renumbering_and_falls_back_on_deletion() {
     let selected = list.state.selected().expect("parent row selected");
     assert!(matches!(list.display_rows[selected], DisplayRow::Repo(0)));
 }
+
+#[test]
+fn jump_next_attention_cycles_attention_rows_expands_collapsed_worktree_and_wraps() {
+    use crate::session::backends::{AgentStatus, LivePane};
+
+    let mut list = RepoList::new(
+        vec![
+            PathBuf::from("/a"),
+            PathBuf::from("/b"),
+            PathBuf::from("/c"),
+        ],
+        vec![],
+        false, // worktrees start collapsed
+        Arc::new(Theme::default()),
+    );
+    let mut b_status = empty_status("main");
+    let mut wt = worktree_entry("topic");
+    wt.path = PathBuf::from("/b-topic");
+    b_status.worktree_info.push(wt);
+    list.update_status(1, b_status);
+
+    // No attention states -> returns None.
+    list.set_live_panes(vec![LivePane {
+        handle: "p1".into(),
+        cwd: PathBuf::from("/a"),
+        label: None,
+        status: AgentStatus::from_osc7501("working", None, None, None, None, None),
+    }]);
+    assert!(list.jump_next_attention().is_none());
+
+    // Blocked on collapsed worktree /b-topic, Done on /c.
+    list.set_live_panes(vec![
+        LivePane::simple("p0", PathBuf::from("/a")),
+        LivePane {
+            handle: "p1".into(),
+            cwd: PathBuf::from("/b-topic"),
+            label: None,
+            status: AgentStatus::from_osc7501(
+                "blocked",
+                None,
+                Some("claude-code"),
+                None,
+                None,
+                None,
+            ),
+        },
+        LivePane {
+            handle: "p2".into(),
+            cwd: PathBuf::from("/c"),
+            label: None,
+            status: AgentStatus::from_osc7501("done", None, Some("codex"), None, None, None),
+        },
+    ]);
+    // Starting on /a -> expands /b and selects worktree /b-topic.
+    assert!(matches!(
+        list.jump_next_attention(),
+        Some(Action::SelectWorktree { worktree_path, .. }) if worktree_path == Path::new("/b-topic")
+    ));
+    // Next -> selects /c.
+    assert!(matches!(
+        list.jump_next_attention(),
+        Some(Action::SelectRepo(id)) if id == RepoId(PathBuf::from("/c"))
+    ));
+    // Next -> wraps around to /b-topic.
+    assert!(matches!(
+        list.jump_next_attention(),
+        Some(Action::SelectWorktree { worktree_path, .. }) if worktree_path == Path::new("/b-topic")
+    ));
+}

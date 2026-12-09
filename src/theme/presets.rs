@@ -25,6 +25,10 @@ pub(crate) fn muted() -> Theme {
     t.repo_list.worktree_count = Color::Indexed(172); // Orange3, dimmer than default's 214
     t.repo_list.worktree_subtree_branch = Color::Indexed(172);
     t.repo_list.stash = Color::Indexed(96); // Plum4
+    t.repo_list.agent_working = Color::Indexed(73);
+    t.repo_list.agent_blocked = Color::Indexed(172);
+    t.repo_list.agent_done = Color::Indexed(71);
+    t.repo_list.agent_error = Color::Indexed(167);
     t.repo_list.border_focused = Color::Indexed(73);
 
     // StatusBar: error/success backgrounds softened.
@@ -147,6 +151,8 @@ mod tests {
         assert_ne!(m.repo_list.dirty_marker, Color::Yellow);
         assert_ne!(m.repo_list.dirty_submodule, Color::LightMagenta);
         assert_ne!(m.repo_list.unpushed_submodule, Color::LightRed);
+        assert_ne!(m.repo_list.agent_working, Color::Cyan);
+        assert_ne!(m.repo_list.agent_error, Color::Red);
         assert_ne!(m.graph.tag_label, Color::LightYellow);
     }
 

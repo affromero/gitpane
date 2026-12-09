@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::session::env::Multiplexer;
 use crate::session::{herdr_app, herdr_core, launcher, liveness};
 
-pub(crate) use types::{AgentStatus, FocusError, LivePane, LiveSummary};
+pub(crate) use types::{AgentState, AgentStatus, FocusError, LivePane, LiveSummary};
 
 /// Every environment variable that identifies a supported or planned
 /// multiplexer/terminal host. Used by tests to prevent host env contamination.

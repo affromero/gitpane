@@ -344,7 +344,7 @@ pub(crate) struct WorktreeConfig {
 /// ```
 ///
 /// `key` is a single character. Keys already bound to built-in actions
-/// (`o v G r R t g p P q y a d s =`, `Tab`, `Esc`, `?`, `Menu`) are consumed
+/// (`o v G A r R t g p P q y a d s =`, `Tab`, `Esc`, `?`, `Menu`) are consumed
 /// by the built-in handler first, so a binding on one of them never fires; a
 /// panel-local key (`j`/`k`/`Enter`/…) can be shadowed but then no
 /// longer navigates that panel. `command` uses the same `{path}` substitution

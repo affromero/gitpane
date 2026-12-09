@@ -11,6 +11,7 @@ const { BranchReviewProvider } = require('./branch-review-provider');
 const { GithubProvider } = require('./github-provider');
 const { SubmoduleProvider } = require('./submodule-provider');
 const { SessionProvider } = require('./session-provider');
+const { sessionSnapshotFields } = require('./session-liveness');
 const { RepoTerminalProvider } = require('./repo-terminal-provider');
 const { LauncherProvider } = require('./launcher-provider');
 const { MutationManager } = require('./mutation-manager');
@@ -144,7 +145,7 @@ class GitpaneViewProvider {
         const childRepoId = childRepoKey && this.idFor(JSON.stringify(['repo', childRepoKey, childToken]), live);
         if (childRepoId) repositoriesById.set(childRepoId, { repoKey: childRepoKey, repoToken: childToken });
         worktrees.set(worktreeId, { repoKey, repoToken, path: item.path, childRepoId, childToken });
-        return { id: worktreeId, submoduleStateKey: submoduleStateKey(item.path), name: path.basename(item.path), branch: item.branch, live: this.tree.sessionLive?.(item.path, hierarchy?.identify?.(item.path)) || false,
+        return { id: worktreeId, submoduleStateKey: submoduleStateKey(item.path), name: path.basename(item.path), branch: item.branch, ...sessionSnapshotFields(this.tree, item.path, hierarchy?.identify?.(item.path)),
           dirty: item.is_dirty, fileCount: item.file_count, ahead: item.ahead, behind: item.behind,
           defaultBranchLag: item.default_branch_lag,
           baseBranchLag: item.base_branch_lag,
@@ -195,7 +196,7 @@ class GitpaneViewProvider {
         worktree: repo.kind === 'worktree',
         submodule: !!node.submodule,
         pinned: this.pins?.isPinned(repo) || false,
-        live: this.tree.sessionLive?.(root, hierarchy?.identify?.(root)) || false,
+        ...sessionSnapshotFields(this.tree, root, hierarchy?.identify?.(root)),
         statusUnavailable: !status,
         ...(isSha256Hex(status?.repo_identity) ? { worktreeStateKey: status.repo_identity } : {}),
         stashCount: status?.stashes.length || 0,

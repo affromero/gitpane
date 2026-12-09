@@ -76,7 +76,7 @@ pub(crate) struct MenuContext {
     pub has_submodules: bool,
     pub is_worktree: bool,
     /// Sessions/tabs live in this row's path; surfaced as session menu items.
-    pub live_sessions: Vec<String>,
+    pub live_sessions: Vec<crate::session::backends::LivePane>,
     /// The resolved `[goto] command`, used to label the session item with where
     /// it opens (new tab / new window).
     pub goto_command: String,
@@ -175,11 +175,13 @@ impl ContextMenu {
         match live_sessions.len() {
             0 => {}
             1 => {
-                let s = live_sessions.into_iter().next().unwrap();
-                launch.push(item(
-                    format!("Open {s} active {live_kind}{where_suffix}"),
-                    MenuAction::GotoSession(s),
-                ));
+                let pane = live_sessions.into_iter().next().unwrap();
+                let item_label = if pane.label.is_none() && pane.status.is_none() {
+                    format!("Open {} active {live_kind}{where_suffix}", pane.handle)
+                } else {
+                    format!("Open {}{where_suffix}", pane.format_picker_label())
+                };
+                launch.push(item(item_label, MenuAction::GotoSession(pane.handle)));
             }
             _ => launch.push(item(
                 format!("Open active {live_plural}…{where_suffix}"),
@@ -676,5 +678,54 @@ mod file_menu_tests {
         let labels = item_labels(&show_pinned(false, true, false, true, true));
         assert!(labels.contains(&"Remove from repositories".to_string()));
         assert!(!labels.iter().any(|l| l == "Add to repositories"));
+    }
+
+    #[test]
+    fn single_live_session_uses_readable_label_and_dispatches_exact_handle() {
+        use crate::session::backends::{AgentStatus, LivePane};
+        use crate::session::env::Multiplexer;
+
+        let mut menu = ContextMenu::new(Arc::new(Theme::default()));
+        menu.show(
+            RepoId(PathBuf::from("/repo")),
+            0,
+            0,
+            MenuContext {
+                ahead: 0,
+                behind: 0,
+                has_submodules: false,
+                is_worktree: false,
+                live_sessions: vec![LivePane {
+                    handle: "t17".into(),
+                    cwd: PathBuf::from("/repo"),
+                    label: Some("main / agent".into()),
+                    status: AgentStatus::from_osc7501(
+                        "blocked",
+                        Some("permission"),
+                        Some("claude-code"),
+                        None,
+                        Some("Allow bash?"),
+                        None,
+                    ),
+                }],
+                goto_command: String::new(),
+                mux: Multiplexer::HerdrApp,
+            },
+        );
+        let idx = menu
+            .rows
+            .iter()
+            .position(|row| {
+                matches!(
+                    row,
+                    MenuRow::Item(item) if item.label.contains("claude-code [blocked: permission]")
+                )
+            })
+            .expect("readable single-session label present");
+        menu.state.select(Some(idx));
+        assert!(matches!(
+            menu.activate_selected(),
+            Some(Action::GotoSession(handle)) if handle == "t17"
+        ));
     }
 }

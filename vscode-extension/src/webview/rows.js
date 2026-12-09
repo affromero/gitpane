@@ -93,7 +93,9 @@
     }
     if (repo.statusUnavailable && repo.submodules?.length) tail.appendChild(window.GitpaneSubmoduleToggle(document, repo,
       submodulesExpanded(repo), () => toggleSubmodules(`repo:${repo.id}`, repo)));
-    if (repo.live) add(tail, 'live', '◉', 'Live session');
+    const repoLive = window.GitpaneLiveIndicator?.(repo);
+    if (repoLive) add(tail, repoLive.className, repoLive.glyph, repoLive.title);
+    else if (repo.live) add(tail, 'live', '◉', 'Live session');
     if (!repo.statusUnavailable) {
       addGitStatus(add, tail, repo);
       if (info.count || (info.unknown && repo.dirty)) {
@@ -158,7 +160,9 @@
     if (worktree.submodules?.length) tail.appendChild(window.GitpaneSubmoduleToggle(document, worktree,
       submodulesExpanded(worktree), () => toggleSubmodules(`worktree:${worktree.id}`, worktree)));
     if (worktree.statusUnavailable) add(tail, 'behind', '!', worktree.statusError || 'Worktree status unavailable');
-    if (worktree.live) add(tail, 'live', '◉', 'Live session');
+    const wtLive = window.GitpaneLiveIndicator?.(worktree);
+    if (wtLive) add(tail, wtLive.className, wtLive.glyph, wtLive.title);
+    else if (worktree.live) add(tail, 'live', '◉', 'Live session');
     addGitStatus(add, tail, worktree);
     if (info.count || info.unknown) {
       const title = (info.unknown && {

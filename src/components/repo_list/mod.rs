@@ -819,4 +819,84 @@ impl RepoList {
         self.rebuild_display_rows();
         self.restore_selection(prev);
     }
+
+    /// Move selection to the next repository or worktree whose live session
+    /// reports an attention state (`Blocked`, `Error`, or `Done`), wrapping
+    /// around the list and expanding collapsed worktrees when needed.
+    pub fn jump_next_attention(&mut self) -> Option<Action> {
+        #[derive(Clone, Copy)]
+        enum AttentionTarget {
+            Repo(usize),
+            Worktree(usize, usize),
+            CollapsedWorktree(usize, usize),
+        }
+
+        self.ensure_display_rows();
+        let mut candidates: Vec<((usize, usize), AttentionTarget)> = Vec::new();
+        for (di, row) in self.display_rows.iter().enumerate() {
+            match *row {
+                DisplayRow::Repo(ri) => {
+                    let entry = &self.repos[ri];
+                    if crate::session::liveness::live_summary(&entry.path, &self.live_panes)
+                        .is_some_and(|summary| summary.needs_attention())
+                    {
+                        candidates.push(((di, 0), AttentionTarget::Repo(ri)));
+                    }
+                    if !self.worktrees_expanded_path(&entry.path)
+                        && let Some(status) = &entry.status
+                    {
+                        for (wi, wt) in status.worktree_info.iter().enumerate() {
+                            if crate::session::liveness::live_summary(&wt.path, &self.live_panes)
+                                .is_some_and(|summary| summary.needs_attention())
+                            {
+                                candidates.push((
+                                    (di, wi + 1),
+                                    AttentionTarget::CollapsedWorktree(ri, wi),
+                                ));
+                            }
+                        }
+                    }
+                }
+                DisplayRow::Worktree(ri, wi) => {
+                    if let Some(wt) = self.repos[ri]
+                        .status
+                        .as_ref()
+                        .and_then(|status| status.worktree_info.get(wi))
+                        && crate::session::liveness::live_summary(&wt.path, &self.live_panes)
+                            .is_some_and(|summary| summary.needs_attention())
+                    {
+                        candidates.push(((di, 0), AttentionTarget::Worktree(ri, wi)));
+                    }
+                }
+                DisplayRow::Submodule(..) | DisplayRow::Stash(..) => {}
+            }
+        }
+        if candidates.is_empty() {
+            return None;
+        }
+        let target = match self.state.selected() {
+            Some(current) => candidates
+                .iter()
+                .find(|(pos, _)| *pos > (current, 0))
+                .map(|(_, target)| *target)
+                .unwrap_or(candidates[0].1),
+            None => candidates[0].1,
+        };
+        let row_to_select = match target {
+            AttentionTarget::Repo(ri) => DisplayRow::Repo(ri),
+            AttentionTarget::Worktree(ri, wi) => DisplayRow::Worktree(ri, wi),
+            AttentionTarget::CollapsedWorktree(ri, wi) => {
+                let repo_path = self.repos[ri].path.clone();
+                self.expand_repo(&repo_path);
+                DisplayRow::Worktree(ri, wi)
+            }
+        };
+        let di = self
+            .display_rows
+            .iter()
+            .position(|row| *row == row_to_select)?;
+        self.manual_viewport = false;
+        self.state.select(Some(di));
+        self.emit_selection_action()
+    }
 }

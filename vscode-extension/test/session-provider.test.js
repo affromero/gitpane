@@ -11,6 +11,7 @@ function fixture() {
   let visible = true;
   let incarnation = 1;
   let sessions = ['main'];
+  let items;
   let listError;
   let gotoError;
   let duringList = () => {};
@@ -37,7 +38,7 @@ function fixture() {
       requests.push({ repoPath, kind });
       await duringList();
       if (listError) throw listError;
-      return { sessions };
+      return items === undefined ? { sessions } : { sessions, items };
     },
     async gotoSession(repoPath, kind, session, validateTarget) {
       await beforeDispatch();
@@ -52,7 +53,8 @@ function fixture() {
   return {
     root, repo, tree, provider, picks, requests, navigation, errors, information,
     setVisible(value) { visible = value; }, reopen() { incarnation++; },
-    setSessions(value) { sessions = value; },
+    setSessions(value) { sessions = value; items = undefined; },
+    setItems(value) { items = value; },
     setListError(value) { listError = value; },
     setGotoError(value) { gotoError = value; },
     onList(callback) { duringList = callback; },
@@ -194,4 +196,28 @@ test('missing sessions, malformed responses and backend errors remain visible', 
   await f.provider.open(f.repo);
   assert.match(f.errors[2], /session ended/i);
   assert.deepEqual(f.navigation, []);
+});
+
+test('uses sanitized rich session items when returned while dispatching the exact handle', async () => {
+  const f = fixture();
+  f.setSessions(['t17']);
+  f.setItems([{ id: 't17', label: 'claude-code [blocked]\n$(alert) · main / agent (t17)', state: 'blocked' }]);
+  f.picks.push(choices => choices.find(choice => choice.kind === 'herdr-app'));
+  f.picks.push(choices => {
+    assert.equal(choices[0].session, 't17');
+    assert.match(choices[0].label, /claude-code \[blocked\]/);
+    assert.equal(choices[0].label.includes('\n'), false);
+    assert.equal(choices[0].label.includes('$('), false);
+    return choices[0];
+  });
+  await f.provider.open(f.repo);
+  assert.deepEqual(f.navigation, [{ repoPath: f.root, kind: 'herdr-app', session: 't17' }]);
+  assert.deepEqual(f.errors, []);
+
+  // Mismatched items array is rejected cleanly.
+  f.setSessions(['t17']);
+  f.setItems([{ id: 'other', label: 'bad' }]);
+  f.picks.push(choices => choices.find(choice => choice.kind === 'herdr-app'));
+  await f.provider.open(f.repo);
+  assert.match(f.errors[0], /invalid session list/i);
 });
