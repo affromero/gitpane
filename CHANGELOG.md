@@ -13,6 +13,7 @@ All notable changes to gitpane are documented here.
 
 ### Fixed
 - Eliminate submodule validation worker-cap contention (`Too many submodule checks are running. Try again.`) and related cancellation, throttling, and refresh races in the VS Code extension. ([#316](https://github.com/affromero/gitpane/pull/316), closes [#315](https://github.com/affromero/gitpane/issues/315))
+- Enable `vendored-libgit2` on `git2` so release and CI binaries statically link pinned `libgit2` instead of dynamically linking a host Homebrew library. ([#321](https://github.com/affromero/gitpane/pull/321), closes [#320](https://github.com/affromero/gitpane/issues/320))
 
 ### Changed
 - Update `serde`, `serde_core`, and `serde_derive` from yanked 1.0.229 to 1.0.230 in `Cargo.lock`. ([#316](https://github.com/affromero/gitpane/pull/316))
