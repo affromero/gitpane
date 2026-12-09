@@ -419,6 +419,24 @@ fn test_goto_config_parse_overrides_default() {
 }
 
 #[test]
+fn test_session_config_defaults_and_override() {
+    let default_cfg: Config = toml::from_str("").unwrap();
+    assert_eq!(default_cfg.session.backend, "auto");
+    assert!(!default_cfg.session.emit_osc7501);
+
+    let custom: Config = toml::from_str(
+        r#"
+        [session]
+        backend = "tmux"
+        emit_osc7501 = true
+        "#,
+    )
+    .unwrap();
+    assert_eq!(custom.session.backend, "tmux");
+    assert!(custom.session.emit_osc7501);
+}
+
+#[test]
 fn test_worktree_dir_tilde_expanded() {
     if let Some(home) = home_dir() {
         let mut config = Config::default();

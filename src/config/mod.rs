@@ -65,6 +65,8 @@ pub(crate) struct Config {
     #[serde(default)]
     pub herdr: HerdrConfig,
     #[serde(default)]
+    pub session: SessionConfig,
+    #[serde(default)]
     pub goto: GotoConfig,
     /// User-defined keybindings. Each binds a single key to a templated shell
     /// command run against the selected repo/worktree. See [`Keybinding`].
@@ -292,6 +294,21 @@ pub(crate) struct GotoConfig {
     /// `{session}` substituted per token.
     #[serde(default = "default_goto_command")]
     pub command: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct SessionConfig {
+    /// Multiplexer backend selection: `"auto"` (default) detects the running
+    /// host from the environment, `"none"` disables multiplexer integration,
+    /// or name a specific backend (`"tmux"`, `"herdr"`, `"herdr-core"`,
+    /// `"herdr-app"`, etc.) to pin it in nested setups.
+    #[serde(default = "default_session_backend")]
+    pub backend: String,
+    /// Emit OSC 7501 program status escape sequences while explicit git
+    /// operations (`push`, `pull`, `rebase`, `commit`, worktree ops) run.
+    /// Opt-in so a passive dashboard never spams multiplexer attention inboxes.
+    #[serde(default)]
+    pub emit_osc7501: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

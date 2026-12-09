@@ -79,7 +79,7 @@ fn liveness_preserves_other_terminals_when_a_pane_closes_during_scan() {
     assert_eq!(
         sessions
             .iter()
-            .map(|(address, _)| address.as_str())
+            .map(|pane| pane.handle.as_str())
             .collect::<Vec<_>>(),
         ["t1", "t3", "t4"]
     );
@@ -539,7 +539,10 @@ fn official_backend_uses_displayed_membership_and_explicit_targets() {
         );
         let sessions = pane_sessions().unwrap();
         assert_eq!(
-            sessions,
+            sessions
+                .iter()
+                .map(|p| (p.handle.clone(), p.cwd.clone()))
+                .collect::<Vec<_>>(),
             vec![
                 ("t1".into(), PathBuf::from("/foreground")),
                 ("t2".into(), PathBuf::from("/launch")),
@@ -635,15 +638,13 @@ esac
         ("visible", "t1"),
     ] {
         let mut command = Command::new(std::env::current_exe().unwrap());
+        crate::session::backends::clear_mux_env(&mut command);
         command
             .args(["--exact", "session::herdr_app::tests::official_backend_uses_displayed_membership_and_explicit_targets", "--nocapture"])
             .env(CHILD, mode).env("HC_TERMINAL_ID", address)
             .env("GITPANE_DESKTOP_TEST_ROOT", root)
             .env("GITPANE_DESKTOP_TEST_REFUSED", std::io::Error::from_raw_os_error(libc::ECONNREFUSED).to_string())
-            .env("PATH", if mode.starts_with("missing-cli") { &empty_path } else { root })
-            .env_remove("HERDR_ENV").env_remove("HERDR_PANE_ID")
-            .env_remove("HERDR_TAB_ID").env_remove("HERDR_WORKSPACE_ID")
-            .env_remove("TMUX").env_remove("TMUX_PANE");
+            .env("PATH", if mode.starts_with("missing-cli") { &empty_path } else { root });
         if mode.ends_with("-tmux") {
             command.env("TMUX", "/test/tmux,1,0").env("TMUX_PANE", "%1");
         } else if mode.ends_with("-legacy") {

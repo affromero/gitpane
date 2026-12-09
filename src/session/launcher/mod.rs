@@ -26,11 +26,14 @@ pub(crate) fn integrated_shell_script(
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Placement {
     /// The command itself is the full launcher, run detached as argv (no shell).
-    /// An empty command opens a tmux pane (a shell) when inside tmux.
+    /// An empty command opens a multiplexer pane (a shell) when inside one.
     Command,
-    /// Wrap the command in `tmux <flags> -c <dir> sh -c <cmd>`. `flags[0]` is
-    /// `split-window` or `new-window`; the rest are tmux flags (`-h`, `-t`, …).
+    /// Wrap the command in a pane split or new tab (`split-window` / `new-window`
+    /// plus optional direction/target flags). Neutral aliases (`split-right`,
+    /// `split-down`, `new-tab`) normalize into this canonical shape.
     Tmux(Vec<String>),
+    /// Create a new top-level session or workspace (`new-session` / `new-workspace`).
+    NewSession,
     /// Suspend gitpane and run the command in the current terminal.
     Inline,
     /// Ask interactively where to place it.
@@ -114,11 +117,52 @@ fn substitute_argv(template: &str, dir: &str, base: Option<&str>) -> Vec<String>
         .collect()
 }
 
-/// Parse a placement string. `command`/`inline`/`ask` are keywords; anything
-/// else must start with `split-window` or `new-window` (the rest are tmux
-/// flags). Returns the error message for an unrecognized placement.
+/// Translate neutral placement aliases into canonical placement strings so
+/// config, TUI planning, and VS Code bridge validation all accept the same
+/// backend-agnostic vocabulary alongside existing tmux-shaped placements.
+///
+/// - `split-right [flags...]` -> `split-window -h [flags...]`
+/// - `split-down [flags...]` -> `split-window -v [flags...]`
+/// - `new-tab [flags...]` -> `new-window [flags...]`
+/// - `new-workspace` -> `new-session`
+pub(crate) fn normalize_placement_str(s: &str) -> String {
+    let trimmed = s.trim();
+    let mut parts = trimmed.split_whitespace();
+    let Some(head) = parts.next() else {
+        return String::new();
+    };
+    let rest: Vec<&str> = parts.collect();
+    let mapped = match head {
+        "split-right" => Some("split-window -h"),
+        "split-down" => Some("split-window -v"),
+        "new-tab" => Some("new-window"),
+        "new-workspace" => Some("new-session"),
+        _ => None,
+    };
+    match mapped {
+        Some(prefix) if rest.is_empty() => prefix.to_string(),
+        Some(prefix) => format!("{prefix} {}", rest.join(" ")),
+        None => trimmed.to_string(),
+    }
+}
+
+/// Whether `s` names a multiplexer placement (split, tab/window, or session/workspace).
+pub(crate) fn is_multiplexer_placement(s: &str) -> bool {
+    let normalized = normalize_placement_str(s);
+    matches!(
+        normalized.split_whitespace().next(),
+        Some("split-window" | "new-window" | "new-session")
+    )
+}
+
+/// Parse a placement string. `command`/`inline`/`ask` are keywords; neutral
+/// aliases (`split-right`/`split-down`/`new-tab`/`new-workspace`) normalize to
+/// canonical placements; anything else must start with `split-window`,
+/// `new-window`, or `new-session`. Returns the error message for an unrecognized
+/// placement.
 fn parse_placement(s: &str) -> Result<Placement, String> {
-    let s = s.trim();
+    let normalized = normalize_placement_str(s);
+    let s = normalized.as_str();
     match s {
         "command" => Ok(Placement::Command),
         "inline" => Ok(Placement::Inline),
@@ -126,6 +170,15 @@ fn parse_placement(s: &str) -> Result<Placement, String> {
         _ => {
             let tokens: Vec<String> = s.split_whitespace().map(String::from).collect();
             match tokens.first().map(String::as_str) {
+                Some("new-session") => {
+                    if tokens.len() > 1 {
+                        Err(format!(
+                            "placement '{s}' takes no flags; use bare new-session or new-workspace"
+                        ))
+                    } else {
+                        Ok(Placement::NewSession)
+                    }
+                }
                 Some("split-window") | Some("new-window") => {
                     // tmux parses `;` as a command separator, so a placement like
                     // "split-window ; kill-server" would chain extra tmux
@@ -139,11 +192,28 @@ fn parse_placement(s: &str) -> Result<Placement, String> {
                     }
                 }
                 _ => Err(format!(
-                    "invalid placement '{s}'; use command, inline, ask, or split-window/new-window with flags"
+                    "invalid placement '{s}'; use command, inline, ask, split-right, split-down, new-tab, new-workspace, or split-window/new-window with flags"
                 )),
             }
         }
     }
+}
+
+/// `tmux new-session -d -c <dir> [sh -c <cmd>]` as separate argv.
+fn build_tmux_new_session_argv(dir: &str, cmd: Option<&str>) -> Vec<String> {
+    let mut argv = vec![
+        "tmux".to_string(),
+        "new-session".to_string(),
+        "-d".to_string(),
+        "-c".to_string(),
+        dir.to_string(),
+    ];
+    if let Some(c) = cmd {
+        argv.push("sh".to_string());
+        argv.push("-c".to_string());
+        argv.push(c.to_string());
+    }
+    argv
 }
 
 /// `tmux <flags> -c <dir> [sh -c <cmd>]` as separate argv (no double parsing).
@@ -289,6 +359,29 @@ fn plan_with_target_inner(
                 } else {
                     LaunchPlan::Error(
                         "run gitpane inside tmux, herdr or herdr-core for this placement".into(),
+                    )
+                }
+            }
+        },
+        Placement::NewSession => match mux {
+            Multiplexer::Tmux => {
+                LaunchPlan::Spawn(build_tmux_new_session_argv(dir, shell.as_deref()))
+            }
+            Multiplexer::HerdrApp => desktop_plan("new-session", dir, shell.as_deref()),
+            Multiplexer::Herdr => LaunchPlan::Error(
+                "legacy herdr does not support new-workspace placement; use new-tab or split-right"
+                    .into(),
+            ),
+            Multiplexer::HerdrCore => LaunchPlan::Error(
+                "Herdr Core does not create spaces; use new-tab to open a tab in this space".into(),
+            ),
+            Multiplexer::None => {
+                if let Some(s) = shell {
+                    LaunchPlan::Inline(s)
+                } else {
+                    LaunchPlan::Error(
+                        "run gitpane inside a supported multiplexer for new-workspace placement"
+                            .into(),
                     )
                 }
             }

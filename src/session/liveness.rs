@@ -5,6 +5,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::backends::{
+    LivePane, LiveSummary, canonicalize_checked_panes, canonicalize_panes_best_effort, simple_panes,
+};
+
 static WORKER_CANCELLED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn worker_cancelled() -> bool {
@@ -47,22 +51,8 @@ fn cancellation_error() -> std::io::Error {
 #[path = "liveness_worker_tests.rs"]
 mod worker_tests;
 
-fn canonicalize_checked_panes(
-    panes: Vec<(String, PathBuf)>,
-) -> color_eyre::Result<Vec<(String, PathBuf)>> {
-    panes
-        .into_iter()
-        .map(|(name, cwd)| {
-            let cwd = cwd
-                .canonicalize()
-                .map_err(|_| color_eyre::eyre::eyre!("Cannot resolve a session directory"))?;
-            Ok((name, cwd))
-        })
-        .collect()
-}
-
 /// Probe the selected host multiplexer without hiding process or parse errors.
-pub(crate) fn checked_pane_sessions(kind: &str) -> color_eyre::Result<Vec<(String, PathBuf)>> {
+pub(crate) fn checked_pane_sessions(kind: &str) -> color_eyre::Result<Vec<LivePane>> {
     if kind == "herdr-core" {
         return canonicalize_checked_panes(
             super::herdr_core::pane_sessions()
@@ -81,7 +71,7 @@ pub(crate) fn checked_pane_sessions(kind: &str) -> color_eyre::Result<Vec<(Strin
 fn checked_pane_sessions_with(
     kind: &str,
     mut command: std::process::Command,
-) -> color_eyre::Result<Vec<(String, PathBuf)>> {
+) -> color_eyre::Result<Vec<LivePane>> {
     match kind {
         "tmux" => {
             command.args([
@@ -109,9 +99,9 @@ fn checked_pane_sessions_with(
         if parsed.len() != text.lines().filter(|line| !line.is_empty()).count() {
             return Err(color_eyre::eyre::eyre!("invalid tmux session output"));
         }
-        parsed
+        simple_panes(parsed)
     } else {
-        parse_herdr_panes(text).map_err(|message| color_eyre::eyre::eyre!(message))?
+        simple_panes(parse_herdr_panes(text).map_err(|message| color_eyre::eyre::eyre!(message))?)
     };
     canonicalize_checked_panes(panes)
 }
@@ -340,9 +330,9 @@ pub(crate) fn bounded_output(
     ))
 }
 
-/// `(session_name, pane_cwd)` for every tmux pane across all sessions, via a
-/// single `tmux list-panes -a` call. Empty when tmux is absent or errors.
-pub(crate) fn tmux_pane_sessions() -> Vec<(String, PathBuf)> {
+/// Live tmux panes across all sessions, via a single `tmux list-panes -a`
+/// call. Empty when tmux is absent or errors.
+pub(crate) fn tmux_pane_sessions() -> Vec<LivePane> {
     let mut command = std::process::Command::new("tmux");
     command.args([
         "list-panes",
@@ -352,16 +342,9 @@ pub(crate) fn tmux_pane_sessions() -> Vec<(String, PathBuf)> {
     ]);
     let output = probe_output(&mut command, std::time::Duration::from_secs(5));
     match output {
-        Ok(o) if o.status.success() => parse_pane_sessions(&String::from_utf8_lossy(&o.stdout))
-            .into_iter()
-            // Canonicalize each pane cwd so it matches the canonicalized repo /
-            // worktree paths even through symlinks (e.g. macOS /tmp ->
-            // /private/tmp). Fall back to the raw path if it no longer exists.
-            .map(|(s, p)| {
-                let canon = p.canonicalize().unwrap_or(p);
-                (s, canon)
-            })
-            .collect(),
+        Ok(o) if o.status.success() => canonicalize_panes_best_effort(simple_panes(
+            parse_pane_sessions(&String::from_utf8_lossy(&o.stdout)),
+        )),
         Ok(o) => {
             rate_limited_debug(|| {
                 format!(
@@ -419,25 +402,17 @@ fn parse_pane_sessions(output: &str) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-/// Probe herdr panes: `(tab_id, pane_cwd)` for every pane that reports a cwd.
-/// The tab id is the handle herdr's attach (`herdr tab focus`) takes, the herdr
-/// analog of a tmux session name. Prefers `foreground_cwd` (what a running
-/// agent is actually working in) over the pane's label cwd. Empty when herdr
-/// is absent or errors.
-pub(crate) fn herdr_live_panes() -> Vec<(String, PathBuf)> {
+/// Probe herdr panes: every pane that reports a cwd, keyed by `tab_id` (the
+/// handle `herdr tab focus` takes). Prefers `foreground_cwd` over the pane's
+/// label cwd. Empty when herdr is absent or errors.
+pub(crate) fn herdr_live_panes() -> Vec<LivePane> {
     let mut command = std::process::Command::new("herdr");
     command.args(["pane", "list"]);
     let output = probe_output(&mut command, std::time::Duration::from_secs(5));
     match output {
         Ok(o) if o.status.success() => {
             match parse_herdr_panes(&String::from_utf8_lossy(&o.stdout)) {
-                Ok(panes) => panes
-                    .into_iter()
-                    .map(|(s, p)| {
-                        let canon = p.canonicalize().unwrap_or(p);
-                        (s, canon)
-                    })
-                    .collect(),
+                Ok(panes) => canonicalize_panes_best_effort(simple_panes(panes)),
                 Err(e) => {
                     rate_limited_debug(|| format!("herdr pane list parse failed: {e}"));
                     Vec::new()
@@ -504,33 +479,49 @@ fn parse_herdr_panes(output: &str) -> Result<Vec<(String, PathBuf)>, String> {
 }
 
 /// Official desktop terminals, keyed by HC address for `agent.focus`.
-pub(crate) fn herdr_app_live_panes() -> Result<Vec<(String, PathBuf)>, String> {
-    Ok(super::herdr_app::pane_sessions()?
-        .into_iter()
-        .map(|(terminal, cwd)| {
-            let cwd = cwd.canonicalize().unwrap_or(cwd);
-            (terminal, cwd)
-        })
-        .collect())
+pub(crate) fn herdr_app_live_panes() -> Result<Vec<LivePane>, String> {
+    Ok(canonicalize_panes_best_effort(
+        super::herdr_app::pane_sessions()?,
+    ))
 }
 
-/// Sorted, unique session names that have a pane cwd'd at or below `path` (the
-/// repo/worktree is "live" in those sessions). Empty when none.
-pub(crate) fn live_sessions(path: &Path, panes: &[(String, PathBuf)]) -> Vec<String> {
-    let mut names: Vec<String> = panes
+/// Unique panes matching `path` (cwd at or below `path`), sorted by handle.
+/// When multiple panes share one handle (e.g. two tmux panes in the same
+/// session), keeps the entry with the highest-priority agent status.
+pub(crate) fn live_panes_for<'a>(path: &Path, panes: &'a [LivePane]) -> Vec<&'a LivePane> {
+    let mut matching: Vec<&'a LivePane> = panes
         .iter()
-        .filter(|(_, p)| p.starts_with(path))
-        .map(|(s, _)| s.clone())
+        .filter(|pane| pane.cwd.starts_with(path))
         .collect();
-    names.sort();
-    names.dedup();
-    names
+    matching.sort_by(|a, b| {
+        a.handle.cmp(&b.handle).then_with(|| {
+            let pa = a.status.as_ref().map_or(0, |s| s.state.priority());
+            let pb = b.status.as_ref().map_or(0, |s| s.state.priority());
+            pb.cmp(&pa)
+        })
+    });
+    matching.dedup_by(|a, b| a.handle == b.handle);
+    matching
 }
 
-/// Whether `path` has any live session (a pane cwd'd at or below it). Used
-/// for the bare `◉` row marker; the session names go in the context menu.
-pub(crate) fn is_live(path: &Path, panes: &[(String, PathBuf)]) -> bool {
-    panes.iter().any(|(_, p)| p.starts_with(path))
+/// Sorted, unique session handles that have a pane cwd'd at or below `path`.
+/// Empty when none.
+pub(crate) fn live_sessions(path: &Path, panes: &[LivePane]) -> Vec<String> {
+    live_panes_for(path, panes)
+        .into_iter()
+        .map(|pane| pane.handle.clone())
+        .collect()
+}
+
+/// Aggregated live/agent summary for `path`, or `None` when no live pane sits
+/// at or below `path`.
+pub(crate) fn live_summary(path: &Path, panes: &[LivePane]) -> Option<LiveSummary> {
+    LiveSummary::from_panes(panes.iter().filter(|pane| pane.cwd.starts_with(path)))
+}
+
+/// Whether `path` has any live session (a pane cwd'd at or below it).
+pub(crate) fn is_live(path: &Path, panes: &[LivePane]) -> bool {
+    panes.iter().any(|pane| pane.cwd.starts_with(path))
 }
 
 #[cfg(test)]
@@ -548,7 +539,10 @@ mod tests {
             .args(["-c", "printf '%s\\t%s\\n' \"$1\" session", "probe"])
             .arg(&cwd);
         let panes = checked_pane_sessions_with("tmux", command).unwrap();
-        assert_eq!(panes, vec![("session".into(), cwd.canonicalize().unwrap())]);
+        assert_eq!(
+            panes,
+            vec![LivePane::simple("session", cwd.canonicalize().unwrap())]
+        );
         let mut command = std::process::Command::new("sh");
         command.args(["-c", "printf 'host failed' >&2; exit 1"]);
         let error = checked_pane_sessions_with("tmux", command).unwrap_err();
@@ -616,9 +610,9 @@ mod tests {
         }
     }
 
-    fn panes(ps: &[(&str, &str)]) -> Vec<(String, PathBuf)> {
+    fn panes(ps: &[(&str, &str)]) -> Vec<LivePane> {
         ps.iter()
-            .map(|(s, p)| (s.to_string(), PathBuf::from(p)))
+            .map(|(s, p)| LivePane::simple(*s, PathBuf::from(p)))
             .collect()
     }
 

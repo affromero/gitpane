@@ -233,6 +233,7 @@ impl Default for Config {
             review: ReviewConfig::default(),
             worktree: WorktreeConfig::default(),
             herdr: HerdrConfig::default(),
+            session: SessionConfig::default(),
             goto: GotoConfig::default(),
             keybindings: Vec::new(),
             theme_name: default_theme_name(),
@@ -255,6 +256,19 @@ pub(super) fn default_forward_right_click() -> bool {
 
 pub(super) fn default_sync_repos() -> bool {
     true
+}
+
+pub(super) fn default_session_backend() -> String {
+    "auto".to_string()
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            backend: default_session_backend(),
+            emit_osc7501: false,
+        }
+    }
 }
 
 impl Default for HerdrConfig {

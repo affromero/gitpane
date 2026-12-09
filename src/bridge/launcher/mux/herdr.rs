@@ -54,7 +54,14 @@ pub(super) fn herdr_choices(action: &Action, identity: &str) -> Result<Vec<Choic
     })?;
     let socket = socket_identity(&socket_path)?;
     let inherited = std::env::var("HERDR_PANE_ID").ok();
-    let configured = requested_target(&action.placement)?;
+    let normalized = crate::session::launcher::normalize_placement_str(&action.placement);
+    if normalized == "new-session" {
+        return Err(error(
+            "unsupported_placement",
+            "Legacy herdr does not support new-workspace placement; use new-tab or split-right.",
+        ));
+    }
+    let configured = requested_target(&normalized)?;
     let target = configured.or(inherited.as_deref()).ok_or_else(|| {
         error(
             "unsupported_placement",
@@ -117,28 +124,27 @@ pub(super) fn herdr_choices(action: &Action, identity: &str) -> Result<Vec<Choic
         ));
     }
     let context = format!("{socket}\0{target}\0{terminal}\0{workspace}");
-    let existing_terminals =
-        if action.placement.trim() == "ask" || action.placement.trim() == "new-window" {
-            panes
-                .iter()
-                .map(|pane| {
-                    pane.get("terminal_id")
-                        .and_then(Value::as_str)
-                        .filter(|value| !value.is_empty())
-                        .map(str::to_owned)
-                        .ok_or_else(|| {
-                            error(
-                                "unsupported_placement",
-                                "Herdr did not provide stable terminal identities.",
-                            )
-                        })
-                })
-                .collect::<Result<Vec<_>, _>>()?
-        } else {
-            Vec::new()
-        };
+    let existing_terminals = if normalized == "ask" || normalized == "new-window" {
+        panes
+            .iter()
+            .map(|pane| {
+                pane.get("terminal_id")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        error(
+                            "unsupported_placement",
+                            "Herdr did not provide stable terminal identities.",
+                        )
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
     let mut result = Vec::new();
-    if action.placement.trim() == "ask" {
+    if normalized == "ask" {
         add_choice(
             &mut result,
             identity,
@@ -174,11 +180,11 @@ pub(super) fn herdr_choices(action: &Action, identity: &str) -> Result<Vec<Choic
             );
         }
     } else {
-        let is_new_tab = action.placement.trim() == "new-window";
+        let is_new_tab = normalized == "new-window";
         let placement = if configured.is_some() || is_new_tab {
-            action.placement.clone()
+            normalized.clone()
         } else {
-            format!("{} -t {target}", action.placement)
+            format!("{normalized} -t {target}")
         };
         add_choice(
             &mut result,

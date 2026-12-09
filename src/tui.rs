@@ -52,6 +52,7 @@ pub(crate) struct Tui {
     /// Input-idle time before a visible pane stops polling.
     doze_after: Duration,
     mouse: bool,
+    mux: crate::session::env::Multiplexer,
 }
 
 impl Tui {
@@ -73,7 +74,13 @@ impl Tui {
             sleep_when_hidden: true,
             doze_after: Duration::from_secs(120),
             mouse: false,
+            mux: crate::session::env::Multiplexer::None,
         })
+    }
+
+    pub fn mux(mut self, mux: crate::session::env::Multiplexer) -> Self {
+        self.mux = mux;
+        self
     }
 
     pub fn mouse(mut self, mouse: bool) -> Self {
@@ -242,8 +249,8 @@ impl Tui {
         let poll_local = self.poll_local_interval;
         let poll_fetch = self.poll_fetch_interval;
         let doze_after = self.doze_after;
-        let probe_pane = self
-            .sleep_when_hidden
+        let probe_pane = (self.sleep_when_hidden
+            && self.mux == crate::session::env::Multiplexer::Tmux)
             .then(|| std::env::var("TMUX_PANE").ok())
             .flatten();
         // Outside tmux (herdr, plain terminals) there is no pane to probe, so
@@ -323,14 +330,15 @@ impl Tui {
                     Some(Ok(event)) = crossterm_event => {
                         // Any deliberate user event counts as presence for
                         // the non-tmux idle probe (no-op when not wired);
-                        // only plain cursor moves are excluded as noise. The
-                        // peek borrows, so the match below still moves the
-                        // event (Paste forwards its text without a clone).
+                        // plain cursor moves and losing focus are excluded.
                         if let Some(tx) = &input_tx
                             && !matches!(
                                 &event,
-                                CrosstermEvent::Mouse(m)
-                                    if m.kind == crossterm::event::MouseEventKind::Moved
+                                CrosstermEvent::FocusLost
+                                    | CrosstermEvent::Mouse(crossterm::event::MouseEvent {
+                                        kind: crossterm::event::MouseEventKind::Moved,
+                                        ..
+                                    })
                             )
                         {
                             let _ = tx.send(());

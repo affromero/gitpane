@@ -99,7 +99,7 @@ fn explicit_backend_works_without_a_host_environment_and_honors_preference() {
         || panic!("explicit backend should not inspect the environment"),
         |kind| {
             assert_eq!(kind, "tmux");
-            Ok(vec![("session".into(), root.clone())])
+            Ok(vec![LivePane::simple("session", root.clone())])
         },
     )
     .unwrap();
@@ -155,7 +155,7 @@ fn liveness_matches_nested_panes_and_linked_worktrees() {
         || Ok(Multiplexer::Tmux),
         |kind| {
             assert_eq!(kind, "tmux");
-            Ok(vec![("session".into(), linked.join("nested"))])
+            Ok(vec![LivePane::simple("session", linked.join("nested"))])
         },
     )
     .unwrap();
@@ -296,7 +296,7 @@ fn official_desktop_backend_is_deserializable_and_auto_detectable() {
             },
             |kind| {
                 assert_eq!(kind, "herdr-app");
-                Ok(vec![("t7".into(), root.clone())])
+                Ok(vec![LivePane::simple("t7", root.clone())])
             },
         )
         .unwrap();

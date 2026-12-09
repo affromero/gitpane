@@ -307,9 +307,9 @@ fn graph_status_changed(
 
 impl App {
     pub fn new(config: Config) -> color_eyre::Result<Self> {
-        let mux = crate::session::env::Multiplexer::detect().map_err(|error| {
-            color_eyre::eyre::eyre!("Could not detect Herdr desktop session: {error}")
-        })?;
+        let mux = crate::session::env::Multiplexer::resolve(&config.session.backend).map_err(
+            |error| color_eyre::eyre::eyre!("Could not resolve session backend: {error}"),
+        )?;
         let repo_paths = scanner::discover_repos(&config);
         let (action_tx, action_rx) = mpsc::unbounded_channel();
         let theme = Arc::new(config.theme.clone());
@@ -668,6 +668,7 @@ impl App {
     pub async fn run(&mut self) -> Result<()> {
         let mut tui = Tui::new()?
             .mouse(true)
+            .mux(self.mux)
             .poll_local_interval(std::time::Duration::from_secs(
                 self.config.watch.poll_local_secs,
             ))

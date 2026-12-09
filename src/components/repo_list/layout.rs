@@ -202,7 +202,7 @@ impl RowLayout {
 #[cfg(test)]
 pub(super) fn row_layout(
     repos: &[RepoEntry],
-    live_panes: &[(String, PathBuf)],
+    live_panes: &[crate::session::backends::LivePane],
     inner_width: u16,
     submodule_counts: &std::collections::HashMap<PathBuf, usize>,
 ) -> RowLayout {
@@ -217,7 +217,7 @@ pub(super) fn row_layout(
 pub(super) fn row_layout_with_nested(
     repos: &[RepoEntry],
     is_nested: &[bool],
-    live_panes: &[(String, PathBuf)],
+    live_panes: &[crate::session::backends::LivePane],
     inner_width: u16,
     submodule_counts: &std::collections::HashMap<PathBuf, usize>,
 ) -> RowLayout {

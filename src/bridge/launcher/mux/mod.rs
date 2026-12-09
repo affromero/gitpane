@@ -174,12 +174,7 @@ fn collect(action: &Action, identity: &str, backend: &str) -> Result<Vec<Choice>
             "A review base is not available for this launcher.",
         ));
     }
-    if action.placement.trim() != "ask"
-        && !matches!(
-            action.placement.split_whitespace().next(),
-            Some("split-window" | "new-window")
-        )
-    {
+    if action.placement.trim() != "ask" && !launcher::is_multiplexer_placement(&action.placement) {
         return Err(error(
             "unsupported_placement",
             "This launcher does not use a multiplexer placement.",
@@ -301,13 +296,9 @@ pub(in crate::bridge) fn execute(
         .iter()
         .find(|choice| choice.id == input.choice && choice.token == input.context_token)
         .ok_or_else(stale)?;
-    let mux = match input.backend.as_str() {
-        "tmux" => Multiplexer::Tmux,
-        "herdr" => Multiplexer::Herdr,
-        "herdr-core" => Multiplexer::HerdrCore,
-        "herdr-app" => Multiplexer::HerdrApp,
-        _ => return Err(error("invalid_request", "Unknown multiplexer backend.")),
-    };
+    let mux = Multiplexer::from_name(&input.backend)
+        .filter(|m| *m != Multiplexer::None)
+        .ok_or_else(|| error("invalid_request", "Unknown multiplexer backend."))?;
     let path = repo
         .to_str()
         .ok_or_else(|| error("invalid_request", "Repository path is not valid UTF-8."))?;

@@ -1,5 +1,7 @@
 'use strict';
 
+const { backendItems } = require('./session-backends');
+
 function label(value) {
   const text = value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ')
     .replace(/\$\(/g, '＄(').trim();
@@ -32,9 +34,7 @@ class SessionProvider {
     const currentGuard = () => guard() && this.tree.isCurrentRepository(repo, token);
     try {
       this.requireCurrent(repo, generation, currentGuard);
-      const backends = [{ label: 'tmux', kind: 'tmux' }, { label: 'herdr (legacy)', kind: 'herdr' },
-        { label: 'Herdr core', kind: 'herdr-core' },
-        { label: 'Herdr desktop', kind: 'herdr-app' }];
+      const backends = backendItems();
       const selectedBackend = await this.vscode.window.showQuickPick(backends, { placeHolder: 'Choose a session type' });
       this.requireCurrent(repo, generation, currentGuard);
       if (!selectedBackend || !backends.includes(selectedBackend)) return;

@@ -5,6 +5,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { BridgeError } = require('./bridge-client');
 const { visibleRepository } = require('./model');
+const { isBackendId } = require('./session-backends');
 const { UTF8_DECODER, isAnyCaseOidHex, isSha256Hex } = require('./shared');
 
 const MAX_LINE_BYTES = 1024 * 1024;
@@ -14,12 +15,12 @@ function normalizeAction(method, params) {
   if (!params || typeof params.repo !== 'string' || !path.isAbsolute(params.repo)) {
     throw new BridgeError('invalid_request', 'A repository is required.');
   }
-  if (method === 'session_goto' && ['tmux', 'herdr', 'herdr-core', 'herdr-app'].includes(params.backend) &&
+  if (method === 'session_goto' && isBackendId(params.backend) &&
     typeof params.session === 'string' && params.session.length > 0) {
     return { repo: params.repo, backend: params.backend, session: params.session };
   }
   if (method === 'launcher_execute') {
-    if (!['tmux', 'herdr', 'herdr-core', 'herdr-app'].includes(params.backend) ||
+    if (!isBackendId(params.backend) ||
       typeof params.id !== 'string' || !params.id || params.id.includes('\0') ||
       !isSha256Hex(params.fingerprint) ||
       !isSha256Hex(params.expected_repo_identity) ||

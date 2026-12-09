@@ -85,9 +85,9 @@ pub(crate) enum Action {
         repo: std::path::PathBuf,
         worktree_path: std::path::PathBuf,
     },
-    /// `(session, pane_cwd)` from the latest liveness probe; repos/worktrees
-    /// whose path contains a pane cwd are marked live with that session's name.
-    LiveSessionsLoaded(Result<Vec<(String, std::path::PathBuf)>, String>),
+    /// Live panes from the latest liveness probe; repos/worktrees whose path
+    /// contains a pane cwd are marked live with its session/agent state.
+    LiveSessionsLoaded(Result<Vec<crate::session::backends::LivePane>, String>),
     /// Result of the background Herdr desktop placement query.
     PlacementChoicesLoaded {
         generation: u64,

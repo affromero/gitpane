@@ -1,9 +1,4 @@
-use ratatui::{
-    layout::Rect,
-    style::Style,
-    text::{Line, Span},
-    widgets::{ListItem, ListState},
-};
+use ratatui::{layout::Rect, widgets::ListState};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,9 +7,11 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::action::Action;
 use crate::git::status::RepoStatus;
 use crate::repo_id::RepoId;
+use crate::session::backends::LivePane;
 use crate::theme::Theme;
 
 mod hierarchy;
+mod item;
 mod layout;
 mod render;
 #[cfg(test)]
@@ -137,9 +134,9 @@ pub(crate) struct RepoList {
     expand_worktrees: bool,
     /// Which repos have their stash list expanded
     expanded_stashes: HashSet<RepoId>,
-    /// `(session, pane_cwd)` from the liveness probe; a repo/worktree whose path
-    /// contains a pane cwd is "live" in that session.
-    live_panes: Vec<(String, PathBuf)>,
+    /// Live panes from the liveness probe; a repo/worktree whose path contains
+    /// a pane cwd is "live" in that session.
+    live_panes: Vec<LivePane>,
     /// Computed mapping from visual row → data
     display_rows: Vec<DisplayRow>,
     /// Precomputed nesting flag parallel to `repos`, updated alongside `display_rows`.
@@ -543,13 +540,13 @@ impl RepoList {
         None
     }
 
-    /// The tmux pane sessions from the latest liveness probe.
-    pub fn live_panes(&self) -> &[(String, PathBuf)] {
+    /// The live panes from the latest liveness probe.
+    pub fn live_panes(&self) -> &[LivePane] {
         &self.live_panes
     }
 
-    /// Replace the tmux pane sessions used to mark live repos/worktrees.
-    pub fn set_live_panes(&mut self, panes: Vec<(String, PathBuf)>) {
+    /// Replace the live panes used to mark live repos/worktrees.
+    pub fn set_live_panes(&mut self, panes: Vec<LivePane>) {
         self.live_panes = panes;
     }
 
@@ -821,145 +818,5 @@ impl RepoList {
         self.set_worktrees_expanded(&id, true);
         self.rebuild_display_rows();
         self.restore_selection(prev);
-    }
-
-    fn render_repo_item(
-        &self,
-        repo_idx: usize,
-        entry: &RepoEntry,
-        layout: &RowLayout,
-    ) -> ListItem<'static> {
-        let t = &self.theme.repo_list;
-        let mut spans = Vec::new();
-
-        if entry.git_op {
-            spans.push(Span::styled("~ ", Style::default().fg(t.git_op_marker)));
-        } else if entry.status.as_ref().map(|s| s.is_dirty).unwrap_or(false) {
-            spans.push(Span::styled("* ", Style::default().fg(t.dirty_marker)));
-        } else {
-            spans.push(Span::raw("  "));
-        }
-
-        let live = crate::session::liveness::is_live(&entry.path, &self.live_panes);
-
-        // Name column: packed left, ellipsized to the shared width. `x`
-        // tracks the current column so the aligned columns can fill up to
-        // their rails. Nested submodules draw a dim connector before the
-        // name; only the name ellipsizes, so the connector survives narrow
-        // panels. The connector width is part of the measured label
-        // (`row_label_with_nested` + `row_layout_with_nested`), keeping the
-        // rails aligned.
-        let (nested, label) = row_label_with_nested(self.is_repo_nested(repo_idx), entry);
-        let mut x = 2u16;
-        if nested {
-            let connector_w = NESTED_CONNECTOR.chars().count() as u16;
-            spans.push(Span::styled(
-                NESTED_CONNECTOR,
-                Style::default().fg(t.worktree_subtree_icon),
-            ));
-            x += connector_w;
-        }
-        let budget = (layout.name_col as usize).saturating_sub(if nested {
-            NESTED_CONNECTOR.chars().count() + NESTED_BADGE.chars().count()
-        } else {
-            0
-        });
-        let name = middle_ellipsize(label, budget);
-        x += name.chars().count() as u16;
-        let name_color = if nested {
-            self.theme.file_list.submodule_path
-        } else {
-            t.repo_name
-        };
-        spans.push(Span::styled(name, Style::default().fg(name_color)));
-        if nested {
-            spans.push(Span::styled(
-                NESTED_BADGE,
-                Style::default().fg(t.worktree_subtree_icon),
-            ));
-            x += NESTED_BADGE.chars().count() as u16;
-        }
-
-        // Status tail: this row's own indicators, packed tight — attention
-        // cells (the same segments `indicator_columns` hit-tests), then the
-        // liveness dot and file count. No space is reserved for absent ones.
-        let mut tail: Vec<(String, ratatui::style::Color)> = Vec::new();
-
-        if let Some(status) = entry.status.as_ref() {
-            // Branch column: always shown — a hidden branch reads as missing
-            // data — but dimmed on the default branch so only deviations
-            // carry color.
-            if layout.branch_col > 0 {
-                let fill = layout.branch_x().saturating_sub(x);
-                spans.push(Span::raw(" ".repeat(fill as usize)));
-                let branch = middle_ellipsize(&status.branch, layout.branch_col as usize);
-                let color = if is_default_branch(&status.branch) {
-                    t.branch_default
-                } else {
-                    t.branch
-                };
-                x += fill + branch.chars().count() as u16;
-                spans.push(Span::styled(branch, Style::default().fg(color)));
-            }
-
-            for (text, kind) in attention_cells(
-                status,
-                self.stashes_expanded_path(&entry.path),
-                self.worktrees_expanded_path(&entry.path),
-            ) {
-                let color = match kind {
-                    AttentionCell::Stash => t.stash,
-                    AttentionCell::Worktree => t.worktree_count,
-                    AttentionCell::Ahead => t.ahead,
-                    AttentionCell::Behind | AttentionCell::DefaultBranchLag => t.behind,
-                    AttentionCell::DirtySub => t.dirty_submodule,
-                    AttentionCell::UnpushedSub => t.unpushed_submodule,
-                    AttentionCell::FetchWarn => t.fetch_failed,
-                };
-                tail.push((text, color));
-            }
-        }
-        let count = self.submodule_counts.get(&entry.path).copied().unwrap_or(0);
-        if count > 0 {
-            tail.push((
-                hierarchy::disclosure(count, self.submodules_expanded(&entry.path)),
-                t.dirty_submodule,
-            ));
-        }
-        if live {
-            tail.push(("\u{25c9}".to_string(), t.live));
-        }
-        if let Some(status) = entry.status.as_ref()
-            && !status.files.is_empty()
-        {
-            tail.push((format!("[{}]", status.files.len()), t.file_count));
-        }
-
-        if !tail.is_empty() {
-            let fill = layout.attention_x().saturating_sub(x).max(1);
-            spans.push(Span::raw(" ".repeat(fill as usize)));
-            for (i, (text, color)) in tail.into_iter().enumerate() {
-                if i > 0 {
-                    spans.push(Span::raw(" "));
-                }
-                spans.push(Span::styled(text, Style::default().fg(color)));
-            }
-        }
-
-        ListItem::new(Line::from(spans))
-    }
-
-    fn render_stash_item(&self, entry: &RepoEntry, stash_idx: usize) -> ListItem<'static> {
-        let t = &self.theme.repo_list;
-        let stash = &entry.status.as_ref().unwrap().stashes[stash_idx];
-        let label = format!("    $ stash@{{{}}} ", stash.index);
-        // Default fg, not DarkGray: a hardcoded gray message is
-        // indistinguishable from focus-mode's DIM rows, so brightness must
-        // come from the row-level dimming alone.
-        let spans = vec![
-            Span::styled(label, Style::default().fg(t.stash)),
-            Span::raw(stash.message.clone()),
-        ];
-        ListItem::new(Line::from(spans))
     }
 }

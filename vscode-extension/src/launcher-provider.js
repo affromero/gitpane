@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { backendItems, isSettingValue, settingErrorMessage } = require('./session-backends');
 
 function text(value) {
   return value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ')
@@ -78,12 +79,10 @@ class LauncherProvider {
       throw new Error('Launcher configuration or repository changed. Choose it again.');
     }
     const configured = this.vscode.workspace?.getConfiguration('gitpane').get('sessionBackend', 'auto') ?? 'auto';
-    if (!['auto', 'tmux', 'herdr', 'herdr-core', 'herdr-app'].includes(configured)) throw new Error('Choose auto, tmux, herdr, herdr-core, or herdr-app for gitpane.sessionBackend.');
+    if (!isSettingValue(configured)) throw new Error(settingErrorMessage());
     let backend = configured;
     if (backend === 'auto') {
-      const backends = [{ label: 'tmux', kind: 'tmux' }, { label: 'herdr (legacy)', kind: 'herdr' },
-        { label: 'Herdr core', kind: 'herdr-core' },
-        { label: 'Herdr desktop', kind: 'herdr-app' }];
+      const backends = backendItems();
       const selected = await this.vscode.window.showQuickPick(backends, { placeHolder: 'Choose a session type' });
       this.requireCurrent(repo, generation, guard);
       if (!selected || !backends.includes(selected)) return;
