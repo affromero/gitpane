@@ -85,6 +85,7 @@ class SubmoduleDiscovery {
         if (!current() || this.openings.has(identity.path)) continue;
         try {
           const details = await tree.backend.discoverSubmodule(parent.identity.path, relative, parentIdentity);
+          if (tree.backendGeneration !== backendGeneration) { this.busyRetries = 0; return changed; }
           if (!current() || run !== this.refreshGeneration) return changed;
           if (!details || details.parent_identity !== parentIdentity || !isSha256Hex(details.child_identity) ||
               typeof details.repo !== 'string' || !path.isAbsolute(details.repo) || tree.directoryIdentity(details.repo)?.path !== identity.path) {
@@ -94,6 +95,7 @@ class SubmoduleDiscovery {
           if (!allowed()) continue;
           const proof = await tree.backend.validateSubmodulePin(parent.identity.path, [{ path: relative,
             parent_identity: parentIdentity, child_identity: details.child_identity }]);
+          if (tree.backendGeneration !== backendGeneration) { this.busyRetries = 0; return changed; }
           if (!allowed()) continue;
           if (run !== this.refreshGeneration) return changed;
           if (!Array.isArray(proof?.repos) || proof.repos.length !== 2 ||
@@ -112,6 +114,7 @@ class SubmoduleDiscovery {
             changed = true;
           }
         } catch (failure) {
+          if (tree.backendGeneration !== backendGeneration) { this.busyRetries = 0; return changed; }
           if (!current() || run !== this.refreshGeneration) return changed;
           if (failure?.code === 'workspace_changed') {
             this.busyRetries = 0;

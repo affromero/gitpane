@@ -200,7 +200,11 @@ test('pooled preview sessions reset after response_too_large so subsequent repos
     { path: extra1, commonDir: path.join(f.root, 'extra1-common'), commonIdentity: 'extra1', repoIdentity: 'a'.repeat(64), guard: 'extra1:1' },
     { path: extra2, commonDir: path.join(f.root, 'extra2-common'), commonIdentity: 'extra2', repoIdentity: 'a'.repeat(64), guard: 'extra2:1' }
   ]);
+  let openCalls = 0, releaseOthers;
+  const holdOthers = new Promise(resolve => { releaseOthers = resolve; });
   f.controller.backend.openPreviewFetchSession = async () => {
+    openCalls++;
+    if (openCalls === 4) releaseOthers();
     let dead = false;
     return {
       async preview(repo) {
@@ -209,13 +213,24 @@ test('pooled preview sessions reset after response_too_large so subsequent repos
           dead = true;
           throw Object.assign(new Error('Gitpane service response exceeds the size limit.'), { code: 'response_too_large' });
         }
-        await new Promise(resolve => setTimeout(resolve, repo === extra2 ? 0 : 20));
+        if (repo === f.other || repo === extra1) await holdOthers;
         return { repo_identity: 'a'.repeat(64), fetch_token: 'c'.repeat(64) };
       },
       async close() {}
     };
   };
   await f.controller.run();
+  assert.equal(openCalls, 4, 'worker 1 must open a replacement session after response_too_large');
   assert.ok(f.calls.some(([, params]) => params.repo === extra2), 'subsequent target on the same worker fetches after session reset');
   assert.ok(!f.logs.some(line => /not been initialized/i.test(line)), 'reset session avoids cascading not_initialized errors');
+
+  const releases = [];
+  const f2 = fixture();
+  f2.setPreview(() => new Promise(resolve => { releases.push(() => resolve({ repo_identity: 'a'.repeat(64), fetch_token: 'c'.repeat(64) })); }));
+  const running = f2.controller.run();
+  while (releases.length < 3) await new Promise(resolve => setImmediate(resolve));
+  f2.controller.dispose();
+  for (const finish of releases) finish();
+  await running;
+  assert.deepEqual(f2.notices, [], 'disposing during a manual fetch does not show post-dispose notices');
 });

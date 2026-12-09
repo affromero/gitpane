@@ -144,6 +144,7 @@ class SubmoduleHierarchy {
       try {
         const result = await tree.backend.validateSubmodulePin(parent.identity.path, [{ path: relative,
           parent_identity: parentIdentity, child_identity: child.status.repo_identity }]);
+        if (tree.backendGeneration !== backendGeneration) { this.busyRetries = 0; return false; }
         if (generation !== this.generation || !unchanged()) return false;
         const roots = result?.repos;
         const actualParent = Array.isArray(roots) && roots.length === 2 && tree.directoryIdentity(roots[0]);
@@ -155,6 +156,7 @@ class SubmoduleHierarchy {
         }
         if (!edges.has(child.key)) edges.set(child.key, { parent: parent.key, current });
       } catch (failure) {
+        if (tree.backendGeneration !== backendGeneration) { this.busyRetries = 0; return false; }
         if (generation !== this.generation || !unchanged()) return false;
         if (failure?.code === 'workspace_changed') {
           this.busyRetries = 0;

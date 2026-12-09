@@ -394,6 +394,7 @@ class SubmodulePins {
     this.visibilityEpoch++;
     if (!visible) {
       this.restoreEpoch++;
+      this.restoreAgain = false;
       this.cancelSweep?.();
       this.backend.cancelPinValidation?.();
       if (this.timer !== undefined) clearTimeout(this.timer);
@@ -509,6 +510,7 @@ class SubmodulePins {
   dispose() {
     this.disposed = true;
     this.restoreEpoch++;
+    this.restoreAgain = false;
     this.cancelSweep?.();
     this.backend.cancelPinValidation?.();
     if (this.timer !== undefined) clearTimeout(this.timer);

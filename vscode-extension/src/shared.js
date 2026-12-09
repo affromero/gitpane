@@ -58,6 +58,10 @@ function createLimiter(limit) {
   return {
     async run(task) {
       await acquire();
+      if (closedError) {
+        release();
+        throw closedError;
+      }
       try { return await task(); }
       finally { release(); }
     },

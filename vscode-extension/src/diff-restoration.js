@@ -200,13 +200,15 @@ class DiffRestoration {
         if (error?.code === 'workspace_changed' && await this.canRetry(descriptor, uri.toString())) { lastChange = error; continue; }
         if (error?.code === 'busy' && await this.canRetry(descriptor, uri.toString())) {
           lastChange = error;
+          if (attempts >= 8) throw error;
           await this.waitDelay(uri.toString(), Math.min(BUSY_RETRY_DELAY_MS, Math.max(0, deadline - Date.now())));
           continue;
         }
         throw error;
       }
+      if (this.disposed || this.links.disposed) return false;
       await this.writes;
-      if (!current() || revision !== this.tree.contentRevision(repo)) {
+      if (result === undefined || !current() || revision !== this.tree.contentRevision(repo)) {
         if (await this.canRetry(descriptor, uri.toString())) continue;
         return false;
       }

@@ -1652,6 +1652,42 @@ async function main() {
   git('rm', '-f', 'restore.txt');
   await restoreStaged('restore.txt', ['committed\n', null]);
   console.log('PASS staged modifications, additions and deletions restore through a fresh provider');
+
+  // Verify 5+ initialized submodules stay grouped cleanly across overlapping hierarchy/discovery
+  // refreshes alongside an active pin validation session against the real gitpane serve binary.
+  for (let i = 1; i <= 4; i++) {
+    const subName = `extra-sub-${i}`;
+    git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source, subName);
+    const subRoot = path.join(repoPath, subName);
+    const subRepo = {
+      rootUri: uri(subRoot),
+      state: {
+        HEAD: { commit: gitAt(subRoot, 'rev-parse', 'HEAD') },
+        onDidChange: event, submodules: [], workingTreeChanges: [], indexChanges: [], mergeChanges: []
+      },
+      async status() {}
+    };
+    api.repositories.push(subRepo);
+    openedRepositories.fire(subRepo);
+  }
+  git('commit', '-qm', 'add four more submodules for hierarchy contention check');
+  repo.state.submodules = ['child', 'extra-sub-1', 'extra-sub-2', 'extra-sub-3', 'extra-sub-4'].map(sub => ({ path: sub, url: source }));
+  await provider.tree.refresh();
+  const activePinSession = await provider.tree.backend.openPinValidationSession();
+  try {
+    await Promise.all([
+      provider.tree.submoduleHierarchy.refresh(),
+      provider.tree.submoduleHierarchy.refresh(),
+      provider.tree.submoduleHierarchy.refresh(),
+      provider.tree.submoduleDiscovery.refresh(),
+      provider.tree.submoduleDiscovery.refresh()
+    ]);
+    assert.equal(provider.tree.submoduleHierarchy.error, undefined, provider.tree.submoduleHierarchy.error);
+    assert.equal(provider.tree.submoduleDiscovery.error, undefined, provider.tree.submoduleDiscovery.error);
+    assert.ok(provider.tree.submoduleHierarchy.edges.size >= 5,
+      `expected at least 5 grouped submodule edges, saw ${provider.tree.submoduleHierarchy.edges.size}`);
+  } finally { await activePinSession.close(); }
+  console.log('PASS five submodules stay grouped across overlapping refreshes and active pin validation session');
 }
 
 main().catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; }).finally(async () => {

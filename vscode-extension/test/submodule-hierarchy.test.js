@@ -163,16 +163,26 @@ test('submodule hierarchy serializes validations across overlapping refreshes an
   assert.equal(tree.presentationView().submodules.get(parent)?.length, 5, 'workspace_changed preserves verified edges');
 
   mode = 'transient-busy';
+  const sub6 = path.join(parent, 'sub6');
+  fs.mkdirSync(sub6, { recursive: true });
+  fs.writeFileSync(path.join(sub6, '.git'), 'gitdir: ../.git/modules/sub6\n');
+  const sub6Repo = { rootUri: uri(sub6), state: { onDidChange: event, submodules: [] } };
+  repos.push(sub6Repo);
+  repos[0].state.submodules.push({ path: 'sub6' });
+  tree.observe(sub6Repo);
+  tree.backendStatuses.set(sub6, {
+    repo_identity: '6'.repeat(64), common_dir: path.join(sub6, '.git'), worktrees: []
+  });
   await tree.submoduleHierarchy.refresh();
   assert.equal(tree.submoduleHierarchy.error, undefined, 'transient busy does not immediately surface an error');
-  assert.equal(tree.presentationView().submodules.get(parent)?.length, 5, 'transient busy preserves verified edges');
+  assert.equal(tree.presentationView().submodules.get(parent)?.length, 5, 'transient busy preserves previously verified edges');
   const deadline = Date.now() + 2000;
-  while (mode !== 'ok' || tree.submoduleHierarchy.retryTimer !== undefined || tree.submoduleHierarchy.inFlight) {
-    if (Date.now() > deadline) throw new Error('Timed out waiting for busy retry recovery');
+  while (tree.presentationView().submodules.get(parent)?.length !== 6) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for busy retry to commit the new submodule edge');
     await new Promise(resolve => setTimeout(resolve, 20));
   }
   assert.equal(tree.submoduleHierarchy.error, undefined);
-  assert.equal(tree.presentationView().submodules.get(parent)?.length, 5);
+  assert.equal(tree.presentationView().submodules.get(parent)?.length, 6, 'retry commits updated hierarchy edges');
 
   mode = 'persistent-busy';
   await tree.submoduleHierarchy.refresh();

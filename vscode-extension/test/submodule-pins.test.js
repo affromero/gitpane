@@ -654,12 +654,15 @@ test('toggling visibility during pin session startup waits for close and reconfi
   await waitFor(() => pins.isPinned(f.childRepo) && !pins.restoreQueued);
   assert.equal(pins.error, undefined);
 
+  let validationCalls = 0;
   f.setValidation(async () => {
+    validationCalls++;
     f.backend.generation++;
     throw Object.assign(new Error('Submodule pin validation was cancelled.'), { code: 'workspace_changed' });
   });
+  f.backend.generation++;
   f.tree.changed();
-  await new Promise(resolve => setTimeout(resolve, 40));
+  await waitFor(() => validationCalls === 1 && !pins.restoreQueued);
   assert.equal(pins.isPinned(f.childRepo), true, 'backend reconfiguration does not wipe active pins');
   assert.equal(pins.error, undefined, 'backend reconfiguration does not surface a cancellation error');
 });

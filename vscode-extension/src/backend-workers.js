@@ -47,7 +47,12 @@ async function openPinValidationSession(manager) {
         if (!current() || !manager.isCurrentMutation(snapshot, resolved)) {
           throw new BridgeError('workspace_changed', 'Workspace changed before validating the submodule pin.');
         }
-        const result = await client.validateSubmodulePin(root, chain);
+        let result;
+        try { result = await client.validateSubmodulePin(root, chain); }
+        catch (error) {
+          if (!current()) throw new BridgeError('workspace_changed', 'Submodule pin validation was cancelled.');
+          throw error;
+        }
         const after = await manager.realpath(root);
         if (!current() || !manager.isCurrentMutation(snapshot, resolved) || after !== resolved) {
           throw new BridgeError('workspace_changed', 'Workspace changed while validating the submodule pin.');
@@ -102,6 +107,11 @@ function validatePointerBatch(manager, repo, identity, snapshots) {
         throw new BridgeError('protocol_error', 'Gitpane returned invalid submodule pointer checks.');
       }
       return result;
+    } catch (error) {
+      if (manager.disposed || epoch !== manager.pointerEpoch) {
+        throw new BridgeError('workspace_changed', 'Submodule pointer check was cancelled.');
+      }
+      throw error;
     } finally {
       try {
         if (client) await client.shutdown({ immediate: true, closeStreams: true });
@@ -171,6 +181,11 @@ async function readExternalStatus(manager, repo, selection, current) {
       throw new BridgeError('stale_target', 'Worktree is no longer available.');
     }
     return result;
+  } catch (error) {
+    if (manager.disposed || snapshot.generation !== manager.generation || !current()) {
+      throw new BridgeError('stale_target', 'Worktree is no longer available.');
+    }
+    throw error;
   } finally {
     manager.externalStatusClients.delete(client);
     client.dispose({ immediate: true });

@@ -190,6 +190,36 @@ test('external status refreshes stay bounded and deduplicated across overlapping
   await Promise.all([...ids.map(id => f.provider.loadChanges(id)), ...ids.map(id => f.provider.loadChanges(id))]);
   assert.ok(maxConcurrent <= 2, `expected at most 2 concurrent externalStatus calls, saw ${maxConcurrent}`);
   assert.equal(calls, 5, 'overlapping loadChanges calls for the same external owner share one externalStatus check');
+
+  let releaseStale;
+  let ownerCalls = 0;
+  f.tree.backend.externalStatus = async () => {
+    ownerCalls++;
+    if (ownerCalls === 1) {
+      await new Promise(resolve => { releaseStale = resolve; });
+      throw Object.assign(new Error('Worktree is no longer available.'), { code: 'stale_target' });
+    }
+    return { repo_identity: '1'.repeat(64), branch: 'fresh', is_dirty: false, worktrees: [], stashes: [], files: [], watched_errors: [] };
+  };
+  const firstLoad = f.provider.loadChanges('ext-1').catch(error => error);
+  while (!releaseStale) await new Promise(resolve => setImmediate(resolve));
+  const replacedRepo = { rootUri: { scheme: 'file', fsPath: path.join(path.dirname(f.parent), 'ext-1'), toString: () => path.join(path.dirname(f.parent), 'ext-1') }, state: { submodules: [] }, externalToken: 'ext-1' };
+  f.provider.externalOwners.set('ext-1', { repo: replacedRepo, status: { repo_identity: '1'.repeat(64) }, guard: () => true });
+  const freshLoad = f.provider.loadChanges('ext-1');
+  releaseStale();
+  const [staleResult] = await Promise.all([firstLoad, freshLoad]);
+  assert.equal(staleResult?.code, 'stale_target');
+  assert.equal(f.provider.externalOwners.get('ext-1').status.branch, 'fresh', 'a replaced owner must not inherit the old owner failure');
+
+  f.provider.view = { visible: true, webview: { postMessage() {} } };
+  f.provider.refreshInterval = 10;
+  let sawTimerDuringRefresh = false;
+  f.setOnStatus(async () => {
+    await new Promise(resolve => setTimeout(resolve, 25));
+    if (f.provider.refreshChangesInFlight) sawTimerDuringRefresh = true;
+  });
+  await f.provider.refresh();
+  assert.equal(sawTimerDuringRefresh, false, 'provider.refresh must prevent scheduled change sweeps from overlapping it');
 });
 
 test('sort ignores workspace_changed and reconcile stops submodule checks after hiding', async t => {
