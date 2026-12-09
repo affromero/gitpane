@@ -4,6 +4,8 @@
 //! adding a new multiplexer does not require duplicating `match mux` blocks
 //! across the TUI, context menu, PR inbox, and VS Code bridge.
 
+pub(crate) mod orca;
+pub(crate) mod rex;
 pub(crate) mod types;
 
 use std::path::{Path, PathBuf};
@@ -60,7 +62,8 @@ pub(crate) fn clear_mux_env(command: &mut std::process::Command) {
 }
 
 /// Valid values accepted by `[session] backend` (excluding `"auto"`).
-pub(crate) const BACKEND_NAMES: &[&str] = &["tmux", "herdr", "herdr-core", "herdr-app"];
+pub(crate) const BACKEND_NAMES: &[&str] =
+    &["tmux", "herdr", "herdr-core", "herdr-app", "rex", "orca"];
 
 impl Multiplexer {
     /// Parse a backend name used by `[session] backend` and the VS Code bridge.
@@ -70,6 +73,8 @@ impl Multiplexer {
             "herdr" => Some(Self::Herdr),
             "herdr-core" => Some(Self::HerdrCore),
             "herdr-app" => Some(Self::HerdrApp),
+            "rex" => Some(Self::Rex),
+            "orca" => Some(Self::Orca),
             "none" => Some(Self::None),
             _ => None,
         }
@@ -97,6 +102,8 @@ impl Multiplexer {
             Self::Herdr => "herdr",
             Self::HerdrCore => "Herdr Core",
             Self::HerdrApp => "Herdr desktop",
+            Self::Rex => "Rex",
+            Self::Orca => "Orca",
             Self::None => "session",
         }
     }
@@ -106,6 +113,8 @@ impl Multiplexer {
         match self {
             Self::Herdr => ("herdr tab", "herdr tabs"),
             Self::HerdrCore | Self::HerdrApp => ("Herdr terminal", "Herdr terminals"),
+            Self::Rex => ("Rex block", "Rex blocks"),
+            Self::Orca => ("Orca terminal", "Orca terminals"),
             Self::Tmux | Self::None => ("tmux", "tmux sessions"),
         }
     }
@@ -114,7 +123,8 @@ impl Multiplexer {
     pub(crate) fn focus_suffix(self, goto_command: &str) -> String {
         match self {
             Self::Herdr => " (focus tab)".to_string(),
-            Self::HerdrApp => " (focus terminal)".to_string(),
+            Self::HerdrApp | Self::Orca => " (focus terminal)".to_string(),
+            Self::Rex => " (focus block)".to_string(),
             Self::HerdrCore => " (attach)".to_string(),
             Self::Tmux | Self::None => match launcher::goto_placement(goto_command) {
                 Some(placement) => format!(" ({placement})"),
@@ -128,6 +138,8 @@ impl Multiplexer {
         match self {
             Self::HerdrApp | Self::HerdrCore => "Open Herdr terminal".to_string(),
             Self::Herdr => "Open herdr tab".to_string(),
+            Self::Rex => "Open Rex block".to_string(),
+            Self::Orca => "Open Orca terminal".to_string(),
             Self::Tmux | Self::None => match launcher::goto_placement(goto_command) {
                 Some(placement) => format!("Open session ({placement})"),
                 None => "Open session".to_string(),
@@ -140,6 +152,8 @@ impl Multiplexer {
         match self {
             Self::HerdrApp | Self::HerdrCore => "no live Herdr terminal here",
             Self::Herdr => "no live herdr tab here",
+            Self::Rex => "no live Rex block here",
+            Self::Orca => "no live Orca terminal here",
             Self::Tmux | Self::None => "no live tmux session here",
         }
     }
@@ -151,6 +165,8 @@ impl Multiplexer {
             Self::Herdr => Ok(liveness::herdr_live_panes()),
             Self::HerdrApp => liveness::herdr_app_live_panes(),
             Self::HerdrCore => herdr_core::pane_sessions(),
+            Self::Rex => rex::probe_live_panes(),
+            Self::Orca => orca::probe_live_panes(),
             Self::None => Ok(Vec::new()),
         }
     }
@@ -211,6 +227,8 @@ impl Multiplexer {
                 }
                 Ok(())
             }
+            Self::Rex => rex::focus(handle, repo),
+            Self::Orca => orca::focus(handle, repo),
             Self::Tmux | Self::None => {
                 let args = launcher::build_goto_argv(goto_command, handle);
                 if args.is_empty() {

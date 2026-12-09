@@ -33,6 +33,8 @@ enum LivenessBackend {
     HerdrCore,
     #[serde(rename = "herdr-app")]
     HerdrApp,
+    Rex,
+    Orca,
 }
 
 pub(super) fn liveness(
@@ -93,6 +95,8 @@ fn liveness_with(
             LivenessBackend::Herdr => Some(Multiplexer::Herdr),
             LivenessBackend::HerdrCore => Some(Multiplexer::HerdrCore),
             LivenessBackend::HerdrApp => Some(Multiplexer::HerdrApp),
+            LivenessBackend::Rex => Some(Multiplexer::Rex),
+            LivenessBackend::Orca => Some(Multiplexer::Orca),
             LivenessBackend::Auto => match detect().map_err(|error| {
                 BridgeError::new(
                     "session_error",

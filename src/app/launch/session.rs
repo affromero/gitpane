@@ -18,6 +18,18 @@ impl App {
                 self.pending_pick = Some(PendingPick::Launch(request));
                 self.picker.show("Open where?", choices);
             }
+            crate::session::env::Multiplexer::Rex => {
+                self.start_async_placement_picker(
+                    request,
+                    crate::session::backends::rex::placement_choices,
+                );
+            }
+            crate::session::env::Multiplexer::Orca => {
+                self.start_async_placement_picker(
+                    request,
+                    crate::session::backends::orca::placement_choices,
+                );
+            }
             _ => {
                 self.start_async_placement_picker(request, || {
                     Ok(crate::session::launcher::placement_choices(

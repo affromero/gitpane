@@ -1,0 +1,510 @@
+//! Rex session backend (`rex 1.0+`, API rev 31).
+//!
+//! All CLI invocations pass `--autostart=false` so probing never launches a
+//! stopped local server, and every liveness and detection check verifies
+//! `block.host_id == server.host_id` so remote/paired blocks never leak into
+//! local workspace indicators.
+
+pub(crate) mod parse;
+#[cfg(test)]
+mod tests;
+
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use crate::session::backends::{FocusError, LivePane, canonicalize_panes_best_effort};
+use crate::session::liveness;
+
+use parse::{
+    BlockInfo, MAX_BLOCKS, RexContext, ServerStatus, SessionInspect, build_focus_argv,
+    build_launch_argv, build_placement_choices, parse_process, parse_program_status,
+    parse_server_status, parse_session_inspect, parse_sessions, valid_id,
+};
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CONCURRENCY: usize = 8;
+
+/// One Rex launcher choice with its pinned server/session/window/block identity.
+#[derive(Clone, Debug)]
+pub(crate) struct RexLauncherChoice {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) placement: String,
+    pub(crate) identity: String,
+}
+
+fn rex_command(args: &[&str]) -> Command {
+    let mut command = Command::new("rex");
+    command.arg("--autostart=false");
+    command.args(args);
+    command
+}
+
+fn run_rex_checked(args: &[&str]) -> Result<std::process::Output, String> {
+    let mut command = rex_command(args);
+    let output = liveness::probe_output(&mut command, PROBE_TIMEOUT)
+        .map_err(|error| format!("rex unavailable: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .map(str::trim)
+            .unwrap_or("command failed");
+        return Err(format!("rex {} failed: {detail}", args.join(" ")));
+    }
+    Ok(output)
+}
+
+fn server_status() -> Result<ServerStatus, String> {
+    let output = run_rex_checked(&["api", "call", "server.status"])?;
+    parse_server_status(&output.stdout)
+}
+
+fn inspect_all_sessions() -> Result<(ServerStatus, Vec<SessionInspect>), String> {
+    let status = server_status()?;
+    let ls = run_rex_checked(&["ls", "--json"])?;
+    let sessions = parse_sessions(&ls.stdout)?;
+    if sessions.is_empty() {
+        return Ok((status, Vec::new()));
+    }
+    let inspected = run_bounded_parallel(&sessions, |summary| {
+        let out = run_rex_checked(&["session", "inspect", &summary.session_id, "--json"])?;
+        parse_session_inspect(&out.stdout)
+    });
+    let mut results = Vec::with_capacity(sessions.len());
+    for item in inspected {
+        results.push(item?);
+    }
+    Ok((status, results))
+}
+
+fn run_bounded_parallel<T, R, F>(items: &[T], f: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T) -> R + Sync,
+{
+    if items.len() <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let workers = items.len().min(MAX_CONCURRENCY);
+    let next = AtomicUsize::new(0);
+    let slots: Vec<std::sync::Mutex<Option<R>>> = (0..items.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(index) else {
+                        break;
+                    };
+                    let value = f(item);
+                    *slots[index].lock().expect("worker slot lock") = Some(value);
+                }
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .expect("slot unwrap")
+                .expect("slot filled")
+        })
+        .collect()
+}
+
+fn find_block_context(
+    status: &ServerStatus,
+    sessions: &[SessionInspect],
+    block_id: &str,
+) -> Option<RexContext> {
+    for session in sessions {
+        for window in &session.windows {
+            for block in &window.blocks {
+                if block.block_id == block_id && block.is_local_terminal(&status.host_id) {
+                    return Some(RexContext {
+                        instance_id: status.instance_id.clone(),
+                        host_id: status.host_id.clone(),
+                        session_id: session.session_id.clone(),
+                        window_id: window.window_id.clone(),
+                        block_id: block.block_id.clone(),
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Reachability-gated detection for `auto` mode. Treats missing `rex`,
+/// unsupported platforms, stopped local server, or a stale `$REX_BLOCK` as
+/// unavailable (`Ok(None)`) rather than aborting startup.
+pub(crate) fn probe_detect_context() -> Result<Option<RexContext>, String> {
+    let Some(block_id) = std::env::var("REX_BLOCK").ok().filter(|id| valid_id(id)) else {
+        return Ok(None);
+    };
+    let mut cmd = rex_command(&["api", "call", "server.status"]);
+    let output = match liveness::probe_output(&mut cmd, PROBE_TIMEOUT) {
+        Ok(out) if out.status.success() => out,
+        Ok(_) => return Ok(None),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::Unsupported
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(_) => return Ok(None),
+    };
+    let status = parse_server_status(&output.stdout)?;
+    let Ok(ls) = run_rex_checked(&["ls", "--json"]) else {
+        return Ok(None);
+    };
+    let sessions = parse_sessions(&ls.stdout)?;
+    for summary in &sessions {
+        let Ok(out) = run_rex_checked(&["session", "inspect", &summary.session_id, "--json"])
+        else {
+            continue;
+        };
+        let inspected = parse_session_inspect(&out.stdout)?;
+        if let Some(ctx) = find_block_context(&status, &[inspected], &block_id) {
+            return Ok(Some(ctx));
+        }
+    }
+    Ok(None)
+}
+
+/// Strict context lookup for launches and bridge choices when Rex is active.
+pub(crate) fn current_context() -> Result<RexContext, String> {
+    let block_id = std::env::var("REX_BLOCK")
+        .ok()
+        .filter(|id| valid_id(id))
+        .ok_or_else(|| {
+            "REX_BLOCK is not set; run gitpane inside a local Rex terminal".to_string()
+        })?;
+    let (status, sessions) = inspect_all_sessions()?;
+    find_block_context(&status, &sessions, &block_id)
+        .ok_or_else(|| format!("Rex block '{block_id}' was not found on the local Rex server"))
+}
+
+/// Root PTY child PID for nested-tmux ancestry disambiguation.
+pub(crate) fn current_block_child_pid(block_id: &str) -> Option<u32> {
+    if !valid_id(block_id) {
+        return None;
+    }
+    let out = run_rex_checked(&["block", "call", "-b", block_id, "process"]).ok()?;
+    parse_process(&out.stdout).ok()?.child_pid
+}
+
+/// Strict liveness probe for Rex (used by the VS Code bridge and TUI).
+pub(crate) fn pane_sessions() -> Result<Vec<LivePane>, String> {
+    let (status, sessions) = inspect_all_sessions()?;
+    let mut local_blocks: Vec<BlockInfo> = Vec::new();
+    for session in sessions {
+        for window in session.windows {
+            for block in window.blocks {
+                if block.is_local_terminal(&status.host_id) {
+                    local_blocks.push(block);
+                    if local_blocks.len() >= MAX_BLOCKS {
+                        break;
+                    }
+                }
+            }
+            if local_blocks.len() >= MAX_BLOCKS {
+                break;
+            }
+        }
+        if local_blocks.len() >= MAX_BLOCKS {
+            break;
+        }
+    }
+    if local_blocks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let probed = run_bounded_parallel(&local_blocks, |block| {
+        let proc_out =
+            run_rex_checked(&["block", "call", "-b", &block.block_id, "process"]).ok()?;
+        let proc_info = parse_process(&proc_out.stdout).ok()?;
+        let cwd = proc_info.cwd?;
+        let status = run_rex_checked(&["block", "call", "-b", &block.block_id, "program_status"])
+            .ok()
+            .and_then(|out| parse_program_status(&out.stdout).ok())
+            .flatten();
+        Some(LivePane {
+            handle: block.block_id.clone(),
+            cwd,
+            label: block.display_label(),
+            status,
+        })
+    });
+    Ok(probed.into_iter().flatten().collect())
+}
+
+/// Best-effort canonicalized live panes for TUI polling.
+pub(crate) fn probe_live_panes() -> Result<Vec<LivePane>, String> {
+    Ok(canonicalize_panes_best_effort(pane_sessions()?))
+}
+
+/// Inspect a single session for visibility probing (Phase 4).
+#[allow(dead_code)]
+pub(crate) fn inspect_session(session_id: &str) -> Result<SessionInspect, String> {
+    if !valid_id(session_id) {
+        return Err(format!("invalid Rex session id '{session_id}'"));
+    }
+    let out = run_rex_checked(&["session", "inspect", session_id, "--json"])?;
+    parse_session_inspect(&out.stdout)
+}
+
+/// Placement picker choices for TUI `placement = "ask"`.
+pub(crate) fn placement_choices() -> Result<Vec<(String, String)>, String> {
+    let (status, sessions) = inspect_all_sessions()?;
+    let env_block = std::env::var("REX_BLOCK").ok().filter(|id| valid_id(id));
+    let current_session = env_block
+        .as_deref()
+        .and_then(|id| find_block_context(&status, &sessions, id))
+        .map(|ctx| ctx.session_id);
+    let mut blocks = Vec::new();
+    for session in &sessions {
+        for window in &session.windows {
+            for block in &window.blocks {
+                if block.is_local_terminal(&status.host_id) {
+                    blocks.push(block.clone());
+                    if blocks.len() >= MAX_BLOCKS {
+                        break;
+                    }
+                }
+            }
+            if blocks.len() >= MAX_BLOCKS {
+                break;
+            }
+        }
+        if blocks.len() >= MAX_BLOCKS {
+            break;
+        }
+    }
+    Ok(build_placement_choices(&blocks, current_session.as_deref()))
+}
+
+/// Bridge launcher choices with pinned server/session/window/block identities.
+pub(crate) fn launcher_choices(placement: &str) -> Result<Vec<RexLauncherChoice>, String> {
+    let trimmed = placement.trim();
+    let (status, sessions) = inspect_all_sessions()?;
+    let env_block = std::env::var("REX_BLOCK").ok().filter(|id| valid_id(id));
+    let current_ctx = env_block
+        .as_deref()
+        .and_then(|id| find_block_context(&status, &sessions, id));
+    let mut blocks = Vec::new();
+    for session in &sessions {
+        for window in &session.windows {
+            for block in &window.blocks {
+                if block.is_local_terminal(&status.host_id) {
+                    blocks.push(block.clone());
+                    if blocks.len() >= MAX_BLOCKS {
+                        break;
+                    }
+                }
+            }
+            if blocks.len() >= MAX_BLOCKS {
+                break;
+            }
+        }
+        if blocks.len() >= MAX_BLOCKS {
+            break;
+        }
+    }
+    let session_identity =
+        |session_id: &str| format!("{}\0{}\0{session_id}", status.instance_id, status.host_id);
+    let block_identity = |block: &BlockInfo| {
+        RexContext {
+            instance_id: status.instance_id.clone(),
+            host_id: status.host_id.clone(),
+            session_id: block.session_id.clone(),
+            window_id: block.window_id.clone(),
+            block_id: block.block_id.clone(),
+        }
+        .identity_string()
+    };
+    if trimmed == "ask" {
+        let mut out = Vec::new();
+        if let Some(ctx) = &current_ctx {
+            out.push(RexLauncherChoice {
+                id: format!("new-window:{}", ctx.session_id),
+                label: "New window in current session".into(),
+                placement: format!("new-window -t {}", ctx.session_id),
+                identity: session_identity(&ctx.session_id),
+            });
+        } else if let Some(first) = sessions.first() {
+            let label = first
+                .label
+                .as_deref()
+                .map(|l| format!("New window in {l}"))
+                .unwrap_or_else(|| "New window".into());
+            out.push(RexLauncherChoice {
+                id: format!("new-window:{}", first.session_id),
+                label,
+                placement: format!("new-window -t {}", first.session_id),
+                identity: session_identity(&first.session_id),
+            });
+        }
+        out.push(RexLauncherChoice {
+            id: "new-session".into(),
+            label: "New Rex session".into(),
+            placement: "new-session".into(),
+            identity: format!("{}\0{}", status.instance_id, status.host_id),
+        });
+        for block in &blocks {
+            let label = block
+                .display_label()
+                .unwrap_or_else(|| block.block_id.clone());
+            let identity = block_identity(block);
+            out.push(RexLauncherChoice {
+                id: format!("split-h:{}", block.block_id),
+                label: format!("Right of {label}"),
+                placement: format!("split-window -h -t {}", block.block_id),
+                identity: identity.clone(),
+            });
+            out.push(RexLauncherChoice {
+                id: format!("split-v:{}", block.block_id),
+                label: format!("Below {label}"),
+                placement: format!("split-window -v -t {}", block.block_id),
+                identity,
+            });
+        }
+        return Ok(out);
+    }
+
+    validate_placement(trimmed)?;
+    let normalized = crate::session::launcher::normalize_placement_str(trimmed);
+    if normalized == "new-session" {
+        return Ok(vec![RexLauncherChoice {
+            id: "configured".into(),
+            label: "New Rex session".into(),
+            placement: "new-session".into(),
+            identity: format!("{}\0{}", status.instance_id, status.host_id),
+        }]);
+    }
+    let target = extract_target(&normalized);
+    if normalized.starts_with("new-window") {
+        let sid = target
+            .map(str::to_owned)
+            .or_else(|| current_ctx.as_ref().map(|c| c.session_id.clone()))
+            .or_else(|| sessions.first().map(|s| s.session_id.clone()))
+            .ok_or_else(|| "no local Rex session found".to_string())?;
+        if !sessions.iter().any(|s| s.session_id == sid) {
+            return Err(format!("Rex session '{sid}' was not found"));
+        }
+        return Ok(vec![RexLauncherChoice {
+            id: "configured".into(),
+            label: format!("New window in {sid}"),
+            placement: format!("new-window -t {sid}"),
+            identity: session_identity(&sid),
+        }]);
+    }
+    let block_id = target
+        .map(str::to_owned)
+        .or_else(|| current_ctx.as_ref().map(|c| c.block_id.clone()))
+        .ok_or_else(|| {
+            "Launch from a Rex terminal or specify -t <block-id> for Rex split placement"
+                .to_string()
+        })?;
+    let block = blocks
+        .iter()
+        .find(|b| b.block_id == block_id)
+        .ok_or_else(|| format!("Rex block '{block_id}' was not found on the local server"))?;
+    let label = block
+        .display_label()
+        .unwrap_or_else(|| block.block_id.clone());
+    let resolved_placement = if target.is_some() {
+        normalized
+    } else {
+        format!("{normalized} -t {block_id}")
+    };
+    Ok(vec![RexLauncherChoice {
+        id: "configured".into(),
+        label: format!("Configured target: {label}"),
+        placement: resolved_placement,
+        identity: block_identity(block),
+    }])
+}
+
+fn extract_target(normalized: &str) -> Option<&str> {
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    tokens
+        .windows(2)
+        .find_map(|pair| (pair[0] == "-t").then_some(pair[1]))
+}
+
+pub(crate) fn validate_placement(placement: &str) -> Result<(), String> {
+    build_launch_argv(placement, "/tmp", None, None).map(|_| ())
+}
+
+pub(crate) fn prepare_launch(
+    placement: &str,
+    dir: &Path,
+    command: Option<&str>,
+    context: Option<&RexContext>,
+) -> Result<Vec<String>, String> {
+    let dir_str = dir
+        .to_str()
+        .ok_or_else(|| "target directory is not valid UTF-8".to_string())?;
+    build_launch_argv(placement, dir_str, command, context)
+}
+
+pub(crate) fn launch(placement: &str, dir: &Path, command: Option<&str>) -> Result<(), String> {
+    let context = current_context().ok();
+    let argv = prepare_launch(placement, dir, command, context.as_ref())?;
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..]).current_dir(dir);
+    let output = liveness::probe_output(&mut cmd, PROBE_TIMEOUT)
+        .map_err(|error| format!("failed to launch Rex: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .map(str::trim)
+            .unwrap_or("rex failed");
+        return Err(detail.to_owned());
+    }
+    Ok(())
+}
+
+pub(crate) fn focus(block_id: &str, repo: Option<&Path>) -> Result<(), FocusError> {
+    let argv = build_focus_argv(block_id).map_err(FocusError::Failed)?;
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..]);
+    if let Some(dir) = repo {
+        cmd.current_dir(dir);
+    }
+    let output = liveness::bounded_output(&mut cmd).map_err(|error| {
+        if matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound
+                | std::io::ErrorKind::PermissionDenied
+                | std::io::ErrorKind::Unsupported
+        ) {
+            FocusError::Failed(format!("Could not focus Rex block: {error}"))
+        } else {
+            FocusError::Unknown(format!("Could not focus Rex block: {error}"))
+        }
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .map(str::trim)
+            .unwrap_or("rex block focus failed");
+        return Err(FocusError::Failed(format!(
+            "Could not focus Rex block: {detail}"
+        )));
+    }
+    Ok(())
+}

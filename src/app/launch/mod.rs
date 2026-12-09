@@ -324,6 +324,26 @@ impl App {
                     }
                 });
             }
+            LaunchPlan::Rex { placement, command } => {
+                let tx = self.action_tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(error) =
+                        crate::session::backends::rex::launch(&placement, &dir, command.as_deref())
+                    {
+                        let _ = tx.send(Action::Error(format!("{label} failed: {error}")));
+                    }
+                });
+            }
+            LaunchPlan::Orca { placement, command } => {
+                let tx = self.action_tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(error) =
+                        crate::session::backends::orca::launch(&placement, &dir, command.as_deref())
+                    {
+                        let _ = tx.send(Action::Error(format!("{label} failed: {error}")));
+                    }
+                });
+            }
             LaunchPlan::Ask => {
                 self.action_tx
                     .send(Action::Error("ask placement isn't available yet".into()))?;

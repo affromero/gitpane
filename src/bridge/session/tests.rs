@@ -363,3 +363,37 @@ fn liveness_includes_optional_agent_fields_only_when_status_is_present() {
         })
     );
 }
+
+#[test]
+fn rex_and_orca_backends_are_deserializable_for_bridge_liveness() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    repo(&root);
+    let scope = Scope::new(vec![root.clone()]).unwrap();
+    for backend in ["rex", "orca"] {
+        let input: LivenessRequest = serde_json::from_value(json!({
+            "repos": [root],
+            "backend": backend,
+        }))
+        .unwrap();
+        let result = liveness_with(
+            &scope,
+            input,
+            true,
+            || panic!("explicit backend should not detect"),
+            |kind| {
+                assert_eq!(kind, backend);
+                Ok(vec![LivePane::simple("id-1", root.clone())])
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            result,
+            json!({
+                "enabled": true,
+                "reason": null,
+                "repos": [{"repo": root, "live": true}],
+            })
+        );
+    }
+}

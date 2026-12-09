@@ -71,6 +71,16 @@ pub(crate) enum LaunchPlan {
         placement: String,
         argv: Vec<String>,
     },
+    /// Rex: split a block, open a window, or create a session with `--autostart=false`.
+    Rex {
+        placement: String,
+        command: Option<String>,
+    },
+    /// Orca: create a worktree terminal tab or split a same-worktree terminal.
+    Orca {
+        placement: String,
+        command: Option<String>,
+    },
     /// Run this `sh -c` string in the current terminal, suspending the TUI.
     Inline(String),
     /// Show the interactive placement picker.
@@ -333,8 +343,10 @@ fn plan_with_target_inner(
                     tab: true,
                 },
                 Multiplexer::HerdrApp => desktop_plan("split-window -h", dir, None),
+                Multiplexer::Rex => rex_plan("split-window -h", None),
+                Multiplexer::Orca => orca_plan("new-window", None),
                 Multiplexer::None => LaunchPlan::Error(
-                    "set a command or run gitpane inside tmux, herdr or herdr-core".into(),
+                    "set a command or run gitpane inside a supported multiplexer".into(),
                 ),
             },
         },
@@ -353,12 +365,14 @@ fn plan_with_target_inner(
             // placement instead.
             Multiplexer::HerdrCore => core_placement_plan(&flags, dir, shell.as_deref()),
             Multiplexer::HerdrApp => desktop_plan(&flags.join(" "), dir, shell.as_deref()),
+            Multiplexer::Rex => rex_plan(&flags.join(" "), shell),
+            Multiplexer::Orca => orca_plan(&flags.join(" "), shell),
             Multiplexer::None => {
                 if let Some(s) = shell {
                     LaunchPlan::Inline(s)
                 } else {
                     LaunchPlan::Error(
-                        "run gitpane inside tmux, herdr or herdr-core for this placement".into(),
+                        "run gitpane inside a supported multiplexer for this placement".into(),
                     )
                 }
             }
@@ -368,6 +382,10 @@ fn plan_with_target_inner(
                 LaunchPlan::Spawn(build_tmux_new_session_argv(dir, shell.as_deref()))
             }
             Multiplexer::HerdrApp => desktop_plan("new-session", dir, shell.as_deref()),
+            Multiplexer::Rex => rex_plan("new-session", shell),
+            Multiplexer::Orca => LaunchPlan::Error(
+                "Orca does not support new-workspace placement; use new-tab or split-right".into(),
+            ),
             Multiplexer::Herdr => LaunchPlan::Error(
                 "legacy herdr does not support new-workspace placement; use new-tab or split-right"
                     .into(),
@@ -398,13 +416,17 @@ fn plan_with_target_inner(
                 command: shell,
                 tab: true,
             },
-            Multiplexer::Tmux | Multiplexer::Herdr | Multiplexer::HerdrApp => LaunchPlan::Ask,
+            Multiplexer::Tmux
+            | Multiplexer::Herdr
+            | Multiplexer::HerdrApp
+            | Multiplexer::Rex
+            | Multiplexer::Orca => LaunchPlan::Ask,
             Multiplexer::None => {
                 if let Some(command) = shell {
                     LaunchPlan::Inline(command)
                 } else {
                     LaunchPlan::Error(
-                        "run gitpane inside tmux, herdr or herdr-core for this placement".into(),
+                        "run gitpane inside a supported multiplexer for this placement".into(),
                     )
                 }
             }
@@ -435,6 +457,26 @@ fn desktop_plan(placement: &str, dir: &str, command: Option<&str>) -> LaunchPlan
         Ok(()) => LaunchPlan::HerdrApp {
             placement: placement.into(),
             argv: crate::session::herdr_app::program_argv(command, dir),
+        },
+        Err(error) => LaunchPlan::Error(error),
+    }
+}
+
+fn rex_plan(placement: &str, command: Option<String>) -> LaunchPlan {
+    match crate::session::backends::rex::validate_placement(placement) {
+        Ok(()) => LaunchPlan::Rex {
+            placement: placement.into(),
+            command,
+        },
+        Err(error) => LaunchPlan::Error(error),
+    }
+}
+
+fn orca_plan(placement: &str, command: Option<String>) -> LaunchPlan {
+    match crate::session::backends::orca::validate_placement(placement) {
+        Ok(()) => LaunchPlan::Orca {
+            placement: placement.into(),
+            command,
         },
         Err(error) => LaunchPlan::Error(error),
     }

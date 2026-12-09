@@ -36,6 +36,10 @@ pub(crate) enum Multiplexer {
     HerdrCore,
     /// Official herdr-app: the HC terminal is displayed in its local layout.
     HerdrApp,
+    /// Rex: `$REX_BLOCK` resolves to a local terminal block on the Rex server.
+    Rex,
+    /// Orca: `$ORCA_*` with a reachable local Orca runtime.
+    Orca,
     /// A plain terminal, or a multiplexer gitpane does not know.
     None,
 }
@@ -66,6 +70,14 @@ impl Multiplexer {
             Self::Herdr
         } else if present("HC_TERMINAL_ID") {
             Self::HerdrCore
+        } else if present("REX_BLOCK") {
+            Self::Rex
+        } else if present("ORCA_TERMINAL_HANDLE")
+            || present("ORCA_PANE_KEY")
+            || present("ORCA_WORKSPACE_ID")
+            || present("ORCA_WORKTREE_ID")
+        {
+            Self::Orca
         } else if present("TMUX") || present("TMUX_PANE") {
             Self::Tmux
         } else {
@@ -80,6 +92,8 @@ impl Multiplexer {
             Self::Herdr => "herdr",
             Self::HerdrCore => "herdr-core",
             Self::HerdrApp => "herdr-app",
+            Self::Rex => "rex",
+            Self::Orca => "orca",
             Self::None => "none",
         }
     }
@@ -87,32 +101,70 @@ impl Multiplexer {
 
 fn detect_uncached() -> Result<Multiplexer, String> {
     let mux = Multiplexer::detect_from(|v| std::env::var_os(v).is_some());
+    let tmux_present =
+        std::env::var_os("TMUX").is_some() || std::env::var_os("TMUX_PANE").is_some();
     let desktop_member = super::herdr_app::detected_context()?.is_some();
+    let mut rex_block_id: Option<String> = None;
     let host = if desktop_member {
         Multiplexer::HerdrApp
+    } else if mux == Multiplexer::Rex {
+        match super::backends::rex::probe_detect_context()? {
+            Some(ctx) => {
+                rex_block_id = Some(ctx.block_id);
+                Multiplexer::Rex
+            }
+            None if tmux_present => Multiplexer::Tmux,
+            None => Multiplexer::None,
+        }
+    } else if mux == Multiplexer::Orca {
+        if super::backends::orca::probe_detect_ready()? {
+            Multiplexer::Orca
+        } else if tmux_present {
+            Multiplexer::Tmux
+        } else {
+            Multiplexer::None
+        }
     } else {
         mux
     };
-    // A tmux pane nested in any Herdr host inherits that host's variables, so
-    // ask tmux whether it owns the process before trusting the inherited host.
+    // A tmux pane nested in a desktop/daemon host inherits that host's env, so
+    // ask tmux whether it owns this process before trusting the outer host.
     let nested = matches!(
         host,
-        Multiplexer::Herdr | Multiplexer::HerdrCore | Multiplexer::HerdrApp
-    ) && (std::env::var_os("TMUX").is_some()
-        || std::env::var_os("TMUX_PANE").is_some());
-    Ok(if nested && host == Multiplexer::HerdrApp {
-        desktop_owner(
-            &tmux_pane_pids(),
-            &process_parents(),
-            std::process::id(),
-            parent_pid(),
-            super::herdr_app::current_terminal_pid(),
-        )
-    } else if nested {
-        resolve_host(host, &tmux_pane_pids(), parent_pid(), std::process::id())
-    } else {
-        host
-    })
+        Multiplexer::Herdr
+            | Multiplexer::HerdrCore
+            | Multiplexer::HerdrApp
+            | Multiplexer::Rex
+            | Multiplexer::Orca
+    ) && tmux_present;
+    Ok(
+        if nested
+            && matches!(
+                host,
+                Multiplexer::HerdrApp | Multiplexer::Rex | Multiplexer::Orca
+            )
+        {
+            let boundary_pid = match host {
+                Multiplexer::HerdrApp => super::herdr_app::current_terminal_pid(),
+                Multiplexer::Rex => rex_block_id
+                    .as_deref()
+                    .and_then(super::backends::rex::current_block_child_pid),
+                _ => None,
+            };
+            resolve_nested_owner(
+                host,
+                &tmux_pane_pids(),
+                &process_parents(),
+                std::process::id(),
+                parent_pid(),
+                boundary_pid,
+            )
+        } else if nested {
+            resolve_host(host, &tmux_pane_pids(), parent_pid(), std::process::id())
+        } else {
+            host
+        },
+    )
 }
 
 fn resolve_host(host: Multiplexer, panes: &[u32], parent: u32, self_pid: u32) -> Multiplexer {
@@ -123,19 +175,20 @@ fn resolve_host(host: Multiplexer, panes: &[u32], parent: u32, self_pid: u32) ->
     }
 }
 
-/// Follow wrappers and extension workers, stopping at the desktop terminal root
+/// Follow wrappers and extension workers, stopping at the host terminal root
 /// before any inherited outer tmux pane can claim the process.
-fn desktop_owner(
+fn resolve_nested_owner(
+    host: Multiplexer,
     panes: &[u32],
     parents: &[(u32, u32)],
     self_pid: u32,
     parent: u32,
-    desktop_pid: Option<u32>,
+    boundary_pid: Option<u32>,
 ) -> Multiplexer {
     let mut pid = self_pid;
     for _ in 0..64 {
-        if Some(pid) == desktop_pid {
-            return Multiplexer::HerdrApp;
+        if Some(pid) == boundary_pid {
+            return host;
         }
         if panes.contains(&pid) {
             return Multiplexer::Tmux;
@@ -152,7 +205,25 @@ fn desktop_owner(
             _ => break,
         }
     }
-    Multiplexer::HerdrApp
+    host
+}
+
+#[cfg(test)]
+fn desktop_owner(
+    panes: &[u32],
+    parents: &[(u32, u32)],
+    self_pid: u32,
+    parent: u32,
+    desktop_pid: Option<u32>,
+) -> Multiplexer {
+    resolve_nested_owner(
+        Multiplexer::HerdrApp,
+        panes,
+        parents,
+        self_pid,
+        parent,
+        desktop_pid,
+    )
 }
 
 fn process_parents() -> Vec<(u32, u32)> {
@@ -366,6 +437,50 @@ mod tests {
         assert_eq!(
             desktop_owner(&[300], &[(600, 500), (500, 600)], 700, 600, None),
             Multiplexer::HerdrApp
+        );
+    }
+
+    #[test]
+    fn rex_and_orca_env_detection_and_nested_tmux_ancestry() {
+        assert_eq!(
+            Multiplexer::detect_from(present(&["REX_BLOCK"])),
+            Multiplexer::Rex
+        );
+        assert_eq!(
+            Multiplexer::detect_from(present(&["ORCA_TERMINAL_HANDLE"])),
+            Multiplexer::Orca
+        );
+        assert_eq!(
+            Multiplexer::detect_from(present(&["ORCA_WORKSPACE_ID"])),
+            Multiplexer::Orca
+        );
+        assert_eq!(
+            Multiplexer::detect_from(present(&["REX_BLOCK", "TMUX"])),
+            Multiplexer::Rex
+        );
+        assert_eq!(
+            Multiplexer::detect_from(present(&["ORCA_TERMINAL_HANDLE", "TMUX"])),
+            Multiplexer::Orca
+        );
+        let parents = [(600, 500), (500, 400), (400, 300), (300, 200)];
+        // Inner tmux inside Rex resolves to Tmux.
+        assert_eq!(
+            resolve_nested_owner(Multiplexer::Rex, &[400], &parents, 700, 600, Some(200)),
+            Multiplexer::Tmux
+        );
+        // Outer tmux above Rex boundary resolves to Rex.
+        assert_eq!(
+            resolve_nested_owner(Multiplexer::Rex, &[200], &parents, 700, 600, Some(300)),
+            Multiplexer::Rex
+        );
+        // Inner tmux inside Orca resolves to Tmux; plain Orca resolves to Orca.
+        assert_eq!(
+            resolve_nested_owner(Multiplexer::Orca, &[400], &parents, 700, 600, None),
+            Multiplexer::Tmux
+        );
+        assert_eq!(
+            resolve_nested_owner(Multiplexer::Orca, &[999], &parents, 700, 600, None),
+            Multiplexer::Orca
         );
     }
 

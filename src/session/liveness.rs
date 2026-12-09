@@ -65,6 +65,18 @@ pub(crate) fn checked_pane_sessions(kind: &str) -> color_eyre::Result<Vec<LivePa
                 .map_err(|message| color_eyre::eyre::eyre!(message))?,
         );
     }
+    if kind == "rex" {
+        return canonicalize_checked_panes(
+            super::backends::rex::pane_sessions()
+                .map_err(|message| color_eyre::eyre::eyre!(message))?,
+        );
+    }
+    if kind == "orca" {
+        return canonicalize_checked_panes(
+            super::backends::orca::pane_sessions()
+                .map_err(|message| color_eyre::eyre::eyre!(message))?,
+        );
+    }
     checked_pane_sessions_with(kind, std::process::Command::new(kind))
 }
 

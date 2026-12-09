@@ -5,6 +5,8 @@ const BACKEND_ITEMS = Object.freeze([
   Object.freeze({ label: 'herdr (legacy)', kind: 'herdr' }),
   Object.freeze({ label: 'Herdr core', kind: 'herdr-core' }),
   Object.freeze({ label: 'Herdr desktop', kind: 'herdr-app' }),
+  Object.freeze({ label: 'Rex', kind: 'rex' }),
+  Object.freeze({ label: 'Orca', kind: 'orca' }),
 ]);
 
 const BACKEND_IDS = Object.freeze(BACKEND_ITEMS.map(item => item.kind));

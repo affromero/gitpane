@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 mod herdr;
+mod orca;
+mod rex;
 mod tmux;
 
 use super::{Action, BridgeError, Scope, selected_with_base};
@@ -14,6 +16,8 @@ use crate::session::env::Multiplexer;
 use crate::session::launcher::LaunchPlan;
 use crate::session::{launcher, liveness};
 use herdr::{core_choices, desktop_choices, herdr_choices, verified_created_tab};
+use orca::orca_choices;
+use rex::rex_choices;
 use tmux::tmux_choices;
 
 #[derive(Deserialize)]
@@ -162,7 +166,12 @@ pub(super) fn requested_target(placement: &str) -> Result<Option<&str>, BridgeEr
     Ok(target)
 }
 
-fn collect(action: &Action, identity: &str, backend: &str) -> Result<Vec<Choice>, BridgeError> {
+fn collect(
+    action: &Action,
+    identity: &str,
+    backend: &str,
+    repo: &Path,
+) -> Result<Vec<Choice>, BridgeError> {
     if action.kind != "review"
         && action
             .command
@@ -185,6 +194,8 @@ fn collect(action: &Action, identity: &str, backend: &str) -> Result<Vec<Choice>
         "herdr" => herdr_choices(action, identity),
         "herdr-core" => core_choices(action, identity),
         "herdr-app" => desktop_choices(action, identity),
+        "rex" => rex_choices(action, identity),
+        "orca" => orca_choices(action, identity, repo),
         _ => Err(error("invalid_request", "Unknown multiplexer backend.")),
     }
 }
@@ -202,7 +213,7 @@ pub(in crate::bridge) fn choices(
         &input.fingerprint,
         input.expected_base_ref.as_deref(),
     )?;
-    let choices = collect(&action, &fingerprint, &input.backend)?;
+    let choices = collect(&action, &fingerprint, &input.backend, &repo)?;
     selected_with_base(
         &repo,
         &input.id,
@@ -291,7 +302,7 @@ pub(in crate::bridge) fn execute(
         &input.fingerprint,
         input.expected_base_ref.as_deref(),
     )?;
-    let choices = collect(&action, &fingerprint, &input.backend)?;
+    let choices = collect(&action, &fingerprint, &input.backend, &repo)?;
     let choice = choices
         .iter()
         .find(|choice| choice.id == input.choice && choice.token == input.context_token)
@@ -342,6 +353,26 @@ pub(in crate::bridge) fn execute(
             crate::session::herdr_app::validate_launch_response(&output.stdout)
                 .map_err(|message| error("outcome_unknown", message))?;
         }
+        LaunchPlan::Rex { placement, command } => {
+            let context = crate::session::backends::rex::current_context().ok();
+            let create = crate::session::backends::rex::prepare_launch(
+                &placement,
+                &repo,
+                command.as_deref(),
+                context.as_ref(),
+            )
+            .map_err(|message| error("session_error", message))?;
+            launch(&create, &repo, false)?;
+        }
+        LaunchPlan::Orca { placement, command } => {
+            let create = crate::session::backends::orca::prepare_launch(
+                &placement,
+                &repo,
+                command.as_deref(),
+            )
+            .map_err(|message| error("session_error", message))?;
+            launch(&create, &repo, false)?;
+        }
         // A core launch is one `hc run`, and its reply names the terminal it
         // created. Read the space again here: the token above proves it has not
         // moved since the choice was made, so this is the value to use.
@@ -374,7 +405,7 @@ pub(in crate::bridge) fn execute(
                     input.expected_base_ref.as_deref(),
                 )
                 .is_ok()
-                    && collect(&action, &fingerprint, &input.backend).is_ok_and(|values| {
+                    && collect(&action, &fingerprint, &input.backend, &repo).is_ok_and(|values| {
                         values.iter().any(|value| {
                             value.id == input.choice && value.token == input.context_token
                         })
