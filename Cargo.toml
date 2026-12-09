@@ -28,7 +28,7 @@ directories = "6"
 futures-util = { version = "0.3", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
-git2 = "0.21"
+git2 = { version = "0.21", features = ["vendored-libgit2"] }
 walkdir = "2"
 ignore = "0.4"
 notify = "9"
