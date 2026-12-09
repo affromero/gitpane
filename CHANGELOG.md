@@ -4,6 +4,20 @@ All notable changes to gitpane are documented here.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-09
+
+### Added
+- Support Rex, Orca, cmux, Zellij, WezTerm, and Kitty alongside tmux and Herdr (desktop, core, and legacy) through a unified multiplexer backend registry with reachability-gated `auto` detection, local-only fencing, and `[session]` configuration (`backend` and opt-in `emit_osc7501`). ([#318](https://github.com/affromero/gitpane/pull/318), closes [#317](https://github.com/affromero/gitpane/issues/317))
+- Show OSC 7501 agent status indicators (`▲` blocked, `✕` error, `◐` working, `✓` done, `◉` active) and readable session labels across the TUI and VS Code extension, and press `A` in the TUI to jump to the next repository or worktree needing attention. ([#318](https://github.com/affromero/gitpane/pull/318), closes [#317](https://github.com/affromero/gitpane/issues/317))
+- Add backend-neutral placements (`split-right`, `split-down`, `new-tab`, `new-workspace`), multi-backend visibility probing for Rex and official Herdr desktop, and one-step `New worktree & open…` (`[worktree] open_on_create`). ([#318](https://github.com/affromero/gitpane/pull/318), closes [#317](https://github.com/affromero/gitpane/issues/317))
+
+### Fixed
+- Eliminate submodule validation worker-cap contention (`Too many submodule checks are running. Try again.`) and related cancellation, throttling, and refresh races in the VS Code extension. ([#316](https://github.com/affromero/gitpane/pull/316), closes [#315](https://github.com/affromero/gitpane/issues/315))
+- Enable `vendored-libgit2` on `git2` so release and CI binaries statically link pinned `libgit2` instead of dynamically linking a host Homebrew library. ([#321](https://github.com/affromero/gitpane/pull/321), closes [#320](https://github.com/affromero/gitpane/issues/320))
+
+### Changed
+- Update `serde`, `serde_core`, and `serde_derive` from yanked 1.0.229 to 1.0.230 in `Cargo.lock`. ([#316](https://github.com/affromero/gitpane/pull/316))
+
 ## [0.20.5] - 2026-12-08
 
 ### Fixed
