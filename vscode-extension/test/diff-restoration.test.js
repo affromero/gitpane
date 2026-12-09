@@ -193,3 +193,66 @@ test('unsupported saved restoration data is preserved and reported', async () =>
   assert.equal(written, false);
   assert.deepEqual(saved, { version: 2, entries: { future: true } });
 });
+
+test('concurrent diff restoration throttles verification and retries transient busy', async t => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'gitpane-restore-burst-'));
+  const repoPath = path.join(workspace, 'repo');
+  fs.mkdirSync(repoPath);
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  const scope = { roots: [workspace], rootSources: [workspace], rootIdentities: ['b'.repeat(64)] };
+  const identity = 'a'.repeat(64);
+  const repo = { rootUri: uri(repoPath) };
+  const records = Array.from({ length: 6 }, (_, index) => ({
+    group: 'working', kind: 'working_modified', path: `file${index + 1}.txt`, original_path: null, conflict_stages: null, is_submodule: false
+  }));
+  const uris = records.map((_, index) => uri(`/opaque/file${index + 1}.txt`, 'gitpane-blob'));
+  const entries = Object.fromEntries(uris.map((doc, index) => [doc.toString(), {
+    repo: repoPath, identity, record: records[index], which: 'left',
+    scope: JSON.stringify([scope.roots, scope.rootSources, scope.rootIdentities])
+  }]));
+  const state = new Map([['gitpane.diffRestoration', { version: 1, entries }]]);
+  const workspaceState = { get: key => state.get(key), async update(key, value) { state.set(key, structuredClone(value)); } };
+  const vscode = { EventEmitter, Uri: { file: value => uri(value) }, workspace: { isTrusted: true }, FileType: { File: 1 },
+    window: { async showWarningMessage() {} } };
+  const tree = {
+    git: { repositories: [repo], onDidOpenRepository: () => ({ dispose() {} }) },
+    backendStatuses: new Map([[repo.rootUri.toString(), { repo_identity: identity }]]),
+    submoduleHierarchy: { edges: new Map() },
+    repositoryToken: () => 1,
+    isCurrentRepository: () => true,
+    contentRevision: () => 0,
+    onDidChangeTreeData: () => ({ dispose() {} })
+  };
+  let activeVerify = 0, maxConcurrentVerify = 0, busyInjected = false;
+  const backend = {
+    async mutationSnapshot() { return scope; },
+    isCurrentMutation: () => true,
+    async gitSideSession() { return { git: { key: 'git' } }; },
+    gitSideCurrent: () => true,
+    async verifyChanges(_repo, record) {
+      if (activeVerify >= 4) throw Object.assign(new Error('Too many file checks are running. Try again.'), { code: 'busy' });
+      activeVerify++;
+      maxConcurrentVerify = Math.max(maxConcurrentVerify, activeVerify);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 15));
+        if (!busyInjected) {
+          busyInjected = true;
+          throw Object.assign(new Error('Too many file checks are running. Try again.'), { code: 'busy' });
+        }
+        return { change: record };
+      } finally { activeVerify--; }
+    },
+    async gitSideOperation(_session, _identity, operation) {
+      if (operation.kind === 'verified_content') return Buffer.from('ok');
+      return { version: 1, volatile: false, replacements: 'c'.repeat(64), config: 'd'.repeat(64),
+        results: [{ metadata: { oid: 'e'.repeat(40), mode: 0o100644, size: 2, head_oid: null } }] };
+    }
+  };
+  const docs = new LinkDocuments(vscode, tree, backend, workspaceState);
+  t.after(() => docs.dispose());
+  docs.finishInitialization();
+  const contents = await Promise.all(uris.map(doc => docs.readFile(doc)));
+  assert.ok(maxConcurrentVerify <= 2, `expected at most 2 concurrent verifications, saw ${maxConcurrentVerify}`);
+  assert.equal(busyInjected, true);
+  assert.deepEqual(contents.map(buf => buf.toString()), Array(6).fill('ok'));
+});

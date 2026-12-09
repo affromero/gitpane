@@ -37,7 +37,7 @@ const { receiveViewMessage } = require('./view-messages');
 const { WorkspaceViews } = require('./workspace-views');
 const { refreshTarget } = require('./target-refresh');
 const { externalSubmodules, submoduleStateKey } = require('./external-submodules');
-const { isSha256Hex } = require('./shared');
+const { createLimiter, isSha256Hex } = require('./shared');
 
 class GitpaneViewProvider {
   constructor(tree, extensionUri, theme, worktreeDisplay, options = {}) {
@@ -57,6 +57,8 @@ class GitpaneViewProvider {
     this.worktrees = new Map();
     this.stashView = new StashView(this, options.stash || unsupportedStashSource());
     this.externalOwners = new Map();
+    this.externalStatusPending = new Map();
+    this.externalStatusLimiter = createLimiter(2);
     this.searchRequests = new Map();
     this.worktreeReveals = new Map();
     this.worktreeRevealError = undefined;
@@ -66,6 +68,7 @@ class GitpaneViewProvider {
     this.pager = new ChangePager(tree.backend, () => this.publish(), error => tree.output?.appendLine(`Could not release changes: ${error.message}`));
     this.refreshChangesTimer = undefined;
     this.refreshChangesInFlight = undefined;
+    this.refreshingChanges = 0;
     this.refreshInterval = DEFAULT_REFRESH_INTERVAL;
     this.worktreeExpansion = undefined;
     this.subscription = tree.onDidChangeTreeData(() => { this.publish(); this.scheduleChangesRefresh(); });
@@ -326,6 +329,15 @@ class GitpaneViewProvider {
     await this.loadChanges(id);
   }
 
+  refreshExternalStatus(id, owner, repoPath) {
+    const existing = this.externalStatusPending.get(id);
+    if (existing && existing.owner === owner) return existing.pending;
+    const pending = this.externalStatusLimiter.run(() => this.tree.backend.externalStatus(repoPath))
+      .finally(() => { if (this.externalStatusPending.get(id)?.pending === pending) this.externalStatusPending.delete(id); });
+    this.externalStatusPending.set(id, { owner, pending });
+    return pending;
+  }
+
   async loadChanges(id) {
     const repo = this.currentOwner(id);
     if (!repo) return;
@@ -334,7 +346,7 @@ class GitpaneViewProvider {
       (repo.externalToken ? !!this.externalOwners.get(id)?.guard() : this.tree.isCurrentRepository(repo, token));
     if (repo.externalToken) {
       const owner = this.externalOwners.get(id);
-      const status = await this.tree.backend.externalStatus(repo.rootUri.fsPath);
+      const status = await this.refreshExternalStatus(id, owner, repo.rootUri.fsPath);
       if (!guard() || !owner || owner !== this.externalOwners.get(id) || status?.repo_identity !== owner.status.repo_identity) return;
       owner.status = status;
     }
@@ -343,7 +355,8 @@ class GitpaneViewProvider {
   }
 
   scheduleChangesRefresh() {
-    if (this.refreshChangesTimer !== undefined || this.refreshChangesInFlight || !this.visible || !this.pager.entries.size) return;
+    if (this.disposed || this.refreshingChanges > 0 || this.refreshChangesTimer !== undefined ||
+        this.refreshChangesInFlight || !this.visible || !this.pager.entries.size) return;
     this.refreshChangesTimer = setTimeout(async () => {
       this.refreshChangesTimer = undefined;
       if (!this.visible) return;
@@ -355,6 +368,7 @@ class GitpaneViewProvider {
             if (!this.currentOwner(id)) { this.pager.release(id); return; }
             try { await this.loadChanges(id); }
             catch (error) {
+              if (this.disposed || ['stale_target', 'workspace_changed'].includes(error?.code)) return;
               this.tree.fail(`Could not refresh changes: ${error.message}`);
               this.tree.changed();
             }
@@ -421,17 +435,31 @@ class GitpaneViewProvider {
 
   async refresh(retryBackend = false) {
     if (retryBackend) this.worktreeRevealError = undefined;
-    await this.tree.refresh(retryBackend);
-    if (retryBackend && this.theme?.error) await this.theme.retry();
-    if (retryBackend && this.worktreeDisplay?.error) await this.worktreeDisplay.retry();
-    const ids = [...this.pager.entries.keys()];
-    for (let offset = 0; offset < ids.length; offset += 4) {
-      await Promise.all(ids.slice(offset, offset + 4).map(async id => {
-        const pending = this.pager.get(id)?.pending;
-        if (pending) await pending;
-        if (this.currentOwner(id)) await this.loadChanges(id);
-        else this.pager.release(id);
-      }));
+    this.refreshingChanges++;
+    try {
+      if (this.refreshChangesTimer !== undefined) {
+        clearTimeout(this.refreshChangesTimer);
+        this.refreshChangesTimer = undefined;
+      }
+      if (this.refreshChangesInFlight) await this.refreshChangesInFlight.catch(() => {});
+      await this.tree.refresh(retryBackend);
+      if (retryBackend && this.theme?.error) await this.theme.retry();
+      if (retryBackend && this.worktreeDisplay?.error) await this.worktreeDisplay.retry();
+      const ids = [...this.pager.entries.keys()];
+      for (let offset = 0; offset < ids.length; offset += 4) {
+        await Promise.all(ids.slice(offset, offset + 4).map(async id => {
+          const pending = this.pager.get(id)?.pending;
+          if (pending) await pending;
+          if (!this.currentOwner(id)) { this.pager.release(id); return; }
+          try { await this.loadChanges(id); }
+          catch (error) {
+            if (!this.disposed && !['stale_target', 'workspace_changed'].includes(error?.code)) throw error;
+          }
+        }));
+      }
+    } finally {
+      this.refreshingChanges--;
+      this.scheduleChangesRefresh();
     }
   }
 
@@ -667,7 +695,13 @@ class GitpaneViewProvider {
     this.themeSubscription?.dispose();
     this.worktreeDisplaySubscription?.dispose();
     this.tree.setVisible(false);
-    if (this.refreshChangesTimer !== undefined) clearTimeout(this.refreshChangesTimer);
+    if (this.refreshChangesTimer !== undefined) {
+      clearTimeout(this.refreshChangesTimer);
+      this.refreshChangesTimer = undefined;
+    }
+    this.externalStatusLimiter.dispose(Object.assign(new Error('Worktree is no longer available.'), { code: 'stale_target' }));
+    this.externalStatusPending.clear();
+    this.externalOwners.clear();
     this.pager.dispose();
     this.subscription.dispose();
     for (const disposable of this.viewDisposables) disposable.dispose();

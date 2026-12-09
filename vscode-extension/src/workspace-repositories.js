@@ -198,7 +198,9 @@ class WorkspaceRepositories {
     this.timer = setTimeout(() => {
       this.timer = undefined; this.restoring = true;
       const epoch = this.epoch, version = this.version;
-      const current = () => !this.disposed && this.visible && !this.interactive && this.epoch === epoch && this.version === version;
+      const backendGeneration = this.backend.generation, treeGeneration = this.tree.backendGeneration;
+      const current = () => !this.disposed && this.visible && !this.interactive && this.epoch === epoch &&
+        this.version === version && this.backend.generation === backendGeneration && this.tree.backendGeneration === treeGeneration;
       let retry = false;
       (async () => {
         const errors = [];
@@ -206,7 +208,7 @@ class WorkspaceRepositories {
           if (!current()) return;
           try { await this.open(entry, current); }
           catch (error) {
-            if (!current()) return;
+            if (!current() || error?.code === 'workspace_changed') return;
             errors.push(error.message);
             if (!['open_pending', 'open_failed', 'repository_error', 'outside_workspace', 'stale_target'].includes(error.code)) break;
           }

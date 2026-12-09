@@ -300,6 +300,11 @@ class GraphProvider {
         return true;
       } catch (error) {
         if (current()) {
+          if (error?.code === 'workspace_changed') {
+            this.revision = undefined;
+            this.pollAgain = true;
+            return false;
+          }
           this.retryBackoff = true;
           this.invalidate(`Could not validate the parent submodule: ${error.message}`, true);
         }
@@ -323,6 +328,7 @@ class GraphProvider {
     const panel = this.panel;
     const epoch = this.pollEpoch;
     const generation = this.graphGeneration;
+    const backendGeneration = this.backend.generation;
     const current = () => this.panel === panel && panel.visible !== false && this.pollEpoch === epoch &&
       this.graphGeneration === generation && this.isCurrentRepo(repo);
     this.pollPending = true;
@@ -337,6 +343,10 @@ class GraphProvider {
     } catch (error) {
       if (current()) {
         this.revision = undefined;
+        if (error?.code === 'workspace_changed' || backendGeneration !== this.backend.generation) {
+          this.pollAgain = true;
+          return;
+        }
         this.retryBackoff = true;
         this.invalidate(error.message, true);
       }
@@ -492,6 +502,11 @@ class GraphProvider {
       if (this.selected) await this.loadCommit(this.selected);
     } catch (error) {
       if (generation !== this.graphGeneration || this.panel !== panel || panel.visible === false || !this.isCurrentRepo(repo)) return;
+      if (error?.code === 'workspace_changed' || backendGeneration !== this.backend.generation) {
+        this.revision = undefined;
+        this.pollAgain = true;
+        return;
+      }
       this.rows.clear();
       this.interactive = false;
       this.segments.clear();

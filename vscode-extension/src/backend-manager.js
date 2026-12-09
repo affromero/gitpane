@@ -50,6 +50,7 @@ class BackendManager {
     this.validationEpoch = 0;
     this.pinValidationEpoch = 0;
     this.pinValidationClient = undefined;
+    this.pinValidationActive = false;
     this.activeValidations = 0;
     this.verifyClients = new Set();
     this.externalStatusClients = new Set();
@@ -568,6 +569,11 @@ class BackendManager {
         throw new BridgeError('workspace_changed', 'Workspace changed while validating the submodule pin.');
       }
       return result;
+    } catch (error) {
+      if (this.disposed || epoch !== this.validationEpoch) {
+        throw new BridgeError('workspace_changed', 'Submodule pin validation was cancelled.');
+      }
+      throw error;
     } finally { this.activeValidations--; }
   }
 
@@ -721,8 +727,8 @@ class BackendManager {
       }
       throw error;
     } finally {
-      await client.shutdown({ immediate: !completedProbe });
-      if (this.livenessClient === client) this.livenessClient = undefined;
+      try { await client.shutdown({ immediate: !completedProbe }); }
+      finally { if (this.livenessClient === client) this.livenessClient = undefined; }
     }
   }
 

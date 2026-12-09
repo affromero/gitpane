@@ -28,7 +28,12 @@ async function openChangesSession(manager, repo) {
   };
   const run = async operation => {
     if (!await current()) throw new BridgeError('workspace_changed', 'Workspace changed before checking the file.');
-    const result = await operation();
+    let result;
+    try { result = await operation(); }
+    catch (error) {
+      if (manager.disposed || closed || !valid()) throw new BridgeError('workspace_changed', 'Workspace changed while checking the file.');
+      throw error;
+    }
     if (!await current()) throw new BridgeError('workspace_changed', 'Workspace changed while checking the file.');
     return result;
   };
@@ -44,7 +49,11 @@ async function openChangesSession(manager, repo) {
         client.findChange(repoPath, id, record.path, record.group)),
       close
     };
-  } catch (error) { close(); throw error; }
+  } catch (error) {
+    close();
+    if (manager.disposed || !valid()) throw new BridgeError('workspace_changed', 'Workspace changed before checking the file.');
+    throw error;
+  }
 }
 
 module.exports = { openChangesSession };

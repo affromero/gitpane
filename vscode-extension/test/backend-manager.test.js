@@ -766,7 +766,17 @@ test('background pin validation cannot block interactive validation and can be c
   const repo = path.join(root, 'repo');
   const link = name => ({ path: name, parent_identity: '1'.repeat(64), child_identity: '2'.repeat(64) });
   const session = await manager.openPinValidationSession();
-  const pending = session.validate(repo, [link('slow')]);
+  await assert.rejects(manager.openPinValidationSession(), error => error.code === 'busy');
+  const slowChain = { repo, child_repo: path.join(repo, 'child'), path: 'slow' };
+  const fourActive = Array.from({ length: 4 }, () => manager.validateSubmoduleChain([slowChain]));
+  await assert.rejects(manager.validateSubmoduleChain([slowChain]), error => error.code === 'busy');
+  manager.cancelValidation();
+  await Promise.all(fourActive.map(promise => assert.rejects(promise, error => error.code === 'workspace_changed')));
+  await session.close();
+  assert.equal(manager.pinValidationClient, undefined);
+  assert.equal(manager.pinValidationActive, false);
+  const nextSession = await manager.openPinValidationSession();
+  const pending = nextSession.validate(repo, [link('slow')]);
   const rejected = assert.rejects(pending);
   const deadline = Date.now() + 5000;
   while (!manager.pinValidationClient) {
@@ -774,10 +784,24 @@ test('background pin validation cannot block interactive validation and can be c
     await new Promise(resolve => setTimeout(resolve, 5));
   }
   assert.deepEqual(await manager.validateSubmodulePin(repo, [link('child')]), { repos: [repo, path.join(repo, 'child')] });
-  manager.cancelPinValidation();
+  const interruptedPin = manager.validateSubmodulePin(repo, [link('slow')]);
+  const pinRejected = assert.rejects(interruptedPin, error => error.code === 'workspace_changed');
+  manager.cancelValidation();
   await rejected;
-  await session.close();
+  await pinRejected;
+  await nextSession.close();
   assert.equal(manager.pinValidationClient, undefined);
+  assert.equal(manager.pinValidationActive, false);
+  const brokenShutdown = await manager.openPinValidationSession();
+  const originalShutdown = manager.pinValidationClient.shutdown.bind(manager.pinValidationClient);
+  manager.pinValidationClient.shutdown = async () => {
+    await originalShutdown({ immediate: true, closeStreams: true });
+    throw new Error('shutdown failure');
+  };
+  await assert.rejects(brokenShutdown.close(), /shutdown failure/);
+  assert.equal(manager.pinValidationActive, false, 'failed shutdown still releases the pin session lease');
+  const recovered = await manager.openPinValidationSession();
+  await recovered.close();
 });
 
 test('session discovery is limited to current workspace repositories', async t => {

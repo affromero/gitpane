@@ -82,13 +82,13 @@ class WorkspaceFetch {
       }
       const result = automaticGuard ? await this.fetch(targets, undefined, automaticGuard) : await this.vscode.window.withProgress({
         location: this.vscode.ProgressLocation.Notification, title: 'Gitpane: Fetch Workspace', cancellable: false
-      }, progress => this.fetch(targets, progress));
+      }, progress => this.fetch(targets, progress, () => !this.disposed));
       let refreshFailure;
-      try { if (!automaticGuard || automaticGuard()) await this.refresh(); }
+      try { if (!this.disposed && (!automaticGuard || automaticGuard())) await this.refresh(); }
       catch (error) { refreshFailure = error?.message || String(error); }
       for (const failure of result.failures) this.output.appendLine(`Gitpane fetch failed for ${failure.path}: ${failure.message}`);
       if (refreshFailure) this.output.appendLine(`Gitpane could not refresh after fetch: ${refreshFailure}`);
-      if (automaticGuard) return;
+      if (automaticGuard || this.disposed) return;
       if (!result.failures.length && !refreshFailure) {
         await this.vscode.window.showInformationMessage(`Fetched ${result.fetched} ${result.fetched === 1 ? 'repository' : 'repositories'}.`);
         return;
@@ -135,7 +135,7 @@ class WorkspaceFetch {
               if (!session) session = await this.backend.openPreviewFetchSession();
               try { preview = await session.preview(target.path); }
               catch (error) {
-                if (['service_exited', 'io_error', 'protocol_error', 'timeout', 'disposed'].includes(error?.code)) {
+                if (['service_exited', 'io_error', 'protocol_error', 'timeout', 'disposed', 'response_too_large', 'spawn_error', 'not_initialized'].includes(error?.code)) {
                   await session.close().catch(() => {});
                   session = undefined;
                 }
