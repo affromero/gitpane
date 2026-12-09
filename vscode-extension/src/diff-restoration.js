@@ -3,10 +3,13 @@
 const { validRecord } = require('./change-pager');
 const { richComparison } = require('./model');
 const { createLiveGitSide } = require('./git-side-documents');
+const { createLimiter } = require('./shared');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const KEY = 'gitpane.diffRestoration';
+const MAX_CONCURRENT_VERIFICATIONS = 2;
+const BUSY_RETRY_DELAY_MS = 100;
 const supported = new Set(['working_modified', 'working_deleted', 'index_modified', 'index_added', 'index_deleted']);
 const scopeKey = snapshot => JSON.stringify([snapshot.roots, snapshot.rootSources, snapshot.rootIdentities]);
 
@@ -21,6 +24,7 @@ class DiffRestoration {
     this.pending = new Map();
     this.closed = new Set();
     this.waiters = new Map();
+    this.verificationLimiter = createLimiter(MAX_CONCURRENT_VERIFICATIONS);
     this.disposed = false;
   }
 
@@ -124,6 +128,21 @@ class DiffRestoration {
     });
   }
 
+  waitDelay(key, delay) {
+    if (delay <= 0 || this.disposed || this.links.disposed || this.closed.has(key)) return Promise.resolve();
+    return new Promise(resolve => {
+      let timer;
+      const finish = () => {
+        clearTimeout(timer);
+        this.waiters.delete(key);
+        resolve();
+      };
+      this.waiters.set(key, finish);
+      timer = setTimeout(finish, delay);
+      timer.unref?.();
+    });
+  }
+
   async canRetry(descriptor, key) {
     await this.writes;
     if (this.disposed || this.links.disposed || this.closed.has(key) || this.vscode.workspace.isTrusted !== true ||
@@ -171,13 +190,25 @@ class DiffRestoration {
       if (!current()) { if (await this.canRetry(descriptor, uri.toString())) continue; return false; }
       const revision = this.tree.contentRevision(repo);
       let result;
-      try { result = await this.backend.verifyChanges(descriptor.repo, descriptor.record); }
-      catch (error) {
+      try {
+        result = await this.verificationLimiter.run(() => {
+          if (this.disposed || this.links.disposed || !current()) return undefined;
+          return this.backend.verifyChanges(descriptor.repo, descriptor.record);
+        });
+      } catch (error) {
+        if (this.disposed || this.links.disposed) return false;
         if (error?.code === 'workspace_changed' && await this.canRetry(descriptor, uri.toString())) { lastChange = error; continue; }
+        if (error?.code === 'busy' && await this.canRetry(descriptor, uri.toString())) {
+          lastChange = error;
+          if (attempts >= 8) throw error;
+          await this.waitDelay(uri.toString(), Math.min(BUSY_RETRY_DELAY_MS, Math.max(0, deadline - Date.now())));
+          continue;
+        }
         throw error;
       }
+      if (this.disposed || this.links.disposed) return false;
       await this.writes;
-      if (!current() || revision !== this.tree.contentRevision(repo)) {
+      if (result === undefined || !current() || revision !== this.tree.contentRevision(repo)) {
         if (await this.canRetry(descriptor, uri.toString())) continue;
         return false;
       }
@@ -207,6 +238,7 @@ class DiffRestoration {
 
   dispose() {
     this.disposed = true;
+    this.verificationLimiter.dispose(Object.assign(new Error('The Gitpane diff is no longer available.'), { code: 'disposed' }));
     for (const wake of this.waiters.values()) wake();
   }
 }

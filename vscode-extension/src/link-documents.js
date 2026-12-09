@@ -311,7 +311,7 @@ class LinkDocuments {
           if (entry.batch) {
             const result = pointerResults.get(entry.group);
             current = !!result?.valid && (!entry.guardSync || entry.guardSync());
-            if (result && !result.valid && result.code !== 'stale_target') {
+            if (result && !result.valid && !['stale_target', 'workspace_changed'].includes(result.code)) {
               failure = Object.assign(new Error(result.message), { code: result.code });
             }
           } else if (entry.liveBatch && entry.group) {

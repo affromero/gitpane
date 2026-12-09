@@ -78,7 +78,7 @@ class SubmoduleProvider {
       } catch (error) {
         failed = true;
         watch.retryAt = Date.now() + 5000;
-        if (this.graphWatch === watch && !this.disposed) {
+        if (this.graphWatch === watch && !this.disposed && watch.current() && error?.code !== 'workspace_changed') {
           await this.vscode.window.showErrorMessage(`Gitpane submodule: ${error.message}`);
         }
       } finally {

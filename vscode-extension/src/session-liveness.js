@@ -97,7 +97,10 @@ class SessionLiveness {
       const paths = targets.map(target => target.path);
       const result = await this.backend.sessionLiveness(paths);
       if (!this.visible || this.disposed || epoch !== this.epoch || generation !== this.backend.generation ||
-          signature !== JSON.stringify(this.tree.sessionTargets())) return;
+          signature !== JSON.stringify(this.tree.sessionTargets())) {
+        if (this.lastProbe === signature) this.lastProbe = undefined;
+        return;
+      }
       if (!result || typeof result.enabled !== 'boolean' || !Array.isArray(result.repos) ||
           (result.enabled ? result.reason !== null || result.repos.length !== paths.length :
             !['disabled', 'unsupported'].includes(result.reason) || result.repos.length !== 0) ||
@@ -108,7 +111,10 @@ class SessionLiveness {
       this.error = undefined;
     } catch (error) {
       if (!this.visible || this.disposed || epoch !== this.epoch || generation !== this.backend.generation ||
-          signature !== JSON.stringify(this.tree.sessionTargets())) return;
+          signature !== JSON.stringify(this.tree.sessionTargets())) {
+        if (this.lastProbe === signature) this.lastProbe = undefined;
+        return;
+      }
       this.live = new Map();
       this.error = `Gitpane sessions: ${error?.message || String(error)}`;
     }

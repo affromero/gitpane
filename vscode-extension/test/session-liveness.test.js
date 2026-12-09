@@ -95,3 +95,22 @@ test('changing the session host waits for an in-flight probe and then refreshes'
   await waitFor(() => f.calls === 2 && f.controller.live.get('/workspace/main') === true);
   assert.equal(f.controller.error, undefined);
 });
+
+test('discarded probes re-probe promptly when targets flip back to the same signature', async t => {
+  const f = fixture();
+  t.after(() => f.controller.dispose());
+  let release;
+  f.request(() => new Promise(resolve => { release = resolve; }));
+  f.controller.setVisible(true);
+  await waitFor(() => !!release);
+  const originalTargets = [{ path: '/workspace/main', references: ['main:1'] }, { path: '/workspace/topic', references: ['topic:1'] }];
+  f.targets([{ path: '/workspace/main', references: ['main:2'] }]);
+  f.targets(originalTargets);
+  f.request(async paths => ({ enabled: true, reason: null, repos: paths.map(repo => ({ repo, live: true })) }));
+  release({ enabled: true, reason: null, repos: [
+    { repo: '/workspace/main', live: false }, { repo: '/workspace/topic', live: false }
+  ] });
+  const start = Date.now();
+  await waitFor(() => f.calls === 2 && f.controller.live.get('/workspace/main') === true);
+  assert.ok(Date.now() - start < 1000, 'discarded probe must not stall for the 5s idle interval');
+});

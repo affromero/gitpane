@@ -154,6 +154,8 @@ class RepositoryTree {
     const wasUnavailable = this.backendError !== undefined;
     if (state.status === 'initializing') {
       this.backendGeneration++;
+      this.sortGeneration++;
+      this.sortError = undefined;
       this.backendStatuses.clear();
       this.backendErrors.clear();
       this.backendError = undefined;
@@ -455,10 +457,12 @@ class RepositoryTree {
   async refreshSort() {
     if (this.disposed || this.sortOrder === 'workspace') return;
     const generation = this.sortGeneration;
+    const backendGeneration = this.backendGeneration;
     const order = this.sortOrder;
     const nodes = this.presentationView().records.map(({ repo }) => ({ repo }));
     const tokens = nodes.map(node => this.repositoryToken(node.repo));
-    const current = () => !this.disposed && generation === this.sortGeneration && order === this.sortOrder &&
+    const current = () => !this.disposed && generation === this.sortGeneration &&
+      backendGeneration === this.backendGeneration && order === this.sortOrder &&
       nodes.every((node, index) => this.isCurrentRepository(node.repo, tokens[index]));
     try {
       const repositories = nodes.map(({ repo }) => {
@@ -482,7 +486,7 @@ class RepositoryTree {
       this.sortError = undefined;
       if (changed) this.emitter.fire();
     } catch (error) {
-      if (!current()) return;
+      if (!current() || error?.code === 'workspace_changed') return;
       const nextError = `Could not sort repositories: ${error.message}`;
       const changed = this.sortError !== nextError;
       this.sortError = nextError;
@@ -647,8 +651,11 @@ class RepositoryTree {
       tokens: new Map(repos.map(repo => [repo.rootUri.toString(), this.repositoryToken(repo)])),
       visible: new Set(repos.map(repo => identityKey(this.repositoryIdentities.get(repo.rootUri.toString())))), groups: new Map() };
     await this.refreshRepositories(repos, cycle, true);
+    if (this.disposed || !this.visible) return;
     await this.submoduleDiscovery.refresh();
+    if (this.disposed || !this.visible) return;
     await this.submoduleHierarchy.refresh();
+    if (this.disposed || !this.visible) return;
     this.pollError = undefined;
     const after = this.reconcileSignature(this.git.repositories.filter(repo => this.isVisible(repo)));
     if (after !== before) this.scheduleChanged();
@@ -704,7 +711,7 @@ class RepositoryTree {
     if (this.busy) {
       return new Promise((resolve, reject) => {
         const waiter = {
-          resolve: () => { this.allRefreshWaiters.delete(waiter); resolve(); },
+          resolve: value => { this.allRefreshWaiters.delete(waiter); resolve(value); },
           reject: error => { this.allRefreshWaiters.delete(waiter); reject(error); },
           run: () => this.refreshTargets(repos, guard)
         };
