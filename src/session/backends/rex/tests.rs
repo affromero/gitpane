@@ -268,8 +268,32 @@ fn live_rex_ephemeral_server_roundtrip() {
         String::from_utf8_lossy(&create.stderr)
     );
 
-    // Query liveness against our ephemeral server using a child gitpane or
-    // direct rex commands; verify our parser reads the real live server output.
+    // Create a second session to simulate gitpane running in its own Rex block
+    // (`REX_BLOCK` set to session A while querying and focusing session B).
+    let host_create = Command::new("rex")
+        .env("REX_SERVER", &endpoint)
+        .args([
+            "--autostart=false",
+            "new",
+            "gitpane-host",
+            "-c",
+            work_dir.to_str().unwrap(),
+            "--shell=none",
+            "--",
+            "sh",
+            "-c",
+            "sleep 10",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        host_create.status.success(),
+        "rex new host session failed: {}",
+        String::from_utf8_lossy(&host_create.stderr)
+    );
+
+    // Query liveness against our ephemeral server using direct rex commands;
+    // verify our parser reads the real live server output across sessions.
     let status_out = Command::new("rex")
         .env("REX_SERVER", &endpoint)
         .args(["--autostart=false", "api", "call", "server.status"])
@@ -282,14 +306,22 @@ fn live_rex_ephemeral_server_roundtrip() {
         .output()
         .unwrap();
     let sessions = parse_sessions(&ls_out.stdout).unwrap();
-    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions.len(), 2);
+    let smoke_session = sessions
+        .iter()
+        .find(|s| s.label.as_deref() == Some("gitpane-smoke"))
+        .expect("gitpane-smoke session");
+    let host_session = sessions
+        .iter()
+        .find(|s| s.label.as_deref() == Some("gitpane-host"))
+        .expect("gitpane-host session");
     let inspect_out = Command::new("rex")
         .env("REX_SERVER", &endpoint)
         .args([
             "--autostart=false",
             "session",
             "inspect",
-            &sessions[0].session_id,
+            &smoke_session.session_id,
             "--json",
         ])
         .output()
@@ -297,17 +329,37 @@ fn live_rex_ephemeral_server_roundtrip() {
     let inspected = parse_session_inspect(&inspect_out.stdout).unwrap();
     let block = &inspected.windows[0].blocks[0];
     assert!(block.is_local_terminal(&status.host_id));
+    let host_inspect_out = Command::new("rex")
+        .env("REX_SERVER", &endpoint)
+        .args([
+            "--autostart=false",
+            "session",
+            "inspect",
+            &host_session.session_id,
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let host_inspected = parse_session_inspect(&host_inspect_out.stdout).unwrap();
+    let host_block = &host_inspected.windows[0].blocks[0];
 
-    // Wait briefly for the OSC 7501 sequence to register in Rex.
+    // Wait briefly for the OSC 7501 sequence to register in Rex. Pass REX_BLOCK
+    // pointing to the other session while scoping with -s/-w to prove
+    // cross-session queries do not fail with "block target not found".
     let status_deadline = Instant::now() + Duration::from_secs(3);
     let mut observed = None;
     while Instant::now() < status_deadline {
         let out = Command::new("rex")
             .env("REX_SERVER", &endpoint)
+            .env("REX_BLOCK", &host_block.block_id)
             .args([
                 "--autostart=false",
                 "block",
                 "call",
+                "-s",
+                &block.session_id,
+                "-w",
+                &block.window_id,
                 "-b",
                 &block.block_id,
                 "program_status",
@@ -328,10 +380,15 @@ fn live_rex_ephemeral_server_roundtrip() {
 
     let proc_out = Command::new("rex")
         .env("REX_SERVER", &endpoint)
+        .env("REX_BLOCK", &host_block.block_id)
         .args([
             "--autostart=false",
             "block",
             "call",
+            "-s",
+            &block.session_id,
+            "-w",
+            &block.window_id,
             "-b",
             &block.block_id,
             "process",
@@ -348,7 +405,7 @@ fn live_rex_ephemeral_server_roundtrip() {
     let ctx = RexContext {
         instance_id: status.instance_id,
         host_id: status.host_id,
-        session_id: sessions[0].session_id.clone(),
+        session_id: smoke_session.session_id.clone(),
         window_id: inspected.windows[0].window_id.clone(),
         block_id: block.block_id.clone(),
     };
@@ -361,6 +418,7 @@ fn live_rex_ephemeral_server_roundtrip() {
     .unwrap();
     let split_out = Command::new(&split_argv[0])
         .env("REX_SERVER", &endpoint)
+        .env_remove("REX_BLOCK")
         .args(&split_argv[1..])
         .output()
         .unwrap();
@@ -370,10 +428,11 @@ fn live_rex_ephemeral_server_roundtrip() {
         String::from_utf8_lossy(&split_out.stderr)
     );
 
-    // Exercise block focus argv against real rex.
+    // Exercise cross-session block focus argv against real rex (REX_BLOCK stripped).
     let focus_argv = build_focus_argv(&block.block_id).unwrap();
     let focus_out = Command::new(&focus_argv[0])
         .env("REX_SERVER", &endpoint)
+        .env_remove("REX_BLOCK")
         .args(&focus_argv[1..])
         .output()
         .unwrap();

@@ -37,6 +37,10 @@ pub(crate) struct RexLauncherChoice {
 
 fn rex_command(args: &[&str]) -> Command {
     let mut command = Command::new("rex");
+    // Rex scopes `block call` and `block focus` to `$REX_BLOCK`'s session
+    // unless `REX_BLOCK` is unset or `-s` is explicit. Internal probes always
+    // pass explicit targets, so strip `REX_BLOCK` on child invocations.
+    command.env_remove("REX_BLOCK");
     command.arg("--autostart=false");
     command.args(args);
     command
@@ -229,14 +233,34 @@ pub(crate) fn pane_sessions() -> Result<Vec<LivePane>, String> {
         return Ok(Vec::new());
     }
     let probed = run_bounded_parallel(&local_blocks, |block| {
-        let proc_out =
-            run_rex_checked(&["block", "call", "-b", &block.block_id, "process"]).ok()?;
+        let proc_out = run_rex_checked(&[
+            "block",
+            "call",
+            "-s",
+            &block.session_id,
+            "-w",
+            &block.window_id,
+            "-b",
+            &block.block_id,
+            "process",
+        ])
+        .ok()?;
         let proc_info = parse_process(&proc_out.stdout).ok()?;
         let cwd = proc_info.cwd?;
-        let status = run_rex_checked(&["block", "call", "-b", &block.block_id, "program_status"])
-            .ok()
-            .and_then(|out| parse_program_status(&out.stdout).ok())
-            .flatten();
+        let status = run_rex_checked(&[
+            "block",
+            "call",
+            "-s",
+            &block.session_id,
+            "-w",
+            &block.window_id,
+            "-b",
+            &block.block_id,
+            "program_status",
+        ])
+        .ok()
+        .and_then(|out| parse_program_status(&out.stdout).ok())
+        .flatten();
         Some(LivePane {
             handle: block.block_id.clone(),
             cwd,
@@ -451,6 +475,9 @@ pub(crate) fn launch(placement: &str, dir: &Path, command: Option<&str>) -> Resu
     let context = current_context().ok();
     let argv = prepare_launch(placement, dir, command, context.as_ref())?;
     let mut cmd = Command::new(&argv[0]);
+    if argv.iter().any(|arg| arg == "-b" || arg == "-s") {
+        cmd.env_remove("REX_BLOCK");
+    }
     cmd.args(&argv[1..]).current_dir(dir);
     let output = liveness::probe_output(&mut cmd, PROBE_TIMEOUT)
         .map_err(|error| format!("failed to launch Rex: {error}"))?;
@@ -469,6 +496,7 @@ pub(crate) fn launch(placement: &str, dir: &Path, command: Option<&str>) -> Resu
 pub(crate) fn focus(block_id: &str, repo: Option<&Path>) -> Result<(), FocusError> {
     let argv = build_focus_argv(block_id).map_err(FocusError::Failed)?;
     let mut cmd = Command::new(&argv[0]);
+    cmd.env_remove("REX_BLOCK");
     cmd.args(&argv[1..]);
     if let Some(dir) = repo {
         cmd.current_dir(dir);

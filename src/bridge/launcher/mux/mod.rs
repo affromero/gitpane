@@ -243,6 +243,9 @@ fn launch(
         return Err(error("invalid_request", "Empty launcher command."));
     };
     let mut process = Command::new(program);
+    if program == "rex" && argv.iter().any(|arg| arg == "-b" || arg == "-s") {
+        process.env_remove("REX_BLOCK");
+    }
     process.args(&argv[1..]).current_dir(repo);
     let output = liveness::bounded_output(&mut process).map_err(|e| {
         let code = if partial {
