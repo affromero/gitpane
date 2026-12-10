@@ -31,7 +31,9 @@ class BackendManager {
     this.createClient = options.createClient || ((executable, callbacks) => new BridgeClient(executable, callbacks));
     this.output = options.output;
     this.gitApi = options.gitApi;
-    this.gitContentWorkers = options.gitContentWorkers || new GitContentWorkers();
+    this.gitContentWorkers = options.gitContentWorkers || new GitContentWorkers({
+      onStderr: chunk => this.output?.append(chunk)
+    });
     this.gitMetadataBatches = new GitMetadataBatches((session, identity, items, signal) =>
       this.gitSideOperationNow(session, identity, { kind: 'metadata', items }, signal));
     this.sessionMutations = options.sessionMutations || new MutationManager({
