@@ -1,6 +1,7 @@
 """Verify the files and runnable backend distributed in a Gitpane VSIX."""
 
 import argparse
+import importlib.util
 import json
 import os
 import subprocess
@@ -125,15 +126,37 @@ def verify_payload(
         return data
 
 
+def verify_linux_glibc(data: bytes, max_glibc: str) -> None:
+    """Verify a packaged Linux ELF binary does not exceed max_glibc."""
+    checker_path = (
+        Path(__file__).resolve().parents[2] / "scripts/check_linux_glibc.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "gitpane_check_linux_glibc", checker_path
+    )
+    if spec is None or spec.loader is None:
+        raise ValueError(f"Could not load glibc verifier at {checker_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.verify_elf_glibc(data, max_glibc=max_glibc)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--backend", type=Path, required=True)
     parser.add_argument("--target", choices=TARGETS, required=True)
+    parser.add_argument("--max-glibc", type=str)
     parser.add_argument("--run-integration", action="store_true")
     args = parser.parse_args()
+    if args.max_glibc is not None and not args.target.startswith("linux-"):
+        raise ValueError(
+            f"--max-glibc is only valid for Linux targets, not {args.target}"
+        )
     source = Path(__file__).resolve().parent.parent
     data = verify_payload(args.package, source, args.backend, args.target)
+    if args.max_glibc is not None:
+        verify_linux_glibc(data, args.max_glibc)
     metadata = tomllib.loads(
         (source.parent / "Cargo.toml").read_text(encoding="utf-8")
     )

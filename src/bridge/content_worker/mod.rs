@@ -353,7 +353,7 @@ pub(super) fn main(exec_mode: bool) -> ! {
         let message = error.message.chars().take(2048).collect::<String>();
         let _ = writeln!(
             io::stderr(),
-            "{}",
+            "\n{}",
             serde_json::json!({"code":error.code,"message":message})
         );
         std::process::exit(1);

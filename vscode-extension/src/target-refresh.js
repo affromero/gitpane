@@ -32,6 +32,11 @@ async function refreshTarget(provider, id, kind, guard) {
         provider.tree.isCurrentRepository(anchor, anchorToken);
     }
     const link = provider.worktrees.get(id);
+    if (selected.external) {
+      return !!link?.external && link.repoKey === selected.repoKey && link.repoToken === selected.repoToken &&
+        link.path === selected.path && link.externalIdentity === selected.externalIdentity &&
+        provider.showOutsideWorktrees === true;
+    }
     if (!link || link.repoKey !== selected.repoKey || link.repoToken !== selected.repoToken ||
         link.path !== selected.path || !provider.tree.workspaceWorktrees(primary).some(item => item.path === selected.path)) return false;
     if (!target) return !link.childRepoId;

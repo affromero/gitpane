@@ -305,6 +305,12 @@ function renderSelectedChanges(owners) {
   if (owner.external && !owner.available) {
     if (owner.inspectable === false) {
       messages.appendChild(element('div', 'message error', owner.statusError || 'Worktree is unavailable.'));
+      if (owner.prunable) {
+        const button = element('button', 'retry', 'Prune Stale Worktree');
+        button.type = 'button';
+        button.addEventListener('click', () => vscode.postMessage({ type: 'action', action: 'pruneWorktree', id: owner.id }));
+        messages.appendChild(button);
+      }
       return;
     }
     const message = element('div', 'message', 'Inspect this worktree in the current window.');

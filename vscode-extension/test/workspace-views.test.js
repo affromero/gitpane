@@ -336,3 +336,59 @@ test('hidden or recreated Changes views reject old selection messages', async t 
   assert.deepEqual(f.diffs, []);
   assert.deepEqual(f.errors, []);
 });
+
+test('unavailable external worktree propagates statusError updates to graph and accepts pruneWorktree from Changes', async t => {
+  const { WorkspaceViews } = require('../src/workspace-views');
+  let statusError = 'Worktree is unavailable: No such file or directory (os error 2)';
+  const cleared = [];
+  const graph = {
+    clearSelection(msg, error) { cleared.push({ msg, error }); },
+    invalidate() {},
+    dispose() {}
+  };
+  const provider = {
+    disposed: false,
+    ready: true,
+    view: { visible: true, webview: { postMessage() {} } },
+    worktrees: new Map([['wt-1', { path: '/outside/wt' }]]),
+    currentOwner: () => undefined,
+    currentRepository: id => id === 'repo-1' ? { rootUri: { fsPath: '/ws/repo' } } : undefined,
+    pager: { release() {} },
+    searchRequests: new Map(),
+    tree: { setVisible() {} },
+    scheduleChangesRefresh() {},
+    snapshot: () => ({
+      type: 'snapshot',
+      repositories: [{
+        id: 'repo-1', name: 'repo', branch: 'main', groups: [],
+        worktrees: [{
+          id: 'wt-1', name: 'wt', path: '/outside/wt', branch: 'task-b',
+          external: true, available: false, inspectable: false, prunable: true,
+          statusUnavailable: true, statusError, groups: []
+        }]
+      }],
+      errors: [],
+      loading: false
+    })
+  };
+  const views = new WorkspaceViews(
+    { window: { showErrorMessage() {} } },
+    { workspaceState: { get: () => undefined, update: () => Promise.resolve() } },
+    provider,
+    graph,
+    () => {}
+  );
+  t.after(() => views.dispose());
+  views.changes = { view: { visible: true, webview: { postMessage() {} }, title: '' }, ready: true, disposables: [] };
+  views.publish();
+  views.select('wt-1');
+  assert.deepEqual(cleared.at(-1), { msg: statusError, error: true });
+  assert.equal(views.accepts({
+    type: 'action', action: 'pruneWorktree', id: 'wt-1',
+    ownerId: 'wt-1', selectionEpoch: views.selectionEpoch
+  }, 'changes'), true);
+
+  statusError = 'Worktree is unavailable: Permission denied';
+  views.publish();
+  assert.deepEqual(cleared.at(-1), { msg: statusError, error: true });
+});

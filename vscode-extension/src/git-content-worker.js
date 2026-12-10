@@ -96,10 +96,28 @@ function captureGitEnvironment(api) {
   return result;
 }
 
+function parseWorkerError(buffer) {
+  const lines = buffer.toString('utf8').split(/\r?\n/);
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const line = lines[index].trim();
+    if (!line) continue;
+    try {
+      const detail = JSON.parse(line);
+      if (detail && typeof detail === 'object' && !Array.isArray(detail) &&
+          typeof detail.code === 'string' && typeof detail.message === 'string') {
+        return detail;
+      }
+    } catch { /* Invalid errors are reported as protocol failures. */ }
+    return undefined;
+  }
+  return undefined;
+}
+
 class GitContentWorkers {
   constructor(options = {}) {
     this.spawn = options.spawn || spawn;
     this.killGroup = options.killGroup || ((pid, signal) => process.kill(-pid, signal));
+    this.onStderr = options.onStderr || (() => {});
     this.timeout = options.timeout ?? 120000;
     this.workers = new Set();
     this.disposed = false;
@@ -164,11 +182,15 @@ class GitContentWorkers {
         this.workers.delete(worker);
         if (failed) { reject(failed); return; }
         if (code !== 0) {
-          let detail;
-          try { detail = JSON.parse(Buffer.concat(errors).toString('utf8')); } catch { /* Invalid errors are reported as protocol failures. */ }
-          if (detail && typeof detail.code === 'string' && typeof detail.message === 'string') {
+          const errorBuffer = Buffer.concat(errors);
+          const detail = parseWorkerError(errorBuffer);
+          if (detail) {
             reject(new BridgeError(detail.code, detail.message));
-          } else reject(new BridgeError('protocol_error', `Gitpane content service failed (code ${code}, signal ${exitSignal}).`));
+          } else {
+            const stderrText = errorBuffer.toString('utf8');
+            if (stderrText.trim()) this.onStderr(stderrText.endsWith('\n') ? stderrText : `${stderrText}\n`);
+            reject(new BridgeError('protocol_error', `Gitpane content service failed (code ${code}, signal ${exitSignal}).`));
+          }
           return;
         }
         try { resolve(Buffer.concat(chunks, size)); }
@@ -190,4 +212,4 @@ class GitContentWorkers {
   }
 }
 
-module.exports = { GitContentWorkers, captureGitEnvironment };
+module.exports = { GitContentWorkers, captureGitEnvironment, parseWorkerError };

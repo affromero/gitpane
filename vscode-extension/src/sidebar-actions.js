@@ -4,14 +4,14 @@ const path = require('node:path');
 
 const FILE_ACTIONS = new Set(['open', 'resolveConflict', 'openFile', 'reveal', 'copy', 'stage', 'unstage', 'discard', 'pinSubmodule', 'inspectSubmodule']);
 const REPO_ACTIONS = new Set(['refreshRepo', 'createWorktree', 'removeWorkspaceWorktree', 'browseSubmodules', 'hideRepository', 'removeWorkspaceRepository', 'unpinSubmodule', 'reviewBranch', 'compareRepository', 'github', 'session', 'openTerminal', 'openLauncher', 'syncSubmodules', 'updateSubmodules', 'pullSubmodules', 'pullWithSubmodules', 'revealRepo', 'copyRepo', 'push', 'pull', 'pull_rebase']);
-const WORKTREE_ACTIONS = new Set(['refreshWorktree', 'removeWorktree', 'openWorktreeGraph', 'compareWorktree', 'reviewWorktree', 'worktreeRepositoryActions', 'browseWorktreeSubmodules', 'hideWorktree', 'openExternalWorktree', 'inspectExternalWorktree']);
+const WORKTREE_ACTIONS = new Set(['refreshWorktree', 'removeWorktree', 'pruneWorktree', 'openWorktreeGraph', 'compareWorktree', 'reviewWorktree', 'worktreeRepositoryActions', 'browseWorktreeSubmodules', 'hideWorktree', 'openExternalWorktree', 'inspectExternalWorktree']);
 
 function fingerprint(item, kind) {
   if (!item || typeof item.repoPath !== 'string' || !path.isAbsolute(item.repoPath)) return undefined;
   const fields = [item.repoPath, item.commonDir, item.repoIdentity];
   if (kind === 'repo') fields.push(item.branch, item.head, item.worktreeRemoval, !!item.pinned, !!item.added, !!item.refreshOnly);
   if (kind === 'file') fields.push(item.path, item.group, item.status, !!item.external, !!item.isSubmodule, item.recordSignature);
-  if (kind === 'worktree') fields.push(item.path, item.branch, !!item.available, !!item.external, item.externalIdentity, item.childRepoKey, item.childRepoId, item.childRepoIdentity);
+  if (kind === 'worktree') fields.push(item.path, item.branch, !!item.available, !!item.external, item.externalIdentity, item.inspectable !== false, !!item.prunable, item.childRepoKey, item.childRepoId, item.childRepoIdentity);
   return JSON.stringify(fields);
 }
 
@@ -59,11 +59,17 @@ function menuOptions(kind, item) {
     { label: 'Copy Path', action: 'copyRepo' }, { label: 'Push', action: 'push' }, { label: 'Pull', action: 'pull' },
     { label: 'Pull with Rebase', action: 'pull_rebase' }
   ];
-  if (kind === 'worktree' && item.external) return [
-    { label: 'Inspect Changes', action: 'inspectExternalWorktree' },
-    { label: 'Compare Revisions…', action: 'compareWorktree' },
-    { label: 'Open in New Window', action: 'openExternalWorktree' }
-  ];
+  if (kind === 'worktree' && item.external) {
+    if (item.inspectable === false) return [
+      ...(item.prunable ? [{ label: 'Prune Stale Worktree', action: 'pruneWorktree' }] : []),
+      { label: 'Refresh', action: 'refreshWorktree' }
+    ];
+    return [
+      { label: 'Inspect Changes', action: 'inspectExternalWorktree' },
+      { label: 'Compare Revisions…', action: 'compareWorktree' },
+      { label: 'Open in New Window', action: 'openExternalWorktree' }
+    ];
+  }
   if (kind === 'worktree') return [
     { label: 'Refresh', action: 'refreshWorktree' }, { label: 'Hide from Gitpane', action: 'hideWorktree' },
     ...(item.available ? [{ label: 'Open Commit Graph', action: 'openWorktreeGraph' }, { label: 'Compare Revisions…', action: 'compareWorktree' },
@@ -231,7 +237,8 @@ class SidebarActions {
             (this.waitForChange && !await this.waitForChange(message.id)) || !current()) return;
         if (this.validateChangePath) this.validateChangePath(item);
       }
-      if (kind === 'worktree' && item.external && !['openExternalWorktree', 'inspectExternalWorktree', 'compareWorktree'].includes(action)) return;
+      if (kind === 'worktree' && item.external && !['openExternalWorktree', 'inspectExternalWorktree', 'compareWorktree', 'pruneWorktree', 'refreshWorktree'].includes(action)) return;
+      if (kind === 'worktree' && item.external && item.inspectable === false && ['openExternalWorktree', 'inspectExternalWorktree', 'compareWorktree'].includes(action)) return;
       if (action === 'inspectExternalWorktree') {
         if (item.external && this.inspectExternalWorktree) await this.inspectExternalWorktree(message.id, current);
         return;
@@ -245,7 +252,7 @@ class SidebarActions {
         await this.vscode.commands.executeCommand('vscode.openFolder', this.vscode.Uri.file(result.path), { forceNewWindow: true });
         return;
       }
-      if (kind === 'worktree' && !externalComparison && !['removeWorktree', 'hideWorktree', 'refreshWorktree'].includes(action) && !item.available) return;
+      if (kind === 'worktree' && !externalComparison && !['removeWorktree', 'hideWorktree', 'refreshWorktree', 'pruneWorktree'].includes(action) && !item.available) return;
       if (action === 'refreshRepo' || action === 'refreshWorktree') {
         if (this.refreshRepository) await this.refreshRepository(message.id, kind, current);
         return;
@@ -368,6 +375,15 @@ class SidebarActions {
         method = 'file_action';
         params = { repo: item.repoPath, path: item.path, operation,
           ...(token ? { expected_token: token } : {}) };
+      } else if (action === 'pruneWorktree') {
+        if (!item.external || item.inspectable !== false || !item.prunable ||
+            typeof item.path !== 'string' || !path.isAbsolute(item.path) ||
+            !/^[a-f0-9]{64}$/.test(item.repoIdentity || '')) return;
+        const detail = `Prune stale worktree registration for ${item.path}? This removes Git's registration for the missing worktree.`;
+        if (await this.vscode.window.showWarningMessage(detail, { modal: true }, 'Prune') !== 'Prune') return;
+        method = 'worktree_prune';
+        params = { repo: item.repoPath, path: item.path, expected_repo_identity: item.repoIdentity };
+        lockKey = item.commonDir;
       } else if (action === 'removeWorkspaceWorktree' || action === 'removeWorktree') {
         const target = action === 'removeWorkspaceWorktree' ? item.worktreeRemoval : item;
         if (!target || typeof target.path !== 'string' || !path.isAbsolute(target.path)) return;
@@ -461,7 +477,12 @@ class SidebarActions {
           await this.onWorktreeCreated(params.path, reveal);
         }
       } catch (error) {
-        actionError = error;
+        if (method === 'worktree_prune' && error?.code === 'invalid_request' &&
+            ['unknown bridge method', 'expected a mutation request'].includes(error.message)) {
+          actionError = new Error('The configured Gitpane backend does not support pruning stale worktrees. Update the backend and try again.');
+        } else {
+          actionError = error;
+        }
       }
       try {
         await this.refresh();

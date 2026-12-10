@@ -71,6 +71,10 @@ function normalizeAction(method, params) {
     return { repo: params.repo, path: params.path, expected_repo_identity: params.expected_repo_identity,
       expected_worktree_identity: params.expected_worktree_identity };
   }
+  if (method === 'worktree_prune' && path.isAbsolute(params.path) &&
+    isSha256Hex(params.expected_repo_identity)) {
+    return { repo: params.repo, path: params.path, expected_repo_identity: params.expected_repo_identity };
+  }
   throw new BridgeError('invalid_request', 'Unsupported Gitpane mutation.');
 }
 

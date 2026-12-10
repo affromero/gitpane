@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
@@ -5,7 +6,12 @@ use serde_json::{Value, json};
 
 use crate::git::{file_ops, process, worktree_ops};
 
-use super::{BridgeError, changes::RepositoryIdentity, file_identity, scope::Scope};
+use super::{
+    BridgeError,
+    changes::{DirectoryIdentity, RepositoryIdentity},
+    file_identity,
+    scope::Scope,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +56,14 @@ pub(super) struct RemoveWorktree {
 pub(super) struct PreviewWorktree {
     repo: PathBuf,
     path: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PruneWorktree {
+    repo: PathBuf,
+    path: PathBuf,
+    expected_repo_identity: String,
 }
 
 fn repo_error(error: impl std::fmt::Display) -> BridgeError {
@@ -592,4 +606,151 @@ pub(super) fn worktree_remove(scope: &Scope, input: RemoveWorktree) -> Result<Va
             &worktree_ops::remove_arguments(&current.target),
         )
     }
+}
+
+fn verified_prunable_worktree(
+    repository: &git2::Repository,
+    target: &Path,
+) -> Result<String, BridgeError> {
+    let target_normalized: PathBuf = crate::repo_id::boundary_path(target).components().collect();
+    match target_normalized.symlink_metadata() {
+        Ok(_) => {
+            return Err(BridgeError::new(
+                "stale_target",
+                "Worktree path still exists and cannot be pruned.",
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(repo_error(error)),
+    }
+    let expected_common = DirectoryIdentity::read(repository.commondir())?;
+    let worktrees_dir = repository.commondir().join("worktrees");
+    let worktrees_meta = std::fs::symlink_metadata(&worktrees_dir).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            BridgeError::new(
+                "stale_target",
+                "Worktree registration is no longer present. Refresh and try again.",
+            )
+        } else {
+            repo_error(error)
+        }
+    })?;
+    if !worktrees_meta.file_type().is_dir() {
+        return Err(BridgeError::new(
+            "invalid_request",
+            "Worktree metadata directory must not be a symlink.",
+        ));
+    }
+    let names = repository.worktrees().map_err(repo_error)?;
+    let mut matched_non_prunable = false;
+    for i in 0..names.len() {
+        let name = names
+            .get(i)
+            .map_err(repo_error)?
+            .ok_or_else(|| repo_error("worktree name is not valid UTF-8"))?;
+        if !matches!(
+            Path::new(name).components().collect::<Vec<_>>().as_slice(),
+            [Component::Normal(_)]
+        ) {
+            continue;
+        }
+        let worktree = repository.find_worktree(name).map_err(repo_error)?;
+        let registered: PathBuf = crate::repo_id::boundary_path(worktree.path())
+            .components()
+            .collect();
+        if registered != target_normalized {
+            continue;
+        }
+        if !worktree.is_prunable(None).map_err(repo_error)? {
+            matched_non_prunable = true;
+            continue;
+        }
+        let entry_dir = worktrees_dir.join(name);
+        let entry_meta = std::fs::symlink_metadata(&entry_dir).map_err(repo_error)?;
+        if !entry_meta.file_type().is_dir() {
+            return Err(BridgeError::new(
+                "invalid_request",
+                "Worktree registration directory must not be a symlink.",
+            ));
+        }
+        let commondir_file = entry_dir.join("commondir");
+        let commondir_meta = std::fs::symlink_metadata(&commondir_file).map_err(repo_error)?;
+        if !commondir_meta.file_type().is_file() {
+            return Err(BridgeError::new(
+                "invalid_request",
+                "Worktree commondir metadata must be a regular file.",
+            ));
+        }
+        let mut raw = String::new();
+        std::fs::File::open(&commondir_file)
+            .map_err(repo_error)?
+            .take(4097)
+            .read_to_string(&mut raw)
+            .map_err(repo_error)?;
+        if raw.len() > 4096 {
+            return Err(BridgeError::new(
+                "invalid_request",
+                "Worktree commondir metadata exceeds the supported size.",
+            ));
+        }
+        let trimmed = raw.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            return Err(BridgeError::new(
+                "invalid_request",
+                "Worktree commondir metadata is invalid.",
+            ));
+        }
+        let resolved_common = DirectoryIdentity::read(&entry_dir.join(trimmed))?;
+        if resolved_common != expected_common {
+            return Err(BridgeError::new(
+                "outside_workspace",
+                "Worktree registration points outside this repository's Git directory.",
+            ));
+        }
+        return Ok(name.to_owned());
+    }
+    if matched_non_prunable {
+        return Err(BridgeError::new(
+            "invalid_request",
+            "Worktree is locked or still valid and cannot be pruned.",
+        ));
+    }
+    Err(BridgeError::new(
+        "stale_target",
+        "Worktree registration is no longer present. Refresh and try again.",
+    ))
+}
+
+pub(super) fn worktree_prune(scope: &Scope, input: PruneWorktree) -> Result<Value, BridgeError> {
+    if !valid_identity(&input.expected_repo_identity) {
+        return Err(BridgeError::new(
+            "invalid_request",
+            "A valid repository identity token is required.",
+        ));
+    }
+    absolute_path(&input.path)?;
+    let (repo_path, repo) = scope.repository_open(&input.repo)?;
+    let identity = RepositoryIdentity::read_opened(&repo_path, &repo)?;
+    if identity.fingerprint()? != input.expected_repo_identity {
+        return Err(stale_worktree());
+    }
+    let first_name = verified_prunable_worktree(&repo, &input.path)?;
+    let (rechecked_path, rechecked_repo) = scope.repository_open(&input.repo)?;
+    if rechecked_path != repo_path
+        || RepositoryIdentity::read_opened(&rechecked_path, &rechecked_repo)? != identity
+    {
+        return Err(stale_worktree());
+    }
+    let second_name = verified_prunable_worktree(&rechecked_repo, &input.path)?;
+    if second_name != first_name {
+        return Err(stale_worktree());
+    }
+    let worktree = rechecked_repo
+        .find_worktree(&second_name)
+        .map_err(repo_error)?;
+    if !worktree.is_prunable(None).map_err(repo_error)? {
+        return Err(stale_worktree());
+    }
+    worktree.prune(None).map_err(repo_error)?;
+    Ok(json!({}))
 }

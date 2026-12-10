@@ -986,3 +986,60 @@ test('worktree graph opens for the linked repository and rejects a removed link'
     for (const name of modules) delete require.cache[require.resolve(name)];
   }
 });
+
+test('unavailable external worktrees keep repository status valid and invalid statuses name the cause', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gitpane-prunable-status-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repoDir = path.join(root, 'lib');
+  const missingOutside = path.join(root, 'wt-b-lib');
+  fs.mkdirSync(path.join(repoDir, '.git'), { recursive: true });
+  const uri = value => ({ scheme: 'file', fsPath: value, toString: () => value });
+  const event = () => ({ dispose() {} });
+  const repo = { rootUri: uri(repoDir), state: { onDidChange: event, HEAD: { name: 'main' } }, async status() {} };
+  const api = { repositories: [repo], onDidOpenRepository: event, onDidCloseRepository: event };
+  const vscode = { EventEmitter: class { constructor() { this.event = event; } fire() {} dispose() {} },
+    workspace: { workspaceFolders: [{ uri: uri(repoDir) }], onDidChangeWorkspaceFolders: event } };
+  let externalWorktrees = [{
+    path: missingOutside, identity: null, branch: 'task-b', prunable: true,
+    status_error: 'Worktree is unavailable: No such file or directory (os error 2)'
+  }];
+  const backend = { state: { status: 'ready' }, onDidChange: event, async status() {
+    return { common_dir: path.join(repoDir, '.git'), repo_identity: 'a'.repeat(64), branch: 'main', is_dirty: false,
+      ahead: 0, behind: 0, stashes: [], worktrees: [], external_worktrees: externalWorktrees,
+      has_dirty_submodules: false, has_unpushed_submodules: false, files: [], watched_errors: [],
+      file_count_lower_bound: 0, files_truncated: false };
+  } };
+  const load = Module._load;
+  let RepositoryTree, GitpaneViewProvider;
+  delete require.cache[require.resolve('../src/extension')];
+  delete require.cache[require.resolve('../src/repository-tree')];
+  try {
+    Module._load = function(name, ...args) { return name === 'vscode' ? vscode : load.call(this, name, ...args); };
+    ({ RepositoryTree, GitpaneViewProvider } = require('../src/extension'));
+  } finally { Module._load = load; }
+  const tree = new RepositoryTree(api, { appendLine() {} }, backend);
+  const provider = new GitpaneViewProvider(tree, '/extension');
+  provider.configureView({ refreshInterval: 5000, showOutsideWorktrees: true });
+  t.after(() => { provider.dispose(); tree.dispose(); });
+
+  await tree.refresh();
+  assert.equal(tree.backendErrors.size, 0);
+  assert.ok(tree.backendStatuses.has(repoDir));
+  assert.ok(tree.fetchTargets().every(target => !!target.commonIdentity));
+  const row = provider.snapshot().repositories[0].worktrees[0];
+  assert.equal(row.external, true);
+  assert.equal(row.inspectable, false);
+  assert.equal(row.prunable, true);
+  assert.equal(row.statusUnavailable, true);
+  assert.match(row.statusError, /unavailable/i);
+  const resolved = provider.resolveWorktree(row.id);
+  assert.equal(resolved.inspectable, false);
+  assert.equal(resolved.prunable, true);
+
+  // Null identity without status_error must still be rejected with a specific cause.
+  externalWorktrees = [{ path: missingOutside, identity: null, branch: 'task-b' }];
+  await tree.refresh();
+  assert.equal(tree.backendStatuses.has(repoDir), false);
+  assert.match(tree.backendErrors.get(repoDir), /invalid compact repository status \(invalid external_worktrees entry\)/i);
+  assert.doesNotMatch(tree.backendErrors.get(repoDir), /update the backend/i);
+});

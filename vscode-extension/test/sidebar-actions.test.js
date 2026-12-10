@@ -838,3 +838,56 @@ test('invalid actions and forged row ids never invoke mutations', async () => {
   await f.actions.handle(action('unstage', 'file'));
   assert.deepEqual(f.calls, []);
 });
+
+test('unavailable external worktrees hide inspection actions and allow pruning when prunable', async () => {
+  const f = fixture();
+  const stale = {
+    ...f.getWorktree(),
+    repoIdentity: 'a'.repeat(64),
+    externalIdentity: null,
+    external: true,
+    available: false,
+    inspectable: false,
+    prunable: true
+  };
+  f.setWorktree(stale);
+  f.confirm(() => 'Prune');
+  f.pick(choices => {
+    assert.deepEqual(choices.map(choice => choice.action), ['pruneWorktree', 'refreshWorktree']);
+    return choices.find(choice => choice.action === 'pruneWorktree');
+  });
+  await f.actions.showMenu('worktree', 'worktree');
+  assert.equal(f.calls[0][0], 'confirm');
+  assert.match(f.calls[0][1], /prune stale worktree/i);
+  assert.deepEqual(f.calls[1], [
+    'mutation', 'worktree_prune',
+    { repo: f.root, path: stale.path, expected_repo_identity: stale.repoIdentity },
+    f.commonDir
+  ]);
+  assert.deepEqual(f.calls[2], ['refresh']);
+
+  // Direct inspection / comparison / open actions are blocked for uninspectable worktrees.
+  f.calls.length = 0;
+  for (const blocked of ['inspectExternalWorktree', 'compareWorktree', 'openExternalWorktree']) {
+    await f.actions.handle(action(blocked, 'worktree'));
+  }
+  assert.deepEqual(f.calls, []);
+
+  // Locked or non-prunable unavailable external worktrees offer only Refresh.
+  f.setWorktree({ ...stale, prunable: false });
+  f.pick(choices => {
+    assert.deepEqual(choices.map(choice => choice.action), ['refreshWorktree']);
+    return choices[0];
+  });
+  await f.actions.showMenu('worktree', 'worktree');
+  assert.deepEqual(f.calls, [['refreshRepository', 'worktree', 'worktree']]);
+  f.calls.length = 0;
+  await f.actions.handle(action('pruneWorktree', 'worktree'));
+  assert.deepEqual(f.calls, []);
+
+  // Older backends rejecting worktree_prune surface a clear update message.
+  f.setWorktree(stale);
+  f.setFailure(Object.assign(new Error('expected a mutation request'), { code: 'invalid_request' }));
+  await f.actions.handle(action('pruneWorktree', 'worktree'));
+  assert.match(f.errors.at(-1), /does not support pruning stale worktrees/i);
+});

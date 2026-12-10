@@ -42,11 +42,14 @@ const submodule = { ...owner('module','submodule','main',true,[
 const linked = { ...owner('auth','api-auth','feature/oauth',true,[group('working','Unstaged',[file('auth-file','src/oauth.ts','M')])]),
  available:true,behind:2,defaultBranchLag:{branch:'origin/main',short_branch:'main',behind:6},
  baseBranchLag:{branch:'origin/dev',short_branch:'origin/dev',behind:1} };
-apiRepo.worktrees=[linked];apiRepo.worktreeCount=1;
+const staleExternal = { id: 'stale', name: 'wt-b-lib', path: '/tmp/wt-b-lib', branch: 'task-b', external: true,
+  available: false, inspectable: false, prunable: true, statusUnavailable: true,
+  statusError: 'Worktree is unavailable: No such file or directory (os error 2)', groups: [] };
+apiRepo.worktrees=[linked, staleExternal];apiRepo.worktreeCount=2;
 const webRepo = owner('web','web-app','feature/dashboard',true,[group('working','Unstaged',[file('web-file','src/dashboard.ts','M')])]);
 const cleanRepo = owner('lib','shared-lib','main',false);
 const repositories=[apiRepo,webRepo,cleanRepo];
-const owners={api:apiRepo,auth:linked,web:webRepo,lib:cleanRepo,module:submodule};
+const owners={api:apiRepo,auth:linked,stale:staleExternal,web:webRepo,lib:cleanRepo,module:submodule};
 let largeChanges = false;
 let parentSummaryCount = 2;
 const nativeTheme={name:'default',values:{'graph-commit-id':'rgb(229, 229, 16)','graph-merge-message':'rgb(130, 130, 130)',
@@ -68,11 +71,11 @@ function snapshot() {
    if (activeOwner === 'api') Object.assign(selectedOwner, parent);
  }
  if(retrying){selectedOwner.groups=[];selectedOwner.changesPage.state='error';selectedOwner.changesPage.error='Temporary status read failed.';}
- return {type:'snapshot',repositories:repos,selectedOwner,selectedOwnerId:activeOwner,selectedKind:activeOwner==='auth'?'worktree':'repo',
+ return {type:'snapshot',repositories:repos,selectedOwner,selectedOwnerId:activeOwner,selectedKind:['auth','stale'].includes(activeOwner)?'worktree':'repo',
   selectionEpoch:epoch,separateChanges:true,expandWorktrees:true,errors:[],loading:false};
 }
 function graphSnapshot() {
- const prefix={api:'a',auth:'b',web:'c',lib:'d'}[activeOwner];
+ const prefix={api:'a',auth:'b',stale:'b',web:'c',lib:'d'}[activeOwner];
  const subjects=['Merge workspace updates','Keep worktree selection current','Open file changes in VS Code',
   'Refresh repository status','Show linked worktrees','Preserve graph lane colors','Update selected repository','Load commit details'];
  return {type:'graph',repoName:owners[activeOwner].name,loading:false,firstParent:false,
@@ -173,6 +176,18 @@ window.addEventListener('DOMContentLoaded',()=>{(async()=>{
   parentSummaryCount = 3; update(); await tick();
   check('A fresh status updates the badge and its accessible label',
     parentCount() === '[3+]' && row('api').parentElement.getAttribute('aria-label').includes('at least 3 changes'));
+  const staleRow = doc('repos').querySelector('[data-key="worktree:stale"] > .row');
+  check('Unavailable external worktree renders a single status warning icon without a duplicate',
+    staleRow && staleRow.querySelectorAll('.behind').length === 1 &&
+    staleRow.querySelector('.behind').title.includes('No such file or directory'));
+  staleRow.click(); await tick();
+  const pruneButton = doc('changes').querySelector('button.retry');
+  check('Selecting a prunable external worktree shows its error and a Prune Stale Worktree action',
+    doc('changes').body.textContent.includes('No such file or directory') &&
+    pruneButton?.textContent === 'Prune Stale Worktree');
+  pruneButton.click(); await tick();
+  check('Clicking Prune Stale Worktree posts the pruneWorktree action',
+    received.some(m => m.surface === 'changes' && m.type === 'action' && m.action === 'pruneWorktree' && m.id === 'stale'));
   document.body.dataset.result=btoa(JSON.stringify({ok:true,checks}));
  }catch(error){document.body.dataset.result=btoa(JSON.stringify({ok:false,checks,error:error.stack||String(error)}));}
 })();});`;

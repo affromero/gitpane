@@ -26,18 +26,45 @@ function compareWorktreeAnchors(a, b) {
     a.rootUri.fsPath.localeCompare(b.rootUri.fsPath);
 }
 
-function validBackendStatus(status) {
+function describeBackendStatusError(status) {
   const count = value => Number.isSafeInteger(value) && value >= 0;
-  return status && typeof status.common_dir === 'string' && path.isAbsolute(status.common_dir) &&
-    typeof status.branch === 'string' && typeof status.is_dirty === 'boolean' &&
-    count(status.ahead) && count(status.behind) && Array.isArray(status.stashes) &&
-    Array.isArray(status.worktrees) && status.worktrees.every(item => item && typeof item.path === 'string' && path.isAbsolute(item.path)) &&
-    (status.external_worktrees === undefined || (Array.isArray(status.external_worktrees) &&
-      status.external_worktrees.every(item => item && typeof item.path === 'string' && path.isAbsolute(item.path) &&
-        isSha256Hex(item.identity)))) &&
-    typeof status.has_dirty_submodules === 'boolean' && typeof status.has_unpushed_submodules === 'boolean' &&
-    Array.isArray(status.files) && Array.isArray(status.watched_errors) &&
-    count(status.file_count_lower_bound) && typeof status.files_truncated === 'boolean';
+  if (!status || typeof status !== 'object' || Array.isArray(status)) return 'status payload is not an object';
+  if (typeof status.common_dir !== 'string' || !path.isAbsolute(status.common_dir)) return 'missing or invalid common_dir';
+  if (typeof status.branch !== 'string') return 'missing or invalid branch';
+  if (typeof status.is_dirty !== 'boolean') return 'missing or invalid is_dirty';
+  if (!count(status.ahead) || !count(status.behind)) return 'missing or invalid ahead/behind counts';
+  if (!Array.isArray(status.stashes)) return 'missing or invalid stashes';
+  if (!Array.isArray(status.worktrees) ||
+      !status.worktrees.every(item => item && typeof item.path === 'string' && path.isAbsolute(item.path))) {
+    return 'invalid worktrees entry';
+  }
+  if (status.external_worktrees !== undefined) {
+    if (!Array.isArray(status.external_worktrees)) return 'invalid external_worktrees list';
+    for (const item of status.external_worktrees) {
+      const validIdentity = isSha256Hex(item?.identity) ||
+        (item?.identity === null && typeof item.status_error === 'string' && item.status_error.length > 0);
+      const validError = item?.status_error === undefined ||
+        (typeof item.status_error === 'string' && item.status_error.length > 0);
+      const validPrunable = item?.prunable === undefined || typeof item.prunable === 'boolean';
+      if (!item || typeof item.path !== 'string' || !path.isAbsolute(item.path) ||
+          !validIdentity || !validError || !validPrunable) {
+        return 'invalid external_worktrees entry';
+      }
+    }
+  }
+  if (typeof status.has_dirty_submodules !== 'boolean' || typeof status.has_unpushed_submodules !== 'boolean') {
+    return 'missing or invalid submodule flags';
+  }
+  if (!Array.isArray(status.files)) return 'missing or invalid files';
+  if (!Array.isArray(status.watched_errors)) return 'missing or invalid watched_errors';
+  if (!count(status.file_count_lower_bound) || typeof status.files_truncated !== 'boolean') {
+    return 'missing or invalid compact file summary';
+  }
+  return undefined;
+}
+
+function validBackendStatus(status) {
+  return !describeBackendStatusError(status);
 }
 
 function buildWorkspaceView(tree) {
@@ -213,6 +240,7 @@ module.exports = {
   buildSessionTargets,
   buildWorkspaceView,
   compareWorktreeAnchors,
+  describeBackendStatusError,
   directoryIdentity,
   identityKey,
   isFetchTargetCurrent,

@@ -16,11 +16,11 @@ const {
   buildSessionTargets,
   buildWorkspaceView,
   compareWorktreeAnchors,
+  describeBackendStatusError,
   directoryIdentity,
   identityKey,
   isFetchTargetCurrent,
-  sameIdentity,
-  validBackendStatus
+  sameIdentity
 } = require('./repository-identity');
 
 const SORT_ORDERS = new Set(['workspace', 'alphabetical', 'reverse', 'dirty']);
@@ -194,15 +194,25 @@ class RepositoryTree {
       const status = await this.backend.status(repo.rootUri.fsPath, includeWorktrees, { summaryOnly: true, watchedPaths,
         ...(includeWorktrees && this.showOutsideWorktrees ? { includeExternalWorktrees: true } : {}) });
       if (!current()) return;
-      if (!validBackendStatus(status) || (status.incomplete_submodules_omitted !== undefined &&
-          (!Number.isSafeInteger(status.incomplete_submodules_omitted) || status.incomplete_submodules_omitted < 0)) ||
-          (status.incomplete_submodules !== undefined &&
-          (!Array.isArray(status.incomplete_submodules) || !status.incomplete_submodules.every(relativeFile))) ||
-          status.files.some(file => !file || !relativeFile(file.path) || !watchedPaths.includes(file.path)) ||
-          status.watched_errors.some(error => !error || !relativeFile(error.path) || !watchedPaths.includes(error.path) ||
-            typeof error.code !== 'string' || typeof error.message !== 'string' || status.files.some(file => file.path === error.path)) ||
-          new Set(status.watched_errors.map(error => error.path)).size !== status.watched_errors.length) {
-        throw new Error('Gitpane backend returned an invalid compact repository status. Update the backend and try again.');
+      let statusProblem = describeBackendStatusError(status);
+      if (!statusProblem && status.incomplete_submodules_omitted !== undefined &&
+          (!Number.isSafeInteger(status.incomplete_submodules_omitted) || status.incomplete_submodules_omitted < 0)) {
+        statusProblem = 'invalid incomplete_submodules_omitted count';
+      }
+      if (!statusProblem && status.incomplete_submodules !== undefined &&
+          (!Array.isArray(status.incomplete_submodules) || !status.incomplete_submodules.every(relativeFile))) {
+        statusProblem = 'invalid incomplete_submodules entry';
+      }
+      if (!statusProblem && status.files.some(file => !file || !relativeFile(file.path) || !watchedPaths.includes(file.path))) {
+        statusProblem = 'unexpected or invalid files entry';
+      }
+      if (!statusProblem && (status.watched_errors.some(error => !error || !relativeFile(error.path) || !watchedPaths.includes(error.path) ||
+          typeof error.code !== 'string' || typeof error.message !== 'string' || status.files.some(file => file.path === error.path)) ||
+          new Set(status.watched_errors.map(error => error.path)).size !== status.watched_errors.length)) {
+        statusProblem = 'unexpected or invalid watched_errors entry';
+      }
+      if (statusProblem) {
+        throw new Error(`Gitpane backend returned an invalid compact repository status (${statusProblem}).`);
       }
       const previous = this.backendStatuses.get(key);
       const commonIdentity = directoryIdentity(status.common_dir);

@@ -34,10 +34,16 @@ fn head_label(path: &Path) -> Option<String> {
     None
 }
 
+struct Registration {
+    path: PathBuf,
+    branch: Option<String>,
+    prunable: bool,
+}
+
 fn registrations(
     repo: &git2::Repository,
     include_head: bool,
-) -> Result<Vec<(PathBuf, Option<String>)>, BridgeError> {
+) -> Result<Vec<Registration>, BridgeError> {
     let error = |error: git2::Error| BridgeError::new("repository_error", error.to_string());
     let mut paths = Vec::new();
     let names = repo.worktrees().map_err(error)?;
@@ -58,27 +64,27 @@ fn registrations(
         } else {
             None
         };
-        paths.push((
-            repo.find_worktree(name)
-                .map_err(error)?
-                .path()
-                .components()
-                .collect(),
+        let worktree = repo.find_worktree(name).map_err(error)?;
+        let prunable = worktree.is_prunable(None).unwrap_or(false);
+        paths.push(Registration {
+            path: worktree.path().components().collect(),
             branch,
-        ));
+            prunable,
+        });
     }
     // A linked worktree can be the workspace anchor. Git's worktree list
     // excludes the main checkout, whose path is recorded by the common repo.
     let common = git2::Repository::open(repo.commondir()).map_err(error)?;
     if let Some(path) = common.workdir() {
-        paths.push((
-            path.components().collect(),
-            if include_head {
+        paths.push(Registration {
+            path: path.components().collect(),
+            branch: if include_head {
                 head_label(&repo.commondir().join("HEAD"))
             } else {
                 None
             },
-        ));
+            prunable: false,
+        });
     }
     Ok(paths)
 }
@@ -115,7 +121,12 @@ pub(in crate::bridge) fn list(
     repo: &git2::Repository,
 ) -> Result<Vec<Value>, BridgeError> {
     let mut result = Vec::new();
-    for (path, branch) in registrations(repo, true)? {
+    for Registration {
+        path,
+        branch,
+        prunable,
+    } in registrations(repo, true)?
+    {
         if !path.is_absolute() {
             continue;
         }
@@ -128,10 +139,20 @@ pub(in crate::bridge) fn list(
                 if scope.allows_missing(&path).unwrap_or(false) {
                     continue;
                 }
-                result.push(
-                    json!({ "path": path_text, "identity": null, "branch": branch,
-                    "status_error": format!("Worktree is unavailable: {error}") }),
+                let missing = matches!(
+                    path.symlink_metadata(),
+                    Err(meta_error) if meta_error.kind() == std::io::ErrorKind::NotFound
                 );
+                let mut entry = json!({
+                    "path": path_text,
+                    "identity": null,
+                    "branch": branch,
+                    "status_error": format!("Worktree is unavailable: {error}"),
+                });
+                if prunable && missing {
+                    entry["prunable"] = json!(true);
+                }
+                result.push(entry);
                 continue;
             }
         };
@@ -256,12 +277,31 @@ mod tests {
         let unavailable = list(&scope, &repo).unwrap();
         assert_eq!(unavailable.len(), 1);
         assert!(unavailable[0]["identity"].is_null());
+        assert_eq!(unavailable[0]["prunable"], true);
         assert!(
             unavailable[0]["status_error"]
                 .as_str()
                 .unwrap()
                 .contains("unavailable")
         );
+        // Locked missing worktrees remain unavailable but must not be marked prunable.
+        let lock_file = repo.commondir().join("worktrees/sibling/locked");
+        std::fs::write(&lock_file, "keep\n").unwrap();
+        let locked = list(&scope, &repo).unwrap();
+        assert_eq!(locked.len(), 1);
+        assert!(locked[0]["identity"].is_null());
+        assert!(locked[0].get("prunable").is_none());
+        std::fs::remove_file(&lock_file).unwrap();
+        #[cfg(unix)]
+        {
+            // A dangling symlink at the worktree path must not be marked prunable.
+            std::os::unix::fs::symlink(temp.path().join("missing-target"), &sibling).unwrap();
+            let dangling = list(&scope, &repo).unwrap();
+            assert_eq!(dangling.len(), 1);
+            assert!(dangling[0]["identity"].is_null());
+            assert!(dangling[0].get("prunable").is_none());
+            std::fs::remove_file(&sibling).unwrap();
+        }
         std::fs::create_dir(&sibling).unwrap();
         assert_eq!(
             validate(&scope, selection(registered, &identity))

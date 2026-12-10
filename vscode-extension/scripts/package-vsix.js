@@ -23,15 +23,39 @@ function command(program, args, options = {}) {
   return result.stdout;
 }
 
-function main(args) {
-  if (args.length !== 4 || args[0] !== '--target' || args[2] !== '--out') {
-    throw new Error('Usage: node scripts/package-vsix.js --target <platform> --out <path.vsix>');
+function parseArgs(args) {
+  let targetName, outputArg, glibc;
+  for (let index = 0; index < args.length; index++) {
+    const flag = args[index];
+    if (flag === '--target' && targetName === undefined && index + 1 < args.length) {
+      targetName = args[++index];
+    } else if (flag === '--out' && outputArg === undefined && index + 1 < args.length) {
+      outputArg = args[++index];
+    } else if (flag === '--glibc' && glibc === undefined && index + 1 < args.length) {
+      glibc = args[++index];
+    } else {
+      throw new Error('Usage: node scripts/package-vsix.js --target <platform> --out <path.vsix> [--glibc <version>]');
+    }
   }
+  if (targetName === undefined || outputArg === undefined) {
+    throw new Error('Usage: node scripts/package-vsix.js --target <platform> --out <path.vsix> [--glibc <version>]');
+  }
+  return { targetName, outputArg, glibc };
+}
 
-  const targetName = args[1];
+function main(args) {
+  const { targetName, outputArg, glibc } = parseArgs(args);
   const target = targets[targetName];
   if (!Object.hasOwn(targets, targetName)) {
     throw new Error(`Unsupported target ${targetName}. Choose: ${Object.keys(targets).join(', ')}`);
+  }
+  if (glibc !== undefined) {
+    if (target.platform !== 'linux') {
+      throw new Error(`--glibc is only supported for Linux targets, not ${targetName}.`);
+    }
+    if (!/^\d+\.\d+(?:\.\d+)?$/.test(glibc)) {
+      throw new Error(`Invalid --glibc version: ${glibc}`);
+    }
   }
   if (target.platform !== process.platform || target.arch !== process.arch) {
     throw new Error(`Target ${targetName} must be built on the same OS and architecture; this host is ${process.platform}-${process.arch}.`);
@@ -43,7 +67,7 @@ function main(args) {
     throw new Error('Packaging requires Node.js 22 or newer.');
   }
 
-  const output = path.resolve(args[3]);
+  const output = path.resolve(outputArg);
   if (fs.existsSync(output)) throw new Error(`Output already exists: ${output}`);
   if (!fs.existsSync(path.dirname(output))) throw new Error(`Output directory does not exist: ${path.dirname(output)}`);
 
@@ -53,9 +77,15 @@ function main(args) {
     cwd: repository, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024
   });
   const targetDir = JSON.parse(metadata).target_directory;
-  command('cargo', ['build', '--locked', '--release', '--target', target.rust], {
-    cwd: repository, stdio: 'inherit'
-  });
+  if (glibc !== undefined) {
+    command('cargo', ['zigbuild', '--locked', '--release', '--target', `${target.rust}.${glibc}`], {
+      cwd: repository, stdio: 'inherit', env: { ...process.env, LIBZ_SYS_STATIC: '1' }
+    });
+  } else {
+    command('cargo', ['build', '--locked', '--release', '--target', target.rust], {
+      cwd: repository, stdio: 'inherit'
+    });
+  }
 
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'gitpane-vsix-'));
   try {
