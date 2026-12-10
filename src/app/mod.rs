@@ -732,7 +732,7 @@ impl App {
         if self.config.ui.check_for_updates {
             let tx = self.action_tx.clone();
             tokio::task::spawn_blocking(move || {
-                if let Some(version) = crate::update_checker::check_latest() {
+                if let Some(version) = crate::update::check_latest() {
                     let _ = tx.send(Action::UpdateAvailable(version));
                 }
             });

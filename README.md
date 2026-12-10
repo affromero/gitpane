@@ -149,16 +149,23 @@ require an extension host restart.
 
 ## Update
 
-If you installed with cargo, gitpane can update itself:
+gitpane can update itself in a few seconds by downloading and verifying the matching prebuilt binary from [GitHub Releases](https://github.com/affromero/gitpane/releases/latest) (works for both `cargo install` and `install.sh` installs on macOS, Linux x86_64/aarch64, and Windows x86_64):
 
 ```bash
-gitpane update              # checks for a newer release, then runs cargo install
-cargo install gitpane       # the equivalent manual command, overwrites the old binary
+gitpane update                # download, verify SHA-256, and atomically replace gitpane
+gitpane update --check        # check for a newer release without installing
+gitpane update --from-source  # compile and install via `cargo install --locked`
 ```
 
-If you installed from a [GitHub Release](https://github.com/affromero/gitpane/releases/latest), re-run the install one-liner from the install section above to get the latest binary.
+You can also install or update prebuilt binaries through `cargo-binstall`:
 
-On NetBSD, update through pkgsrc instead of `gitpane update`, which shells out to `cargo install` and would replace the package-managed binary with a cargo-built one.
+```bash
+cargo binstall gitpane
+```
+
+For `cargo install` binaries (`~/.cargo/bin/gitpane`), direct prebuilt replacement updates the executable immediately without rewriting Cargo's `.crates2.json` tracking file; use `gitpane update --from-source` or `cargo binstall gitpane` if you want Cargo's install metadata updated too.
+
+Package-managed installs (Homebrew, pkgsrc, Nix, MacPorts, Snap, Flatpak, Scoop, Chocolatey, WinGet, system `/usr/bin`, and the VS Code extension's bundled backend) are detected and left untouched with the matching upgrade instructions.
 
 ## Why gitpane?
 
@@ -962,7 +969,7 @@ src/
 ├── repo_id.rs           # Repo identity (path newtype)
 ├── watcher.rs           # Filesystem watcher to repo index mapping
 ├── diagnostic.rs        # Startup environment diagnostics
-├── update_checker.rs    # GitHub release update check
+├── update/              # GitHub release check and prebuilt self-updater
 ├── app/                 # Main loop and action dispatch, split by concern
 │   ├── mod.rs           # App state, run() event loop, helpers
 │   ├── actions.rs       # handle_action (dispatch, first half)
