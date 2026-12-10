@@ -110,21 +110,29 @@ pub(super) fn query_opened(
     let worktree_identities = RefCell::new(HashMap::<PathBuf, String>::new());
     let allow_worktree = |path: &Path| match scope.allows_missing(path) {
         Ok(false) => false,
-        Ok(true) => match scope
-            .repository_open(path)
-            .and_then(|(path, worktree_repo)| {
-                validate_submodules_opened(scope, &path, &worktree_repo)?;
-                let identity =
-                    RepositoryIdentity::read_opened(&path, &worktree_repo)?.fingerprint()?;
-                worktree_identities.borrow_mut().insert(path, identity);
-                Ok(())
-            }) {
-            Ok(()) => true,
-            Err(error) => {
-                *failure.borrow_mut() = Some(error);
-                false
+        Ok(true) => {
+            if matches!(
+                path.symlink_metadata(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            ) {
+                return false;
             }
-        },
+            match scope
+                .repository_open(path)
+                .and_then(|(path, worktree_repo)| {
+                    validate_submodules_opened(scope, &path, &worktree_repo)?;
+                    let identity =
+                        RepositoryIdentity::read_opened(&path, &worktree_repo)?.fingerprint()?;
+                    worktree_identities.borrow_mut().insert(path, identity);
+                    Ok(())
+                }) {
+                Ok(()) => true,
+                Err(error) => {
+                    *failure.borrow_mut() = Some(error);
+                    false
+                }
+            }
+        }
         Err(error) => {
             *failure.borrow_mut() = Some(error);
             false
@@ -862,5 +870,43 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, "repository_error");
+    }
+
+    #[test]
+    fn status_skips_deleted_but_registered_in_workspace_worktree() {
+        let (_temp, repo, _scope) = fixture();
+        let workspace = repo.parent().unwrap().canonicalize().unwrap();
+        let repository = Repository::open(&repo).unwrap();
+        let signature = git2::Signature::now("Test", "test@example.invalid").unwrap();
+        let tree_id = repository.index().unwrap().write_tree().unwrap();
+        let tree = repository.find_tree(tree_id).unwrap();
+        let commit_oid = repository
+            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
+            .unwrap();
+        let commit = repository.find_commit(commit_oid).unwrap();
+        repository.branch("deleted-wt", &commit, false).unwrap();
+
+        let linked = workspace.join("deleted-wt");
+        let mut add_opts = git2::WorktreeAddOptions::new();
+        let wt_ref = repository.find_reference("refs/heads/deleted-wt").unwrap();
+        add_opts.reference(Some(&wt_ref));
+        repository
+            .worktree("deleted-wt", &linked, Some(&add_opts))
+            .unwrap();
+        std::fs::remove_dir_all(&linked).unwrap();
+
+        let scope = Scope::new(vec![workspace]).unwrap();
+        let response = query(&repo, &scope, &SubmoduleConfig::default(), true, true, &[]).unwrap();
+        assert_eq!(response["worktrees"], serde_json::json!([]));
+        assert_eq!(response["is_dirty"], false);
+
+        #[cfg(unix)]
+        {
+            // A dangling symlink at the missing worktree path must still fail closed.
+            std::os::unix::fs::symlink(repo.parent().unwrap().join("nowhere"), &linked).unwrap();
+            let err =
+                query(&repo, &scope, &SubmoduleConfig::default(), true, true, &[]).unwrap_err();
+            assert_eq!(err.code, "outside_workspace");
+        }
     }
 }

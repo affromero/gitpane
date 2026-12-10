@@ -173,7 +173,7 @@ class GitpaneViewProvider {
           worktreeData.push({ id: worktreeId, submoduleStateKey: submoduleStateKey(item.path), name: path.basename(item.path), path: item.path,
             branch: typeof item.branch === 'string' ? item.branch : 'branch unavailable',
             available: !!active, external: true, dirty: !!summary?.is_dirty,
-            inspectable: isSha256Hex(item.identity),
+            inspectable: isSha256Hex(item.identity), ...(item.prunable === true ? { prunable: true } : {}),
             statusUnavailable: !summary, ...(item.status_error ? { statusError: item.status_error } : {}),
             fileCount: summary?.file_count_lower_bound || 0,
             changeCountLowerBound: summary?.file_count_lower_bound,
@@ -568,7 +568,8 @@ class GitpaneViewProvider {
       if (!this.showOutsideWorktrees || this.tree.isPathInWorkspace(selected.path) || !external) return undefined;
       return { ...actionRepo, path: selected.path,
         branch: typeof external.branch === 'string' ? external.branch : 'branch unavailable', available: this.externalOwners.has(id),
-        external: true, externalIdentity: selected.externalIdentity };
+        external: true, externalIdentity: selected.externalIdentity, inspectable: isSha256Hex(external.identity),
+        prunable: external.prunable === true, ...(typeof external.status_error === 'string' ? { statusError: external.status_error } : {}) };
     }
     if (!this.tree.isPathInWorkspace(selected.path)) return undefined;
     const worktree = status.worktrees.find(item => item.path === selected.path);

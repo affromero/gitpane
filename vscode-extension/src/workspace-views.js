@@ -108,7 +108,7 @@ class WorkspaceViews {
         message.ownerId !== this.selectedId || message.selectionEpoch !== this.selectionEpoch) return false;
     if (message.type === 'refresh') return true;
     if (!this.current(this.selectedId)) return false;
-    if (message.type === 'action') return message.action === 'inspectExternalWorktree' && message.id === this.selectedId;
+    if (message.type === 'action') return ['inspectExternalWorktree', 'pruneWorktree'].includes(message.action) && message.id === this.selectedId;
     if (['loadChanges', 'releaseChanges', 'changesPage', 'searchChanges', 'shortcut'].includes(message.type) &&
         message.id !== this.selectedId) return false;
     if (message.type === 'openChange' || ['fileMenuRequest', 'fileMenuAction'].includes(message.type) ||
@@ -223,13 +223,15 @@ class WorkspaceViews {
         });
       }
       const blocked = !selected || selected.owner.available === false || selected.owner.statusUnavailable;
-      const graphOwner = `${this.selectionEpoch}:${blocked}`;
+      const blockedMessage = blocked && selected
+        ? (selected.kind === 'worktree' && selected.owner.statusError) || 'Repository status is unavailable.'
+        : selected ? 'Waiting for commit graph.' : 'Select a repository to see its commit graph.';
+      const graphOwner = `${this.selectionEpoch}:${blocked}:${blockedMessage}`;
       if (this.graphOwner !== graphOwner) {
         this.graphOwner = graphOwner;
         const epoch = this.selectionEpoch;
         const ownerId = this.selectedId;
-        this.graph.clearSelection(blocked && selected ? 'Repository status is unavailable.' :
-          selected ? 'Waiting for commit graph.' : 'Select a repository to see its commit graph.', !!selected && blocked);
+        this.graph.clearSelection(blockedMessage, !!selected && blocked);
         if (!blocked) {
           Promise.resolve().then(() => this.openGraph(ownerId, selected.kind, () =>
             !this.disposed && this.selectionEpoch === epoch && this.selectedId === ownerId && !!this.current(ownerId)))

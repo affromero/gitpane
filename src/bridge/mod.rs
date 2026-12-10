@@ -420,14 +420,16 @@ fn process(
                 // Keep a large worktree list from monopolizing the bridge on every poll.
                 // Entries beyond this limit can still be inspected explicitly.
                 const MAX_EXTERNAL_SUMMARIES: usize = 8;
-                for (index, item) in paths.iter_mut().enumerate() {
+                let mut summarized = 0usize;
+                for item in &mut paths {
                     if !item["status_error"].is_null() {
                         continue;
                     }
-                    if index >= MAX_EXTERNAL_SUMMARIES {
+                    if summarized >= MAX_EXTERNAL_SUMMARIES {
                         item["status_error"] = json!("Select this worktree to load its status.");
                         continue;
                     }
+                    summarized += 1;
                     let summary = (|| {
                         let path = PathBuf::from(item["path"].as_str().ok_or_else(|| {
                             BridgeError::new("repository_error", "Invalid worktree path")
@@ -603,6 +605,7 @@ fn process_mutation(scope: &Scope, request: Request) -> Result<Value, BridgeErro
         "submodule_action" => submodule::actions::execute(scope, params(request.params)?),
         "worktree_create" => mutation::worktree_create(scope, params(request.params)?),
         "worktree_remove" => mutation::worktree_remove(scope, params(request.params)?),
+        "worktree_prune" => mutation::worktree_prune(scope, params(request.params)?),
         _ => Err(BridgeError::new(
             "invalid_request",
             "expected a mutation request",

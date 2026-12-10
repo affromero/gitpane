@@ -126,6 +126,7 @@ async function waitForFile(file) {
       const unavailable = missing.external_worktrees.find(item => item.path === outsideWorktree.path);
       assert.ok(unavailable?.status_error, 'a missing worktree must not fail the parent status');
       assert.equal(unavailable.identity, null);
+      assert.equal(unavailable.prunable, true);
     } finally { fs.renameSync(savedSibling, sibling); }
     await assert.rejects(client.status(siblingPath), error => error.code === 'outside_workspace');
     const selection = { repo: repoPath, path: outsideWorktree.path,
@@ -380,7 +381,16 @@ async function waitForFile(file) {
     await assert.rejects(runMutation('worktree_create', {
       repo: repoPath, path: path.join(temporary, 'external-worktree'), branch: 'external-branch'
     }), error => error.code === 'outside_workspace');
-    console.log('PASS configured worktree planning, workspace scope, creation and removal');
+    const prunableExternal = path.join(temporary, 'prunable-external');
+    git(repo, 'worktree', 'add', '-qb', 'feature/prunable', prunableExternal);
+    fs.rmSync(prunableExternal, { recursive: true, force: true });
+    const withPrunable = await client.status(repoPath, true, { includeExternalWorktrees: true });
+    const staleExternal = withPrunable.external_worktrees.find(item => path.basename(item.path) === 'prunable-external');
+    assert.ok(staleExternal && staleExternal.identity === null && staleExternal.prunable === true && staleExternal.status_error);
+    await runMutation('worktree_prune', { repo: repoPath, path: staleExternal.path, expected_repo_identity: withPrunable.repo_identity });
+    const afterPrune = await client.status(repoPath, true, { includeExternalWorktrees: true });
+    assert.equal(afterPrune.external_worktrees.some(item => path.basename(item.path) === 'prunable-external'), false);
+    console.log('PASS configured worktree planning, workspace scope, creation, removal and pruning');
 
     if (process.platform !== 'win32') {
       fs.mkdirSync(sessionDir);

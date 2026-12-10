@@ -194,7 +194,7 @@
         postMessage({ type: 'action', action: 'inspectExternalWorktree', id: worktree.id });
       });
       tail.appendChild(button);
-    } else if (!worktree.available) add(tail, 'behind', '!', 'Worktree repository unavailable');
+    } else if (!worktree.available && !worktree.statusUnavailable) add(tail, 'behind', '!', 'Worktree repository unavailable');
     row.appendChild(tail);
     return row;
   }

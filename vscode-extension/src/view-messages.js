@@ -78,7 +78,7 @@ async function receiveViewMessage(provider, vscode, message, surface = 'reposito
   } else if (message?.type === 'rowMenuAction' && ['repo', 'worktree'].includes(message.kind) &&
              typeof message.id === 'string' && typeof message.token === 'string' && typeof message.action === 'string') {
     await provider.actions?.rowMenuAction(message.kind, message.id, message.token, message.action, guard);
-  } else if (message?.type === 'action' && message.action === 'inspectExternalWorktree' && typeof message.id === 'string') {
+  } else if (message?.type === 'action' && ['inspectExternalWorktree', 'pruneWorktree'].includes(message.action) && typeof message.id === 'string') {
     await provider.actions?.handle(message, undefined, guard);
   } else if (message?.type === 'shortcut' && typeof message.id === 'string' && typeof message.key === 'string') {
     await provider.handleShortcut(message, guard);

@@ -238,13 +238,21 @@ impl Default for RefFilterRequest {
 fn allow_worktree(scope: &Scope, failure: &RefCell<Option<BridgeError>>, path: &Path) -> bool {
     match scope.allows_missing(path) {
         Ok(false) => false,
-        Ok(true) => match scope.repository(path) {
-            Ok(_) => true,
-            Err(error) => {
-                *failure.borrow_mut() = Some(error);
-                false
+        Ok(true) => {
+            if matches!(
+                path.symlink_metadata(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            ) {
+                return false;
             }
-        },
+            match scope.repository(path) {
+                Ok(_) => true,
+                Err(error) => {
+                    *failure.borrow_mut() = Some(error);
+                    false
+                }
+            }
+        }
         Err(error) => {
             *failure.borrow_mut() = Some(error);
             false
@@ -376,4 +384,54 @@ pub(super) fn query(
         result["stats_repo_identity"] = RepositoryIdentity::read(repo)?.fingerprint()?.into();
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FilterRequest, query, revision};
+    use crate::bridge::scope::Scope;
+    use crate::config::GraphConfig;
+    use git2::{Repository, Signature, WorktreeAddOptions};
+    use std::collections::BTreeSet;
+    use tempfile::TempDir;
+
+    #[test]
+    fn graph_and_revision_skip_deleted_but_registered_in_workspace_worktree() {
+        let temp = TempDir::new().unwrap();
+        let workspace = temp.path().canonicalize().unwrap();
+        let repo_path = workspace.join("repo");
+        std::fs::create_dir(&repo_path).unwrap();
+        let repo = Repository::init(&repo_path).unwrap();
+        let tree_id = repo.index().unwrap().write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let signature = Signature::now("Test", "test@example.invalid").unwrap();
+        let oid = repo
+            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
+            .unwrap();
+        let commit = repo.find_commit(oid).unwrap();
+        repo.branch("stale-wt", &commit, false).unwrap();
+
+        let linked = workspace.join("stale-wt");
+        let mut opts = WorktreeAddOptions::new();
+        let wt_ref = repo.find_reference("refs/heads/stale-wt").unwrap();
+        opts.reference(Some(&wt_ref));
+        repo.worktree("stale-wt", &linked, Some(&opts)).unwrap();
+        std::fs::remove_dir_all(&linked).unwrap();
+
+        let scope = Scope::new(vec![workspace]).unwrap();
+        let config = GraphConfig::default();
+        let rev = revision(&repo_path, &scope, &config).unwrap();
+        assert_eq!(rev["revision"].as_str().unwrap().len(), 64);
+        let graph = query(
+            &repo_path,
+            &scope,
+            &config,
+            false,
+            FilterRequest::default(),
+            BTreeSet::new(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(graph["rows"].as_array().unwrap().len(), 1);
+    }
 }
