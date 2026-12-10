@@ -7,6 +7,10 @@ use tempfile::TempDir;
 
 fn git(repo: &Path, args: &[&str]) {
     let output = crate::git::process::git_command(repo)
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
         .args(args)
         .output()
         .unwrap();
@@ -23,7 +27,8 @@ fn worktree_prune_removes_only_target_missing_registration_including_submodules(
         return;
     }
     let temporary = TempDir::new().unwrap();
-    let root = temporary.path().canonicalize().unwrap();
+    let root =
+        crate::repo_id::boundary_path(&temporary.path().canonicalize().unwrap()).into_owned();
     let workspace = root.join("workspace");
     let lib_src = root.join("lib-src");
     repo_with_files(&lib_src);
@@ -189,7 +194,8 @@ fn worktree_prune_rejects_tampered_commondir_and_symlinks_without_deleting_outsi
         return;
     }
     let temporary = TempDir::new().unwrap();
-    let root = temporary.path().canonicalize().unwrap();
+    let root =
+        crate::repo_id::boundary_path(&temporary.path().canonicalize().unwrap()).into_owned();
     let workspace = root.join("workspace");
     let repo_path = workspace.join("repo");
     repo_with_files(&repo_path);

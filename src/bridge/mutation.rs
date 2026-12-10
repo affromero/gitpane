@@ -612,7 +612,7 @@ fn verified_prunable_worktree(
     repository: &git2::Repository,
     target: &Path,
 ) -> Result<String, BridgeError> {
-    let target_normalized: PathBuf = target.components().collect();
+    let target_normalized: PathBuf = crate::repo_id::boundary_path(target).components().collect();
     match target_normalized.symlink_metadata() {
         Ok(_) => {
             return Err(BridgeError::new(
@@ -655,7 +655,9 @@ fn verified_prunable_worktree(
             continue;
         }
         let worktree = repository.find_worktree(name).map_err(repo_error)?;
-        let registered: PathBuf = worktree.path().components().collect();
+        let registered: PathBuf = crate::repo_id::boundary_path(worktree.path())
+            .components()
+            .collect();
         if registered != target_normalized {
             continue;
         }
