@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from unittest.mock import patch
 
-from check_vsix import TARGETS, verify_payload
+from check_vsix import TARGETS, verify_linux_glibc, verify_payload
 from publish_marketplace import publish_packages
 
 
@@ -301,6 +301,28 @@ class PackageTests(unittest.TestCase):
             verify_payload(
                 self.archive, self.source, self.backend, "darwin-arm64"
             )
+
+    def test_linux_glibc_check_accepts_baseline_and_rejects_weak_2_39(self) -> None:
+        def make_elf(ver_name: str, flags: int) -> bytes:
+            dynstr = b"\x00libc.so.6\x00" + ver_name.encode() + b"\x00"
+            verneed = struct.pack("<HHIII", 1, 1, 1, 16, 0) + struct.pack(
+                "<IHHII", 0, flags, 2, 11, 0
+            )
+            shoff = 64 + len(dynstr) + len(verneed)
+            header = (
+                b"\x7fELF\x02\x01\x01" + b"\x00" * 9
+                + struct.pack("<HHIQQQIHHHHHH", 2, 62, 1, 0, 0, shoff, 0, 64, 56, 0, 64, 3, 0)
+            )
+            sh0 = struct.pack("<IIQQQQIIQQ", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+            sh1 = struct.pack("<IIQQQQIIQQ", 0, 3, 0, 0, 64, len(dynstr), 0, 0, 1, 0)
+            sh2 = struct.pack(
+                "<IIQQQQIIQQ", 0, 0x6FFFFFFE, 0, 0, 64 + len(dynstr), len(verneed), 1, 1, 8, 0
+            )
+            return header + dynstr + verneed + sh0 + sh1 + sh2
+
+        verify_linux_glibc(make_elf("GLIBC_2.28", 0), "2.28")
+        with self.assertRaisesRegex(ValueError, r"GLIBC_2\.39 \(weak\)"):
+            verify_linux_glibc(make_elf("GLIBC_2.39", 2), "2.28")
 
 
 if __name__ == "__main__":
