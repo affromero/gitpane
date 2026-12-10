@@ -11,7 +11,7 @@ mod repo_id;
 mod session;
 mod theme;
 mod tui;
-mod update_checker;
+mod update;
 mod watcher;
 
 use clap::{Parser, Subcommand};
@@ -48,8 +48,15 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Update gitpane to the latest version via cargo install
-    Update,
+    /// Update gitpane to the latest release
+    Update {
+        /// Check whether a newer version is available without installing
+        #[arg(long, conflicts_with = "from_source")]
+        check: bool,
+        /// Build and install from crates.io via `cargo install --locked` instead of downloading a prebuilt binary
+        #[arg(long)]
+        from_source: bool,
+    },
     /// List available themes (built-in + custom)
     Themes,
     /// Print configuration and workspace diagnostics
@@ -124,7 +131,12 @@ fn main() -> Result<()> {
             apply_libgit2_limits(&config.git2);
             return bridge::run(&config, mutation_once, liveness_worker);
         }
-        Some(Command::Update) => return self_update(),
+        Some(Command::Update { check, from_source }) => {
+            return self_update(update::UpdateOptions {
+                check_only: check,
+                from_source,
+            });
+        }
         Some(Command::Themes) => return list_themes(cli.theme.as_deref()),
         Some(Command::Diagnostic) => {
             return run_diagnostic(cli.root, cli.cwd, cli.theme.as_deref());
@@ -318,49 +330,11 @@ fn run_diagnostic(root: Option<PathBuf>, cwd: bool, theme_override: Option<&str>
     Ok(())
 }
 
-fn self_update() -> Result<()> {
-    let base = env!("CARGO_PKG_VERSION");
-    println!("gitpane v{} — checking for updates...", gitpane::VERSION);
-    if gitpane::VERSION != base {
-        println!(
-            "note: this build sets a custom version; update checks use the base version {base}"
-        );
-        println!(
-            "note: `gitpane update` runs `cargo install gitpane` and may replace a package-managed binary"
-        );
+fn self_update(options: update::UpdateOptions) -> Result<()> {
+    if let Err(err) = update::run_cli(options) {
+        eprintln!("error: {err}");
+        std::process::exit(1);
     }
-
-    let Some(latest) = update_checker::check_latest() else {
-        println!("Already up to date.");
-        return Ok(());
-    };
-    println!("New version available: v{latest}");
-
-    // Pin the version the checker announced. The checker reads the GitHub
-    // release, which exists minutes before the crates.io publish lands; a
-    // bare `cargo install gitpane` in that window quietly no-ops on the
-    // already-installed version while we'd still claim success.
-    println!("Running: cargo install gitpane --version {latest}");
-    let status = std::process::Command::new("cargo")
-        .args(["install", "gitpane", "--version", &latest])
-        .status();
-
-    match status {
-        Ok(s) if s.success() => println!("Updated to v{latest}."),
-        Ok(s) => {
-            eprintln!("cargo install exited with {s}");
-            eprintln!(
-                "If v{latest} was tagged in the last few minutes it may still be propagating to crates.io; try again shortly."
-            );
-            std::process::exit(1);
-        }
-        Err(e) => {
-            eprintln!("Failed to run cargo: {e}");
-            eprintln!("Make sure cargo is installed (https://rustup.rs)");
-            std::process::exit(1);
-        }
-    }
-
     Ok(())
 }
 
@@ -403,5 +377,37 @@ mod tests {
         let cli = Cli::try_parse_from(["gitpane", "--root", "~/Code", "--cwd"]).unwrap();
         assert_eq!(cli.root, Some(PathBuf::from("~/Code")));
         assert!(cli.cwd);
+    }
+
+    #[test]
+    fn update_subcommand_parses_flags_and_rejects_conflicting_modes() {
+        let bare = Cli::try_parse_from(["gitpane", "update"]).unwrap();
+        assert!(matches!(
+            bare.command,
+            Some(Command::Update {
+                check: false,
+                from_source: false
+            })
+        ));
+
+        let check = Cli::try_parse_from(["gitpane", "update", "--check"]).unwrap();
+        assert!(matches!(
+            check.command,
+            Some(Command::Update {
+                check: true,
+                from_source: false
+            })
+        ));
+
+        let from_source = Cli::try_parse_from(["gitpane", "update", "--from-source"]).unwrap();
+        assert!(matches!(
+            from_source.command,
+            Some(Command::Update {
+                check: false,
+                from_source: true
+            })
+        ));
+
+        assert!(Cli::try_parse_from(["gitpane", "update", "--check", "--from-source"]).is_err());
     }
 }

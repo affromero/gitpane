@@ -176,6 +176,12 @@ jobs:
             test -s "artifacts/gitpane-explorer-$target.vsix" || exit 1
           done
 
+      - name: Generate SHA256SUMS
+        run: |
+          (cd artifacts && LC_ALL=C sha256sum -- gitpane-*.tar.gz gitpane-*.zip gitpane-*.vsix) > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" artifacts/SHA256SUMS
+          cat artifacts/SHA256SUMS
+
       - name: Upload release assets
         uses: softprops/action-gh-release@v3.0.5
         with:
