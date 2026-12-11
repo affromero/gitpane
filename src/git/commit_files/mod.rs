@@ -1,3 +1,7 @@
+mod stats;
+
+pub(crate) use stats::{batch_diff_stats, batch_diff_stats_with_repo};
+
 use git2::{Diff, DiffOptions, Oid, Repository};
 use std::path::Path;
 
@@ -272,76 +276,6 @@ pub(crate) fn commit_file_diff(
     Ok(output)
 }
 
-use crate::git::graph::DiffStat;
-
-/// Compute diff stats (additions/deletions) for a batch of commits.
-pub(crate) fn batch_diff_stats(
-    path: &Path,
-    oids: &[Oid],
-) -> color_eyre::Result<Vec<(Oid, DiffStat)>> {
-    let repo = Repository::open(path)?;
-    batch_diff_stats_with_repo(&repo, oids, || false)
-}
-
-/// Compute diff stats on an already-open repository, caching adjacent parent
-/// trees and supporting early cancellation when the caller has moved on.
-/// Skips shallow-clone boundary commits whose parent commit object is absent,
-/// while propagating corrupt-tree and diff errors.
-pub(crate) fn batch_diff_stats_with_repo(
-    repo: &Repository,
-    oids: &[Oid],
-    should_cancel: impl Fn() -> bool,
-) -> color_eyre::Result<Vec<(Oid, DiffStat)>> {
-    let mut results = Vec::with_capacity(oids.len());
-    let mut cached_tree: Option<(Oid, git2::Tree<'_>)> = None;
-    let mut opts = DiffOptions::new();
-    opts.context_lines(0)
-        .interhunk_lines(0)
-        .ignore_submodules(true);
-    for &oid in oids {
-        if should_cancel() {
-            break;
-        }
-        let commit = repo.find_commit(oid)?;
-        let tree = if let Some((cached_oid, tree)) = cached_tree.take()
-            && cached_oid == oid
-        {
-            tree
-        } else {
-            commit.tree()?
-        };
-        let parent_entry = if commit.parent_count() == 0 {
-            None
-        } else {
-            let parent = match commit.parent(0) {
-                Ok(parent) => parent,
-                Err(error) if error.code() == git2::ErrorCode::NotFound => continue,
-                Err(error) => return Err(error.into()),
-            };
-            let parent_oid = parent.id();
-            let pt = parent.tree()?;
-            Some((parent_oid, pt))
-        };
-        let diff = repo.diff_tree_to_tree(
-            parent_entry.as_ref().map(|(_, pt)| pt),
-            Some(&tree),
-            Some(&mut opts),
-        )?;
-        if let Some((parent_oid, pt)) = parent_entry {
-            cached_tree = Some((parent_oid, pt));
-        }
-        let stats = diff.stats()?;
-        results.push((
-            oid,
-            DiffStat {
-                additions: stats.insertions(),
-                deletions: stats.deletions(),
-            },
-        ));
-    }
-    Ok(results)
-}
-
 pub(super) fn diff_to_string(diff: &Diff<'_>, output: &mut String) -> color_eyre::Result<()> {
     diff.print(git2::DiffFormat::Patch, |_delta, _hunk, line| {
         let prefix = match line.origin() {
@@ -585,74 +519,5 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].0, "A");
         assert_eq!(files[0].1, "root.txt");
-    }
-
-    #[test]
-    fn test_batch_diff_stats_returns_additions() {
-        let (tmp, repo, first_oid) = create_repo_with_file("file.txt", "line1\n");
-
-        // Second commit adds lines
-        fs::write(tmp.path().join("file.txt"), "line1\nline2\nline3\n").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("file.txt")).unwrap();
-        index.write().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let sig = Signature::now("Test", "test@test.com").unwrap();
-        let parent = repo
-            .find_commit(Oid::from_str(&first_oid).unwrap())
-            .unwrap();
-        let oid2 = repo
-            .commit(Some("HEAD"), &sig, &sig, "Add lines", &tree, &[&parent])
-            .unwrap();
-
-        let stats = batch_diff_stats(tmp.path(), &[oid2]).unwrap();
-        assert_eq!(stats.len(), 1);
-        assert_eq!(stats[0].0, oid2);
-        assert_eq!(stats[0].1.additions, 2);
-        assert_eq!(stats[0].1.deletions, 0);
-    }
-
-    #[test]
-    fn test_batch_diff_stats_root_commit() {
-        let (tmp, _repo, oid_str) = create_repo_with_file("root.txt", "content\n");
-        let oid = Oid::from_str(&oid_str).unwrap();
-
-        let stats = batch_diff_stats(tmp.path(), &[oid]).unwrap();
-        assert_eq!(stats.len(), 1);
-        assert_eq!(stats[0].0, oid);
-        assert_eq!(stats[0].1.additions, 1);
-        assert_eq!(stats[0].1.deletions, 0);
-    }
-
-    #[test]
-    fn test_batch_diff_stats_skips_missing_shallow_parent_instead_of_aborting() {
-        let (tmp, repo, first_oid) = create_repo_with_file("file.txt", "line1\n");
-        let first_oid = Oid::from_str(&first_oid).unwrap();
-        let sig = Signature::now("Test", "test@test.com").unwrap();
-        let commit_line = |content: &str, msg: &str, parent_oid: Oid| -> Oid {
-            fs::write(tmp.path().join("file.txt"), content).unwrap();
-            let mut index = repo.index().unwrap();
-            index.add_path(Path::new("file.txt")).unwrap();
-            index.write().unwrap();
-            let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-            let parent = repo.find_commit(parent_oid).unwrap();
-            repo.commit(Some("HEAD"), &sig, &sig, msg, &tree, &[&parent])
-                .unwrap()
-        };
-        let oid2 = commit_line("line1\nline2\n", "Second", first_oid);
-        let oid3 = commit_line("line1\nline2\nline3\n", "Third", oid2);
-
-        // Simulate a shallow boundary by removing the loose object for first_oid
-        // while keeping oid2 and oid3 intact.
-        let hex = first_oid.to_string();
-        let loose = repo.path().join("objects").join(&hex[..2]).join(&hex[2..]);
-        fs::remove_file(&loose).unwrap();
-
-        let stats = batch_diff_stats(tmp.path(), &[oid3, oid2]).unwrap();
-        assert_eq!(stats.len(), 1);
-        assert_eq!(stats[0].0, oid3);
-        assert_eq!(stats[0].1.additions, 1);
-        assert_eq!(stats[0].1.deletions, 0);
     }
 }

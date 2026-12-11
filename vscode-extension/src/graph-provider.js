@@ -9,6 +9,8 @@ const { relativeFile } = require('./change-pager');
 const { DEFAULT_REFRESH_INTERVAL } = require('./settings');
 const { ComparisonGraph } = require('./comparison-graph');
 
+const STATS_BATCH_SIZE = 50;
+
 function defaultFilters() {
   return { branches: null, authors: null, refs: { local: true, remote: true, tags: true, stashes: true } };
 }
@@ -383,21 +385,32 @@ class GraphProvider {
   }
 
   async loadStats(repo, result, generation, backendGeneration) {
-    const oids = result.rows.filter(row => !row.collapsed).map(row => row.oid);
-    if (!oids.length) return;
+    const oids = result.rows.filter(row => !row.collapsed && !row.diff_stat).map(row => row.oid);
+    if (!oids.length) {
+      delete result.stats_repo_identity;
+      return;
+    }
     const controller = this.statsController = new AbortController();
     const current = () => !controller.signal.aborted && generation === this.graphGeneration &&
       backendGeneration === this.backend.generation && this.panel?.visible !== false && this.isCurrentRepo(repo);
+    const rowByOid = new Map(result.rows.map(row => [row.oid, row]));
     try {
-      const stats = await this.backend.graphStats(repo.rootUri.fsPath, result.stats_repo_identity, oids, controller.signal);
-      if (!current() || !await this.validateGraph(repo) || !current()) return;
-      const oidSet = new Set(oids);
-      if (!stats || typeof stats !== 'object' || Array.isArray(stats) || Object.entries(stats).some(([oid, value]) =>
-        !oidSet.has(oid) || !Number.isSafeInteger(value?.additions) || value.additions < 0 ||
-        !Number.isSafeInteger(value?.deletions) || value.deletions < 0)) throw new Error('Invalid commit statistics.');
-      for (const row of result.rows) if (stats[row.oid]) row.diff_stat = stats[row.oid];
-      delete result.stats_repo_identity;
-      this.post({ type: 'graphStats', generation, stats });
+      for (let start = 0; start < oids.length; start += STATS_BATCH_SIZE) {
+        if (!current()) return;
+        const batch = oids.slice(start, start + STATS_BATCH_SIZE);
+        const stats = await this.backend.graphStats(repo.rootUri.fsPath, result.stats_repo_identity, batch, controller.signal);
+        if (!current() || !await this.validateGraph(repo) || !current()) return;
+        const oidSet = new Set(batch);
+        if (!stats || typeof stats !== 'object' || Array.isArray(stats) || Object.entries(stats).some(([oid, value]) =>
+          !oidSet.has(oid) || !Number.isSafeInteger(value?.additions) || value.additions < 0 ||
+          !Number.isSafeInteger(value?.deletions) || value.deletions < 0)) throw new Error('Invalid commit statistics.');
+        for (const [oid, value] of Object.entries(stats)) {
+          const row = rowByOid.get(oid);
+          if (row) row.diff_stat = value;
+        }
+        this.post({ type: 'graphStats', generation, stats });
+      }
+      if (current()) delete result.stats_repo_identity;
     } catch (error) {
       if (current()) this.post({ type: 'graphStats', generation, error: error.message });
     } finally {

@@ -29,7 +29,7 @@ test('content worker preserves binary stdout and rejects structured worker error
 
 test('content worker parses structured errors even after leading dynamic linker warnings', async t => {
   const warning = "bin/gitpane: /lib64/libc.so.6: weak version `GLIBC_2.39' not found (required by bin/gitpane)";
-  const payload = JSON.stringify({ code: 'worker_cancelled', message: 'Git content worker was cancelled or timed out.' });
+  const payload = JSON.stringify({ code: 'worker_timeout', message: 'Git content worker timed out.' });
   const stderrLogged = [];
   const prefixed = workerScript(
     `process.stdin.once('data', () => { process.stderr.write(${JSON.stringify(`${warning}\r\n${warning}\n\n${payload}\r\n\n`)}); process.exitCode = 1; process.stdin.destroy(); });`,
@@ -37,7 +37,7 @@ test('content worker parses structured errors even after leading dynamic linker 
   );
   t.after(() => prefixed.dispose());
   await assert.rejects(prefixed.run('unused', process.env, request({ kind: 'graph_stats' })),
-    error => error.code === 'worker_cancelled' && /cancelled or timed out/i.test(error.message));
+    error => error.code === 'worker_timeout' && /timed out/i.test(error.message));
   assert.deepEqual(stderrLogged, []);
 
   const unstructured = workerScript(
