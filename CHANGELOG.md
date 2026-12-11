@@ -14,6 +14,7 @@ All notable changes to gitpane are documented here.
 - Keep repositories valid in VS Code when a registered external or in-workspace worktree directory has been deleted on disk, show the concrete status error in both Changes and Commit Graph, avoid duplicate warning badges, and report exact validation failures instead of prompting for a backend update. ([#327](https://github.com/affromero/gitpane/pull/327), closes [#326](https://github.com/affromero/gitpane/issues/326))
 - Parse the last non-empty stderr line in the VS Code content worker so leading dynamic-linker warnings do not hide structured JSON errors, and forward unstructured failure stderr to the Gitpane output channel. ([#327](https://github.com/affromero/gitpane/pull/327), closes [#326](https://github.com/affromero/gitpane/issues/326))
 - Build Linux `gnu` release and VSIX binaries against a verified `GLIBC_2.28` baseline so they run without `GLIBC_2.39` weak-symbol warnings on older Linux hosts such as Amazon Linux 2023, RHEL 9, and Ubuntu 22.04. ([#327](https://github.com/affromero/gitpane/pull/327), closes [#326](https://github.com/affromero/gitpane/issues/326))
+- Retry transient Linux `ETXTBSY` (`ExecutableFileBusy`) errors with bounded backoff when `gitpane update` verifies a newly staged binary. ([#330](https://github.com/affromero/gitpane/pull/330), closes [#329](https://github.com/affromero/gitpane/issues/329))
 
 ### Changed
 - Update `sha2` to 0.11.3, `ratatui-textarea` to 0.9.5, and `windows-sys` to 0.101.0. ([#322](https://github.com/affromero/gitpane/pull/322))
