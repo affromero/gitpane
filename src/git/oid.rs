@@ -122,7 +122,8 @@ impl fmt::Debug for ObjectId {
 }
 
 fn decode_hex(input: &[u8], out: &mut [u8]) -> Result<(), ObjectIdError> {
-    for (pair, slot) in input.chunks_exact(2).zip(out.iter_mut()) {
+    let (pairs, _) = input.as_chunks::<2>();
+    for (pair, slot) in pairs.iter().zip(out.iter_mut()) {
         let hi = hex_nibble(pair[0])?;
         let lo = hex_nibble(pair[1])?;
         *slot = (hi << 4) | lo;
