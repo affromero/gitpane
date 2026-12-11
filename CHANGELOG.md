@@ -4,6 +4,20 @@ All notable changes to gitpane are documented here.
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-10
+
+### Added
+- Replace `gitpane update`'s source rebuild with a SHA-256-verified, atomic prebuilt GitHub Release downloader, adding `--check` and `--from-source` flags, package-manager guards, release `SHA256SUMS` generation, and `cargo-binstall` metadata. ([#325](https://github.com/affromero/gitpane/pull/325), closes [#324](https://github.com/affromero/gitpane/issues/324))
+- Add a verified `Prune Stale Worktree` action (`worktree_prune`) in VS Code and the bridge to remove missing linked worktree registrations safely without affecting live or locked worktrees. ([#327](https://github.com/affromero/gitpane/pull/327), closes [#326](https://github.com/affromero/gitpane/issues/326))
+
+### Fixed
+- Keep repositories valid in VS Code when a registered external or in-workspace worktree directory has been deleted on disk, show the concrete status error in both Changes and Commit Graph, avoid duplicate warning badges, and report exact validation failures instead of prompting for a backend update. ([#327](https://github.com/affromero/gitpane/pull/327), closes [#326](https://github.com/affromero/gitpane/issues/326))
+- Parse the last non-empty stderr line in the VS Code content worker so leading dynamic-linker warnings do not hide structured JSON errors, and forward unstructured failure stderr to the Gitpane output channel. ([#327](https://github.com/affromero/gitpane/pull/327), closes [#326](https://github.com/affromero/gitpane/issues/326))
+- Build Linux `gnu` release and VSIX binaries against a verified `GLIBC_2.28` baseline so they run without `GLIBC_2.39` weak-symbol warnings on older Linux hosts such as Amazon Linux 2023, RHEL 9, and Ubuntu 22.04. ([#327](https://github.com/affromero/gitpane/pull/327), closes [#326](https://github.com/affromero/gitpane/issues/326))
+
+### Changed
+- Update `sha2` to 0.11.3, `ratatui-textarea` to 0.9.5, and `windows-sys` to 0.101.0. ([#322](https://github.com/affromero/gitpane/pull/322))
+
 ## [0.21.0] - 2026-12-09
 
 ### Added
