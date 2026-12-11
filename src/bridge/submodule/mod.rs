@@ -361,7 +361,12 @@ pub(super) fn inspect(
     let files = if initial.base == initial.head {
         Vec::new()
     } else {
-        list_revision_files(&initial.child, initial.base, initial.head).map_err(error)?
+        list_revision_files(
+            &initial.child,
+            initial.base.map(crate::git::ObjectId::from),
+            initial.head.map(crate::git::ObjectId::from),
+        )
+        .map_err(error)?
     };
     let child_status = status::query(
         &initial.child,

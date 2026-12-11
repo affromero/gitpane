@@ -47,37 +47,45 @@ pub(super) struct RevisionRefs {
 pub(super) fn revision_refs(scope: &Scope, input: RevisionRefs) -> Result<Value, BridgeError> {
     let path = scope.repository(&input.repo)?;
     let identity = RepositoryIdentity::read(&path)?;
-    let repo = git2::Repository::open(&path)
+    let repo = crate::git::open_gix(&path)
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
     let mut refs = Vec::new();
-    for reference in repo
+    let platform = repo
         .references()
+        .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
+    for reference in platform
+        .all()
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?
     {
-        let reference =
+        let mut reference =
             reference.map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
-        let name = reference
-            .name()
-            .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
+        let name = std::str::from_utf8(reference.name().as_bstr().as_ref())
+            .map_err(|_| BridgeError::new("repository_error", "A ref name is not valid UTF-8."))?
+            .to_owned();
         if !["refs/heads/", "refs/remotes/", "refs/tags/"]
             .iter()
             .any(|prefix| name.starts_with(prefix))
         {
             continue;
         }
-        let symbolic = reference
-            .symbolic_target()
-            .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
-        let target = reference
-            .target()
-            .map(|oid| oid.to_string())
-            .or_else(|| symbolic.map(str::to_owned))
-            .ok_or_else(|| BridgeError::new("repository_error", "A ref target is unavailable."))?;
+        let target = match reference.target() {
+            gix::refs::TargetRef::Object(oid) => oid.to_string(),
+            gix::refs::TargetRef::Symbolic(sym) => std::str::from_utf8(sym.as_bstr().as_ref())
+                .map_err(|_| {
+                    BridgeError::new(
+                        "repository_error",
+                        "A symbolic ref target is not valid UTF-8.",
+                    )
+                })?
+                .to_owned(),
+        };
         let commit = reference
-            .peel_to_commit()
+            .peel_to_id()
             .ok()
-            .map(|value| value.id().to_string());
-        refs.push((name.to_owned(), target, commit));
+            .and_then(|id| id.object().ok())
+            .and_then(|obj| obj.peel_to_commit().ok())
+            .map(|value| value.id.to_string());
+        refs.push((name, target, commit));
         if refs.len() > 100_000 {
             return Err(BridgeError::new(
                 "response_too_large",
@@ -123,11 +131,14 @@ pub(super) fn resolve_revision(
     if input.revision.is_empty() || input.revision.len() > 1024 || input.revision.contains('\0') {
         return Err(BridgeError::new("invalid_request", "Invalid revision."));
     }
-    let repo = git2::Repository::open(&path)
+    let repo = crate::git::open_gix(&path)
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
     let commit = repo
-        .revparse_single(&input.revision)
-        .and_then(|object| object.peel_to_commit())
+        .rev_parse_single(input.revision.as_bytes())
+        .map_err(|error| BridgeError::new("repository_error", error.to_string()))?
+        .object()
+        .map_err(|error| BridgeError::new("repository_error", error.to_string()))?
+        .peel_to_commit()
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
     if scope.repository(&input.repo)? != path || RepositoryIdentity::read(&path)? != identity {
         return Err(BridgeError::new(
@@ -135,7 +146,7 @@ pub(super) fn resolve_revision(
             "Repository changed while resolving the revision.",
         ));
     }
-    Ok(json!({ "oid": commit.id().to_string(), "repo_identity": identity.fingerprint()? }))
+    Ok(json!({ "oid": commit.id.to_string(), "repo_identity": identity.fingerprint()? }))
 }
 
 pub(super) fn compare_revisions(
@@ -151,23 +162,35 @@ pub(super) fn compare_revisions(
                 "Expected a full commit ID.",
             ));
         }
-        git2::Oid::from_str(value)
+        value
+            .parse::<crate::git::ObjectId>()
             .map_err(|error| BridgeError::new("invalid_request", error.to_string()))
     };
     let from = parse(&input.from)?;
     let to = parse(&input.to)?;
-    let repo = git2::Repository::open(&path)
+    let gix_repo = crate::git::open_gix_for_graph(&path)
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
     let base = if input.common_ancestor {
-        repo.merge_base(from, to).map_err(|error| {
-            BridgeError::new(
-                "repository_error",
-                format!("Could not determine a common ancestor: {error}"),
-            )
-        })?
+        let base_id = gix_repo
+            .merge_base(from.to_gix(), to.to_gix())
+            .map_err(|error| {
+                BridgeError::new(
+                    "repository_error",
+                    format!("Could not determine a common ancestor: {error}"),
+                )
+            })?
+            .ok_or_else(|| {
+                BridgeError::new(
+                    "repository_error",
+                    "Could not determine a common ancestor: no merge base found",
+                )
+            })?
+            .detach();
+        crate::git::ObjectId::from(base_id)
     } else {
         from
     };
+    let repo = crate::git::RepoHandle::from_gix(gix_repo);
     let files = list_revision_files_with_repo(&repo, Some(base), Some(to))
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
     if scope.repository(&input.repo)? != path || RepositoryIdentity::read(&path)? != identity {

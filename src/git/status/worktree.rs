@@ -1,32 +1,39 @@
 use crate::config::SubmoduleConfig;
+use crate::git::head::{GixHead, read_head_gix};
 use crate::git::process::{kill_process_group, spawn_killable, unregister_killable_pid};
+use crate::git::{ObjectId, open_gix};
 use git2::Repository;
 use std::path::Path;
 
 use super::change_summary::{ChangeSummary, collect_change_summary};
-use super::{DefaultBranchLag, WorktreeEntry, default_branch_names};
+use super::{DefaultBranchLag, WorktreeEntry, default_branch_names_gix};
 
 /// Resolved remote default branch ref reused across linked worktrees.
 pub(super) struct DefaultBranchRef {
     ref_name: Vec<u8>,
     branch: String,
     short_branch: String,
-    oid: git2::Oid,
+    oid: ObjectId,
+}
+
+pub(super) fn resolve_default_branch_ref_gix(repo: &gix::Repository) -> Option<DefaultBranchRef> {
+    let (branch, short_branch) = default_branch_names_gix(repo)?;
+    let mut reference = repo
+        .try_find_reference(&format!("refs/remotes/{branch}"))
+        .ok()??;
+    let oid = reference.follow_to_object().ok()?.detach();
+    Some(DefaultBranchRef {
+        ref_name: reference.name().as_bstr().to_vec(),
+        branch,
+        short_branch,
+        oid: ObjectId::from(oid),
+    })
 }
 
 pub(super) fn resolve_default_branch_ref(repo: &Repository) -> Option<DefaultBranchRef> {
-    let (branch, short_branch) = default_branch_names(repo)?;
-    let reference = repo
-        .find_reference(&format!("refs/remotes/{branch}"))
-        .ok()?
-        .resolve()
-        .ok()?;
-    Some(DefaultBranchRef {
-        ref_name: reference.name_bytes().to_vec(),
-        branch,
-        short_branch,
-        oid: reference.target()?,
-    })
+    let target = repo.workdir().unwrap_or_else(|| repo.path());
+    let gix_repo = open_gix(target).ok()?;
+    resolve_default_branch_ref_gix(&gix_repo)
 }
 
 pub(super) struct HeadSyncInfo {
@@ -39,13 +46,13 @@ pub(super) struct HeadSyncInfo {
 }
 
 /// Resolve HEAD, ahead/behind, and optional worktree lags in a single pass
-/// over `repo.head()` and its upstream branch.
-pub(super) fn collect_head_sync_info(
-    repo: &Repository,
+/// over `repo.head()` and its upstream branch using `gix`.
+pub(super) fn collect_head_sync_info_gix(
+    repo: &gix::Repository,
     compute_lags: bool,
     shared_default: Option<&DefaultBranchRef>,
 ) -> HeadSyncInfo {
-    let Ok(head) = repo.head() else {
+    let Ok(head) = read_head_gix(repo) else {
         return HeadSyncInfo {
             branch: "(no branch)".to_string(),
             head_oid: None,
@@ -55,52 +62,61 @@ pub(super) fn collect_head_sync_info(
             base_branch_lag: None,
         };
     };
-    let target = head.target();
-    let head_oid = target
-        .or_else(|| head.peel_to_commit().ok().map(|commit| commit.id()))
-        .map(|oid| oid.to_string());
-    let branch_name = head.shorthand().unwrap_or("HEAD").to_string();
-
-    if !head.is_branch() {
-        return HeadSyncInfo {
-            branch: branch_name,
-            head_oid,
-            ahead: 0,
-            behind: 0,
-            default_branch_lag: None,
-            base_branch_lag: None,
-        };
-    }
-    let Some(local_oid) = target else {
-        return HeadSyncInfo {
-            branch: branch_name,
-            head_oid,
-            ahead: 0,
-            behind: 0,
-            default_branch_lag: None,
-            base_branch_lag: None,
-        };
+    let (branch_name, head_oid, local_oid, full_ref_name) = match head {
+        GixHead::Unborn { .. } => {
+            return HeadSyncInfo {
+                branch: "(no branch)".to_string(),
+                head_oid: None,
+                ahead: 0,
+                behind: 0,
+                default_branch_lag: None,
+                base_branch_lag: None,
+            };
+        }
+        GixHead::Detached { oid } => {
+            return HeadSyncInfo {
+                branch: "HEAD".to_string(),
+                head_oid: Some(oid.to_string()),
+                ahead: 0,
+                behind: 0,
+                default_branch_lag: None,
+                base_branch_lag: None,
+            };
+        }
+        GixHead::Attached { ref_name, oid } => {
+            let short = ref_name
+                .strip_prefix(b"refs/heads/")
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .map(str::to_owned);
+            let Some(branch_name) = short else {
+                let fallback = std::str::from_utf8(&ref_name).unwrap_or("HEAD").to_string();
+                return HeadSyncInfo {
+                    branch: fallback,
+                    head_oid: Some(oid.to_string()),
+                    ahead: 0,
+                    behind: 0,
+                    default_branch_lag: None,
+                    base_branch_lag: None,
+                };
+            };
+            (branch_name, Some(oid.to_string()), oid, ref_name)
+        }
     };
 
-    let upstream = repo
-        .find_branch(&branch_name, git2::BranchType::Local)
-        .ok()
-        .and_then(|local| local.upstream().ok())
-        .and_then(|upstream| upstream.get().resolve().ok());
+    let upstream = resolve_upstream_ref_gix(repo, &full_ref_name);
 
-    let (ahead, behind) = if let Some(upstream_oid) = upstream.as_ref().and_then(|u| u.target()) {
-        repo.graph_ahead_behind(local_oid, upstream_oid)
-            .unwrap_or((0, 0))
+    let (ahead, behind) = if let Some((_, upstream_oid)) = &upstream {
+        ahead_behind_gix(repo, local_oid.to_gix(), upstream_oid.to_gix()).unwrap_or((0, 0))
     } else {
-        ahead_against_remote_tips(repo, local_oid)
+        ahead_against_remote_tips_gix(repo, local_oid.to_gix())
     };
 
     let (default_branch_lag, base_branch_lag) = if compute_lags {
-        compute_branch_lags(
+        compute_branch_lags_gix(
             repo,
             &branch_name,
             local_oid,
-            upstream.as_ref(),
+            upstream.as_ref().map(|(name, _)| name.as_slice()),
             shared_default,
         )
     } else {
@@ -114,6 +130,25 @@ pub(super) fn collect_head_sync_info(
         behind,
         default_branch_lag,
         base_branch_lag,
+    }
+}
+
+pub(super) fn collect_head_sync_info(
+    repo: &Repository,
+    compute_lags: bool,
+    shared_default: Option<&DefaultBranchRef>,
+) -> HeadSyncInfo {
+    let target = repo.workdir().unwrap_or_else(|| repo.path());
+    match open_gix(target) {
+        Ok(gix_repo) => collect_head_sync_info_gix(&gix_repo, compute_lags, shared_default),
+        Err(_) => HeadSyncInfo {
+            branch: "(no branch)".to_string(),
+            head_oid: None,
+            ahead: 0,
+            behind: 0,
+            default_branch_lag: None,
+            base_branch_lag: None,
+        },
     }
 }
 
@@ -255,26 +290,65 @@ pub(super) fn fetch_remote_silent(path: &Path) -> bool {
     result
 }
 
-fn compute_branch_lags(
-    repo: &Repository,
+fn resolve_upstream_ref_gix(
+    repo: &gix::Repository,
+    full_local_ref: &[u8],
+) -> Option<(Vec<u8>, ObjectId)> {
+    use gix::bstr::ByteSlice;
+    let full_name: &gix::refs::FullNameRef = full_local_ref.as_bstr().try_into().ok()?;
+    let tracking = repo
+        .branch_remote_tracking_ref_name(full_name, gix::remote::Direction::Fetch)?
+        .ok()?;
+    let mut reference = repo.try_find_reference(tracking.as_ref()).ok()??;
+    let oid = reference.follow_to_object().ok()?.detach();
+    Some((reference.name().as_bstr().to_vec(), ObjectId::from(oid)))
+}
+
+pub(super) fn ahead_behind_gix(
+    repo: &gix::Repository,
+    local: gix::ObjectId,
+    upstream: gix::ObjectId,
+) -> Option<(usize, usize)> {
+    if local == upstream {
+        return Some((0, 0));
+    }
+    let ahead = repo
+        .rev_walk([local])
+        .with_hidden([upstream])
+        .all()
+        .ok()?
+        .filter_map(Result::ok)
+        .count();
+    let behind = repo
+        .rev_walk([upstream])
+        .with_hidden([local])
+        .all()
+        .ok()?
+        .filter_map(Result::ok)
+        .count();
+    Some((ahead, behind))
+}
+
+fn compute_branch_lags_gix(
+    repo: &gix::Repository,
     name: &str,
-    oid: git2::Oid,
-    upstream: Option<&git2::Reference<'_>>,
+    oid: ObjectId,
+    upstream_name: Option<&[u8]>,
     shared_default: Option<&DefaultBranchRef>,
 ) -> (Option<DefaultBranchLag>, Option<Box<DefaultBranchLag>>) {
     let owned_default;
     let default = match shared_default {
         Some(default) => Some(default),
         None => {
-            owned_default = resolve_default_branch_ref(repo);
+            owned_default = resolve_default_branch_ref_gix(repo);
             owned_default.as_ref()
         }
     };
-    let lag = |target_name: &[u8], target_oid: git2::Oid, branch: String, short_branch: String| {
-        if upstream.is_some_and(|upstream| upstream.name_bytes() == target_name) {
+    let lag = |target_name: &[u8], target_oid: ObjectId, branch: String, short_branch: String| {
+        if upstream_name.is_some_and(|upstream| upstream == target_name) {
             return None;
         }
-        let (_, behind) = repo.graph_ahead_behind(oid, target_oid).ok()?;
+        let (_, behind) = ahead_behind_gix(repo, oid.to_gix(), target_oid.to_gix())?;
         (behind > 0).then_some(DefaultBranchLag {
             branch,
             short_branch,
@@ -282,19 +356,21 @@ fn compute_branch_lags(
         })
     };
     let configured = (|| {
-        let config = repo.config().ok()?;
-        let base = config
-            .get_string(&format!("branch.{name}.gitpaneBase"))
-            .ok()?;
+        let config = repo.config_snapshot();
+        let base_val = config.string_by("branch", Some(name.into()), "gitpaneBase")?;
+        let base = std::str::from_utf8(base_val.as_ref()).ok()?;
         base.strip_prefix("refs/remotes/")?;
-        let reference = repo.find_reference(&base).ok()?.resolve().ok()?;
-        let branch = reference.name().ok()?.strip_prefix("refs/remotes/")?;
-        if default.is_some_and(|target| target.ref_name.as_slice() == reference.name_bytes()) {
+        let mut reference = repo.try_find_reference(base).ok()??;
+        let target_oid = reference.follow_to_object().ok()?.detach();
+        let ref_bytes = reference.name().as_bstr().to_vec();
+        let ref_str = std::str::from_utf8(&ref_bytes).ok()?;
+        let branch = ref_str.strip_prefix("refs/remotes/")?;
+        if default.is_some_and(|target| target.ref_name.as_slice() == ref_bytes.as_slice()) {
             return None;
         }
         lag(
-            reference.name_bytes(),
-            reference.target()?,
+            &ref_bytes,
+            ObjectId::from(target_oid),
             branch.to_owned(),
             branch.to_owned(),
         )
@@ -314,75 +390,62 @@ fn compute_branch_lags(
 
 /// Returns (ahead, behind) for HEAD relative to its publishing target.
 ///
-/// Fast path: if HEAD's branch has a configured upstream, use git2's
-/// `graph_ahead_behind` against that upstream's tip.
+/// Fast path: if HEAD's branch has a configured upstream, compute ahead/behind
+/// against that upstream's tip.
 ///
 /// Fallback (no upstream, e.g. a freshly-created local branch): walk HEAD
 /// hiding every `refs/remotes/*` tip, count what remains. Semantics match
-/// `git log HEAD --not --remotes`. `behind` is always 0 in this case (there
-/// is no single ref to be behind of). If the repo has no remote-tracking
-/// refs at all, returns (0, 0) since "unpushed" needs a remote to mean
-/// anything.
-pub(super) fn compute_ahead_behind(repo: &Repository) -> (usize, usize) {
-    let head = match repo.head() {
-        Ok(h) => h,
-        Err(_) => return (0, 0),
+/// `git log HEAD --not --remotes`. `behind` is always 0 in this case. If the
+/// repo has no remote-tracking refs at all, returns (0, 0).
+pub(super) fn compute_ahead_behind_gix(repo: &gix::Repository) -> (usize, usize) {
+    let Ok(GixHead::Attached { ref_name, oid }) = read_head_gix(repo) else {
+        return (0, 0);
     };
-    if !head.is_branch() {
+    if !ref_name.starts_with(b"refs/heads/") {
         return (0, 0);
     }
-
-    let local_oid = match head.target() {
-        Some(oid) => oid,
-        None => return (0, 0),
-    };
-
-    let branch_name = match head.shorthand() {
-        Ok(name) => name,
-        Err(_) => return (0, 0),
-    };
-
-    let branch = match repo.find_branch(branch_name, git2::BranchType::Local) {
-        Ok(b) => b,
-        Err(_) => return (0, 0),
-    };
-
-    if let Ok(upstream) = branch.upstream()
-        && let Some(upstream_oid) = upstream.get().target()
-    {
-        return repo
-            .graph_ahead_behind(local_oid, upstream_oid)
-            .unwrap_or((0, 0));
+    if let Some((_, upstream_oid)) = resolve_upstream_ref_gix(repo, &ref_name) {
+        return ahead_behind_gix(repo, oid.to_gix(), upstream_oid.to_gix()).unwrap_or((0, 0));
     }
+    ahead_against_remote_tips_gix(repo, oid.to_gix())
+}
 
-    ahead_against_remote_tips(repo, local_oid)
+pub(super) fn compute_ahead_behind(repo: &Repository) -> (usize, usize) {
+    let target = repo.workdir().unwrap_or_else(|| repo.path());
+    match open_gix(target) {
+        Ok(gix_repo) => compute_ahead_behind_gix(&gix_repo),
+        Err(_) => (0, 0),
+    }
 }
 
 /// Count commits reachable from `local_oid` but not from any
 /// `refs/remotes/*` tip. Used when the branch has no configured upstream.
-fn ahead_against_remote_tips(repo: &Repository, local_oid: git2::Oid) -> (usize, usize) {
-    let mut walk = match repo.revwalk() {
-        Ok(w) => w,
-        Err(_) => return (0, 0),
-    };
-    if walk.push(local_oid).is_err() {
+fn ahead_against_remote_tips_gix(
+    repo: &gix::Repository,
+    local_oid: gix::ObjectId,
+) -> (usize, usize) {
+    let Ok(platform) = repo.references() else {
         return (0, 0);
-    }
-
-    let mut any_remote = false;
-    if let Ok(branches) = repo.branches(Some(git2::BranchType::Remote)) {
-        for (branch, _) in branches.flatten() {
-            if let Some(tip) = branch.get().target() {
-                any_remote = true;
-                let _ = walk.hide(tip);
+    };
+    let Ok(branches) = platform.remote_branches() else {
+        return (0, 0);
+    };
+    let mut remote_tips = Vec::new();
+    for reference in branches.flatten() {
+        if let Some(tip) = reference.target().try_id() {
+            let tip = tip.to_owned();
+            if tip == local_oid {
+                return (0, 0);
             }
+            remote_tips.push(tip);
         }
     }
-
-    if !any_remote {
+    if remote_tips.is_empty() {
         return (0, 0);
     }
-
+    let Ok(walk) = repo.rev_walk([local_oid]).with_hidden(remote_tips).all() else {
+        return (0, 0);
+    };
     let count = walk.filter_map(Result::ok).count();
     (count, 0)
 }

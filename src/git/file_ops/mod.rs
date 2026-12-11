@@ -114,7 +114,17 @@ pub(crate) fn diff(repo_path: &Path, selected: &Path) -> color_eyre::Result<Stri
             .pathspec(selected);
         let diff = repo.diff_index_to_workdir(None, Some(&mut options))?;
         let mut text = String::new();
-        super::commit_files::diff_to_string(&diff, &mut text)?;
+        diff.print(git2::DiffFormat::Patch, |_delta, _hunk, line| {
+            let prefix = match line.origin() {
+                '+' => "+",
+                '-' => "-",
+                ' ' => " ",
+                _ => "",
+            };
+            text.push_str(prefix);
+            text.push_str(&String::from_utf8_lossy(line.content()));
+            true
+        })?;
         return Ok(if text.is_empty() {
             "(no diff available)".into()
         } else {

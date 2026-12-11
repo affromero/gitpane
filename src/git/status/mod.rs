@@ -522,13 +522,49 @@ fn query_status_inner(
 /// The remote comes from [`crate::git::preferred_remote`] so Gerrit/mirror
 /// workspaces without an `origin` still get a review base; repos with
 /// remote-tracking refs but no configured remotes fall back to `origin`.
+#[cfg(test)]
 pub(crate) fn default_branch_name(repo: &Repository) -> Option<String> {
-    default_branch_names(repo).map(|(branch, _)| branch)
+    default_branch_name_at_path(repo.workdir().unwrap_or_else(|| repo.path()))
+}
+
+pub(crate) fn default_branch_name_gix(repo: &gix::Repository) -> Option<String> {
+    default_branch_names_gix(repo).map(|(branch, _)| branch)
 }
 
 pub(crate) fn default_branch_name_at_path(repo_path: &Path) -> Option<String> {
-    let repo = Repository::open(repo_path).ok()?;
-    default_branch_name(&repo)
+    let repo = crate::git::open_gix(repo_path).ok()?;
+    default_branch_name_gix(&repo)
+}
+
+pub(super) fn default_branch_names_gix(repo: &gix::Repository) -> Option<(String, String)> {
+    let remote = crate::git::preferred_remote_gix(repo).unwrap_or_else(|| "origin".to_string());
+    let prefix = format!("{remote}/");
+    if let Ok(Some(head_ref)) = repo.try_find_reference(&format!("refs/remotes/{prefix}HEAD"))
+        && let gix::refs::TargetRef::Symbolic(target_name) = head_ref.target()
+        && repo
+            .try_find_reference(target_name)
+            .ok()
+            .flatten()
+            .is_some()
+        && let Ok(target_str) = std::str::from_utf8(target_name.as_bstr().as_ref())
+        && let Some(short) = target_str.strip_prefix("refs/remotes/")
+    {
+        return Some((
+            short.to_string(),
+            short.strip_prefix(&prefix).unwrap_or(short).to_string(),
+        ));
+    }
+    for branch in ["main", "master"] {
+        if repo
+            .try_find_reference(&format!("refs/remotes/{remote}/{branch}"))
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return Some((format!("{prefix}{branch}"), branch.to_string()));
+        }
+    }
+    None
 }
 
 fn default_branch_names(repo: &Repository) -> Option<(String, String)> {

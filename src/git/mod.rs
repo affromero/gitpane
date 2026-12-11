@@ -1,5 +1,6 @@
 pub(crate) mod commit;
 pub(crate) mod commit_files;
+pub(crate) mod diff_format;
 pub(crate) mod file_ops;
 pub(crate) mod github;
 pub(crate) mod graph;
@@ -15,7 +16,7 @@ pub(crate) mod status;
 pub(crate) mod worktree_ops;
 
 pub(crate) use oid::ObjectId;
-pub(crate) use repo::RepoHandle;
+pub(crate) use repo::{RepoHandle, open_gix, open_gix_for_graph};
 
 pub(crate) use head::{
     INVALID_HEAD_PLACEHOLDER, UnbornStatusOptions, for_each_unborn_status,
@@ -89,10 +90,21 @@ pub(crate) fn git_test_available() -> bool {
 
 /// The remote gitpane should treat as canonical for `repo` when nothing more
 /// specific is configured: `origin` if present, else the lexicographically
-/// first remote (stable even when config order is not). Gerrit and mirror
-/// workspaces name their remote `gerrit` / `gitea_mirror` etc. and have no
-/// `origin` at all, so hard-coding `origin` breaks them. `None` when the repo
-/// has no remotes.
+/// first remote (stable even when config order is not).
+pub(crate) fn preferred_remote_gix(repo: &gix::Repository) -> Option<String> {
+    let mut remotes: Vec<String> = repo
+        .remote_names()
+        .into_iter()
+        .filter_map(|r| std::str::from_utf8(r.as_ref()).ok().map(str::to_owned))
+        .collect();
+    if remotes.iter().any(|r| r == "origin") {
+        return Some("origin".into());
+    }
+    remotes.sort();
+    remotes.into_iter().next()
+}
+
+/// Transitional `git2` wrapper kept until Phase 2 migrates `src/git/status/`.
 pub(crate) fn preferred_remote(repo: &git2::Repository) -> Option<String> {
     let mut remotes: Vec<String> = repo
         .remotes()
@@ -111,41 +123,48 @@ pub(crate) fn preferred_remote(repo: &git2::Repository) -> Option<String> {
 /// at `path`, or `None` when the command should run bare.
 ///
 /// `None` covers two cases the caller treats identically (append nothing):
-/// git can already resolve the destination itself — a configured upstream
+/// git can already resolve the destination itself: a configured upstream
 /// (`branch.<name>.remote` + `.merge`), or for pushes `branch.<name>.pushRemote`
-/// / `remote.pushDefault` — in which case a bare command also honors renamed
-/// upstream branches (local `main` tracking `gerrit/master`) that an explicit
-/// `<remote> <branch>` would break; or the repo has no remotes at all and git
-/// gets to report that.
+/// / `remote.pushDefault` (in which case a bare command also honors renamed
+/// upstream branches that an explicit `<remote> <branch>` would break), or the
+/// repo has no remotes at all and git gets to report that.
 ///
 /// Explicit fallback order: the branch's own `branch.<name>.remote` when it
 /// names a real remote (the user's intent even without a `.merge` ref), else
-/// [`preferred_remote`].
+/// [`preferred_remote_gix`].
 ///
-/// Blocking (opens the repo) — call from `spawn_blocking`.
+/// Blocking (opens the repo): call from `spawn_blocking`.
 pub(crate) fn resolve_sync_remote(
     path: &std::path::Path,
     branch: &str,
     push: bool,
 ) -> Option<String> {
-    let repo = git2::Repository::open(path).ok()?;
-    let config = repo.config().ok()?;
-    let get = |key: &str| config.get_string(key).ok();
+    let repo = open_gix(path).ok()?;
+    let config = repo.config_snapshot();
+    let branch_sub = Some(branch.into());
+    let get_branch = |key: &str| {
+        config
+            .string_by("branch", branch_sub, key)
+            .and_then(|value| std::str::from_utf8(value.as_ref()).ok().map(str::to_owned))
+    };
 
-    let upstream = get(&format!("branch.{branch}.remote"));
-    let has_merge = get(&format!("branch.{branch}.merge")).is_some();
+    let upstream = get_branch("remote");
+    let has_merge = get_branch("merge").is_some();
     let has_push_dest = push
-        && (get(&format!("branch.{branch}.pushremote")).is_some()
-            || get("remote.pushdefault").is_some());
+        && (get_branch("pushRemote").is_some()
+            || config.string_by("remote", None, "pushDefault").is_some());
     if (upstream.is_some() && has_merge) || has_push_dest {
         return None;
     }
     if let Some(remote) = upstream
-        && repo.find_remote(&remote).is_ok()
+        && repo
+            .remote_names()
+            .iter()
+            .any(|name| **name == *remote.as_bytes())
     {
         return Some(remote);
     }
-    preferred_remote(&repo)
+    preferred_remote_gix(&repo)
 }
 
 /// Keep repository and branch operands literal when selecting a sync remote.

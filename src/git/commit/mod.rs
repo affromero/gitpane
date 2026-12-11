@@ -33,34 +33,69 @@ pub(crate) fn commit(path: &Path, message: &str, stage_all: bool) -> Result<Comm
 }
 
 fn has_staged_changes(path: &Path) -> Result<bool, String> {
-    let repo = git2::Repository::open(path).map_err(|e| format!("git diff: {e}"))?;
-    let head_tree = match repo.head() {
-        Ok(head) => Some(head.peel_to_tree().map_err(|e| format!("git diff: {e}"))?),
-        Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
-        Err(error) => return Err(format!("git diff: {error}")),
+    let repo = crate::git::open_gix(path).map_err(|e| format!("git diff: {e}"))?;
+    let head_tree_id = match crate::git::head::read_head_gix(&repo)
+        .map_err(|error| format!("git diff: {error}"))?
+        .target_oid()
+    {
+        Some(oid) => repo
+            .find_object(oid.to_gix())
+            .and_then(|obj| obj.peel_to_tree())
+            .map(|tree| tree.id)
+            .map_err(|e| format!("git diff: {e}"))?,
+        None => repo.empty_tree().id,
     };
-    let mut opts = git2::DiffOptions::new();
-    opts.ignore_submodules(false).include_typechange(true);
-    let diff = repo
-        .diff_tree_to_index(head_tree.as_ref(), None, Some(&mut opts))
+    let index = repo
+        .index_or_empty()
         .map_err(|e| format!("git diff: {e}"))?;
-    Ok(diff.deltas().len() > 0)
+    if index.is_sparse() {
+        let output = crate::git::process::run_git_op_noninteractive(
+            path,
+            &["diff".into(), "--cached".into(), "--quiet".into()],
+            COMMIT_TIMEOUT,
+        )
+        .map_err(|e| format!("git diff: {}", crate::git::describe_spawn_error(&e)))?;
+        return match output.status.code() {
+            Some(0) => Ok(false),
+            Some(1) => Ok(true),
+            _ => Err(format!("git diff: {}", failure_text(&output))),
+        };
+    }
+    let mut found = false;
+    repo.tree_index_status(
+        &head_tree_id,
+        &index,
+        None,
+        gix::status::tree_index::TrackRenames::Disabled,
+        |_, _, _| -> gix::Result<gix::diff::index::Action> {
+            found = true;
+            Ok(std::ops::ControlFlow::Break(()))
+        },
+    )
+    .map_err(|e| format!("git diff: {e}"))?;
+    Ok(found)
 }
 
 fn head_summary(path: &Path) -> Result<String, String> {
-    let repo = git2::Repository::open(path).map_err(|e| format!("git log: {e}"))?;
-    let commit = repo
-        .head()
-        .and_then(|head| head.peel_to_commit())
-        .map_err(|e| format!("git log: {e}"))?;
-    let short_buf = commit
-        .as_object()
-        .short_id()
-        .map_err(|e| format!("git log: {e}"))?;
-    let short = short_buf.as_str().unwrap_or("");
-    let subject = commit.summary().ok().flatten().unwrap_or("").trim();
+    let repo = crate::git::open_gix(path).map_err(|e| format!("git log: {e}"))?;
+    let commit = repo.head_commit().map_err(|e| format!("git log: {e}"))?;
+    let short = commit
+        .id()
+        .shorten()
+        .map_err(|e| format!("git log: {e}"))?
+        .to_string();
+    let subject = commit
+        .message()
+        .ok()
+        .and_then(|msg| {
+            std::str::from_utf8(msg.summary().as_ref())
+                .ok()
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    let subject = subject.trim();
     if subject.is_empty() {
-        Ok(short.to_owned())
+        Ok(short)
     } else {
         Ok(format!("{short} {subject}"))
     }

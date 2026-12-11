@@ -58,6 +58,19 @@ impl ObjectId {
         }
     }
 
+    /// Whether every digest byte is zero (the null Git object ID).
+    pub(crate) fn is_zero(self) -> bool {
+        self.as_bytes().iter().all(|&byte| byte == 0)
+    }
+
+    /// Convert to a `gix::ObjectId` losslessly (supports both SHA-1 and SHA-256).
+    pub(crate) fn to_gix(self) -> gix::ObjectId {
+        match self {
+            Self::Sha1(bytes) => gix::ObjectId::Sha1(bytes),
+            Self::Sha256(bytes) => gix::ObjectId::Sha256(bytes),
+        }
+    }
+
     /// Convert a SHA-1 [`ObjectId`] into a `git2::Oid` for transitional libgit2 calls.
     pub(crate) fn to_git2(self) -> Result<git2::Oid, ObjectIdError> {
         match self {
@@ -67,6 +80,22 @@ impl ObjectId {
                 "SHA-256 object IDs are not supported by libgit2",
             )),
         }
+    }
+}
+
+impl From<gix::ObjectId> for ObjectId {
+    fn from(oid: gix::ObjectId) -> Self {
+        match oid {
+            gix::ObjectId::Sha1(bytes) => Self::Sha1(bytes),
+            gix::ObjectId::Sha256(bytes) => Self::Sha256(bytes),
+            _ => unreachable!("unsupported Git object hash variant"),
+        }
+    }
+}
+
+impl From<ObjectId> for gix::ObjectId {
+    fn from(oid: ObjectId) -> Self {
+        oid.to_gix()
     }
 }
 
@@ -194,6 +223,15 @@ mod tests {
         let sha256 = ObjectId::from_bytes(&[0xcd; 32]).unwrap();
         assert!(sha256.to_git2().is_err());
         assert!(git2::Oid::try_from(sha256).is_err());
+
+        let gix_sha1 = oid.to_gix();
+        assert_eq!(ObjectId::from(gix_sha1), oid);
+        let gix_sha256 = sha256.to_gix();
+        assert_eq!(ObjectId::from(gix_sha256), sha256);
+        assert!(ObjectId::from_bytes(&[0u8; 20]).unwrap().is_zero());
+        assert!(ObjectId::from_bytes(&[0u8; 32]).unwrap().is_zero());
+        assert!(!oid.is_zero());
+        assert!(!sha256.is_zero());
     }
 
     #[test]

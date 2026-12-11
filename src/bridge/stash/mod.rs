@@ -32,10 +32,7 @@ fn valid_oid(oid: &str) -> bool {
 }
 
 fn repository_error(error: color_eyre::Report) -> BridgeError {
-    let code = if error
-        .downcast_ref::<git2::Error>()
-        .is_some_and(|error| error.code() == git2::ErrorCode::NotFound)
-    {
+    let code = if stash::is_not_found(&error) {
         "content_not_found"
     } else {
         "repository_error"

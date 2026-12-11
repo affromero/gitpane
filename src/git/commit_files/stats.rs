@@ -1,19 +1,18 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
+use std::rc::Rc;
 
-use git2::{DiffOptions, ObjectType, Odb, Oid, Repository, Tree, TreeEntry};
+use gix::object::tree::EntryKind as GixEntryKind;
 
+use crate::git::diff_format::is_binary;
 use crate::git::graph::DiffStat;
-use crate::git::{ObjectId, RepoHandle};
+use crate::git::{ObjectId, RepoHandle, open_gix_for_graph};
 
 /// Blobs larger than this threshold are treated as binary for graph statistics
 /// without inflating their content from the object database.
 const MAX_STAT_BLOB_BYTES: usize = 16 * 1024 * 1024;
-/// Prefix length checked for NUL bytes, matching Git's binary heuristic.
-const BINARY_PREFIX_LEN: usize = 8_000;
-/// Bounds for the per-batch tree cache used to avoid reparsing >4 KiB trees
-/// across adjacent commits (`libgit2`'s internal cache skips trees >= 4 KiB).
+/// Bounds for the per-batch decoded tree cache used across adjacent commits.
 const TREE_CACHE_MAX_TREES: usize = 64;
 const TREE_CACHE_MAX_ENTRIES: usize = 50_000;
 
@@ -22,18 +21,17 @@ pub(crate) fn batch_diff_stats(
     path: &Path,
     oids: &[ObjectId],
 ) -> color_eyre::Result<Vec<(ObjectId, DiffStat)>> {
-    let repo = RepoHandle::open(path)?;
+    let repo = RepoHandle::from_gix(open_gix_for_graph(path)?);
     batch_diff_stats_with_repo(&repo, oids, || false)
 }
 
 /// Compute diff stats on an already-open repository by walking parent and commit
 /// trees directly and skipping unchanged subtrees by OID.
 ///
-/// Compared to `libgit2`'s `diff_tree_to_tree` + `diff.stats()`, this skips
-/// equal-OID subtrees instead of expanding the full repository tree on every
+/// Skips equal-OID subtrees instead of expanding the full repository tree on every
 /// commit, checks blob headers before inflating blobs over [`MAX_STAT_BLOB_BYTES`],
-/// avoids `.gitattributes` filesystem lookups, and streams modified-blob line
-/// counts without allocating full patches.
+/// avoids `.gitattributes` filesystem lookups, and counts modified-blob line edits
+/// directly with `gix::diff::blob` without allocating formatted patches.
 ///
 /// Skips shallow-clone boundary commits whose parent commit object is absent,
 /// while propagating corrupt-tree, corrupt-blob, and diff errors.
@@ -42,33 +40,35 @@ pub(crate) fn batch_diff_stats_with_repo(
     oids: &[ObjectId],
     should_cancel: impl Fn() -> bool,
 ) -> color_eyre::Result<Vec<(ObjectId, DiffStat)>> {
-    batch_diff_stats_with_limit(repo.git2(), oids, MAX_STAT_BLOB_BYTES, should_cancel)
+    batch_diff_stats_with_limit(repo.gix(), oids, MAX_STAT_BLOB_BYTES, should_cancel)
 }
 
 fn batch_diff_stats_with_limit(
-    repo: &Repository,
+    repo: &gix::Repository,
     oids: &[ObjectId],
     max_blob_bytes: usize,
     should_cancel: impl Fn() -> bool,
 ) -> color_eyre::Result<Vec<(ObjectId, DiffStat)>> {
-    let odb = repo.odb()?;
-    let mut ctx = StatContext::new(repo, &odb, max_blob_bytes, &should_cancel);
+    let mut ctx = StatContext::new(repo, max_blob_bytes, &should_cancel);
     let mut results = Vec::with_capacity(oids.len());
     for &oid in oids {
         if should_cancel() {
             break;
         }
-        let commit = repo.find_commit(oid.to_git2()?)?;
-        let new_tree_id = commit.tree_id();
-        let old_tree_id = if commit.parent_count() == 0 {
-            None
+        let commit = repo.find_commit(oid.to_gix())?;
+        let new_tree_id = commit.tree_id()?.detach();
+        let old_tree_id = if let Some(parent_id) = commit.parent_ids().next() {
+            match repo.try_find_object(parent_id.detach())? {
+                Some(parent_obj) => {
+                    let parent = parent_obj
+                        .try_into_commit()
+                        .map_err(|_| color_eyre::eyre::eyre!("parent object is not a commit"))?;
+                    Some(parent.tree_id()?.detach())
+                }
+                None => continue,
+            }
         } else {
-            let parent = match commit.parent(0) {
-                Ok(parent) => parent,
-                Err(error) if error.code() == git2::ErrorCode::NotFound => continue,
-                Err(error) => return Err(error.into()),
-            };
-            Some(parent.tree_id())
+            None
         };
         let Some(stat) = ctx.diff_commit_trees(old_tree_id, new_tree_id)? else {
             break;
@@ -78,41 +78,31 @@ fn batch_diff_stats_with_limit(
     Ok(results)
 }
 
+struct CachedTree {
+    entries: Vec<gix::objs::tree::Entry>,
+}
+
 struct StatContext<'repo, 'a, F> {
-    repo: &'repo Repository,
-    odb: &'a Odb<'repo>,
-    tree_cache: TreeCache<'repo>,
+    repo: &'repo gix::Repository,
+    tree_cache: TreeCache,
     max_blob_bytes: usize,
-    diff_opts: DiffOptions,
     should_cancel: &'a F,
 }
 
 impl<'repo, 'a, F: Fn() -> bool> StatContext<'repo, 'a, F> {
-    fn new(
-        repo: &'repo Repository,
-        odb: &'a Odb<'repo>,
-        max_blob_bytes: usize,
-        should_cancel: &'a F,
-    ) -> Self {
-        let mut diff_opts = DiffOptions::new();
-        diff_opts
-            .context_lines(0)
-            .interhunk_lines(0)
-            .force_text(true);
+    fn new(repo: &'repo gix::Repository, max_blob_bytes: usize, should_cancel: &'a F) -> Self {
         Self {
             repo,
-            odb,
             tree_cache: TreeCache::new(),
             max_blob_bytes,
-            diff_opts,
             should_cancel,
         }
     }
 
     fn diff_commit_trees(
         &mut self,
-        old_tree_id: Option<Oid>,
-        new_tree_id: Oid,
+        old_tree_id: Option<gix::ObjectId>,
+        new_tree_id: gix::ObjectId,
     ) -> color_eyre::Result<Option<DiffStat>> {
         if old_tree_id == Some(new_tree_id) {
             // Validate that the tree object exists and is readable.
@@ -167,30 +157,27 @@ impl<'repo, 'a, F: Fn() -> bool> StatContext<'repo, 'a, F> {
 
     fn walk_single_tree(
         &mut self,
-        tree_id: Oid,
+        tree_id: gix::ObjectId,
         is_added: bool,
         stack: &mut Vec<TreeWork>,
     ) -> color_eyre::Result<Option<usize>> {
         let tree = self.tree_cache.get(self.repo, tree_id)?;
         let mut lines = 0usize;
-        for idx in 0..tree.len() {
+        for entry in &tree.entries {
             if (self.should_cancel)() {
                 return Ok(None);
             }
-            let Some(entry) = tree.get(idx) else {
-                continue;
-            };
-            match classify_entry(&entry)? {
+            match classify_entry(entry)? {
                 EntryKind::Tree => {
                     stack.push(if is_added {
-                        TreeWork::Added(entry.id())
+                        TreeWork::Added(entry.oid)
                     } else {
-                        TreeWork::Deleted(entry.id())
+                        TreeWork::Deleted(entry.oid)
                     });
                 }
                 EntryKind::Commit => {}
                 EntryKind::RegularBlob | EntryKind::SymlinkBlob => {
-                    lines += self.count_blob_lines(entry.id())?;
+                    lines += self.count_blob_lines(entry.oid)?;
                 }
             }
         }
@@ -199,8 +186,8 @@ impl<'repo, 'a, F: Fn() -> bool> StatContext<'repo, 'a, F> {
 
     fn diff_tree_pair(
         &mut self,
-        old_id: Oid,
-        new_id: Oid,
+        old_id: gix::ObjectId,
+        new_id: gix::ObjectId,
         stack: &mut Vec<TreeWork>,
     ) -> color_eyre::Result<Option<(usize, usize)>> {
         if old_id == new_id {
@@ -208,37 +195,30 @@ impl<'repo, 'a, F: Fn() -> bool> StatContext<'repo, 'a, F> {
         }
         let old_tree = self.tree_cache.get(self.repo, old_id)?;
         let new_tree = self.tree_cache.get(self.repo, new_id)?;
-        let old_order = EntryOrder::for_tree(&old_tree);
-        let new_order = EntryOrder::for_tree(&new_tree);
         let (mut oi, mut ni) = (0usize, 0usize);
         let (mut additions, mut deletions) = (0usize, 0usize);
 
-        while oi < old_order.len() || ni < new_order.len() {
+        while oi < old_tree.entries.len() || ni < new_tree.entries.len() {
             if (self.should_cancel)() {
                 return Ok(None);
             }
-            let old_entry = (oi < old_order.len())
-                .then(|| old_tree.get(old_order.index(oi)))
-                .flatten();
-            let new_entry = (ni < new_order.len())
-                .then(|| new_tree.get(new_order.index(ni)))
-                .flatten();
+            let old_entry = old_tree.entries.get(oi);
+            let new_entry = new_tree.entries.get(ni);
 
             match (old_entry, new_entry) {
-                (Some(old_e), Some(new_e)) => match cmp_tree_entry(&old_e, &new_e) {
+                (Some(old_e), Some(new_e)) => match cmp_tree_entry(old_e, new_e) {
                     Ordering::Less => {
                         oi += 1;
-                        self.handle_deleted_entry(&old_e, &mut deletions, stack)?;
+                        self.handle_deleted_entry(old_e, &mut deletions, stack)?;
                     }
                     Ordering::Greater => {
                         ni += 1;
-                        self.handle_added_entry(&new_e, &mut additions, stack)?;
+                        self.handle_added_entry(new_e, &mut additions, stack)?;
                     }
                     Ordering::Equal => {
                         oi += 1;
                         ni += 1;
-                        let Some((add, del)) =
-                            self.handle_matched_entries(&old_e, &new_e, stack)?
+                        let Some((add, del)) = self.handle_matched_entries(old_e, new_e, stack)?
                         else {
                             return Ok(None);
                         };
@@ -248,11 +228,11 @@ impl<'repo, 'a, F: Fn() -> bool> StatContext<'repo, 'a, F> {
                 },
                 (Some(old_e), None) => {
                     oi += 1;
-                    self.handle_deleted_entry(&old_e, &mut deletions, stack)?;
+                    self.handle_deleted_entry(old_e, &mut deletions, stack)?;
                 }
                 (None, Some(new_e)) => {
                     ni += 1;
-                    self.handle_added_entry(&new_e, &mut additions, stack)?;
+                    self.handle_added_entry(new_e, &mut additions, stack)?;
                 }
                 (None, None) => break,
             }
@@ -262,15 +242,15 @@ impl<'repo, 'a, F: Fn() -> bool> StatContext<'repo, 'a, F> {
 
     fn handle_added_entry(
         &self,
-        entry: &TreeEntry<'_>,
+        entry: &gix::objs::tree::Entry,
         additions: &mut usize,
         stack: &mut Vec<TreeWork>,
     ) -> color_eyre::Result<()> {
         match classify_entry(entry)? {
-            EntryKind::Tree => stack.push(TreeWork::Added(entry.id())),
+            EntryKind::Tree => stack.push(TreeWork::Added(entry.oid)),
             EntryKind::Commit => {}
             EntryKind::RegularBlob | EntryKind::SymlinkBlob => {
-                *additions += self.count_blob_lines(entry.id())?;
+                *additions += self.count_blob_lines(entry.oid)?;
             }
         }
         Ok(())
@@ -278,15 +258,15 @@ impl<'repo, 'a, F: Fn() -> bool> StatContext<'repo, 'a, F> {
 
     fn handle_deleted_entry(
         &self,
-        entry: &TreeEntry<'_>,
+        entry: &gix::objs::tree::Entry,
         deletions: &mut usize,
         stack: &mut Vec<TreeWork>,
     ) -> color_eyre::Result<()> {
         match classify_entry(entry)? {
-            EntryKind::Tree => stack.push(TreeWork::Deleted(entry.id())),
+            EntryKind::Tree => stack.push(TreeWork::Deleted(entry.oid)),
             EntryKind::Commit => {}
             EntryKind::RegularBlob | EntryKind::SymlinkBlob => {
-                *deletions += self.count_blob_lines(entry.id())?;
+                *deletions += self.count_blob_lines(entry.oid)?;
             }
         }
         Ok(())
@@ -294,38 +274,38 @@ impl<'repo, 'a, F: Fn() -> bool> StatContext<'repo, 'a, F> {
 
     fn handle_matched_entries(
         &mut self,
-        old_entry: &TreeEntry<'_>,
-        new_entry: &TreeEntry<'_>,
+        old_entry: &gix::objs::tree::Entry,
+        new_entry: &gix::objs::tree::Entry,
         stack: &mut Vec<TreeWork>,
     ) -> color_eyre::Result<Option<(usize, usize)>> {
         let old_kind = classify_entry(old_entry)?;
         let new_kind = classify_entry(new_entry)?;
         match (old_kind, new_kind) {
             (EntryKind::Tree, EntryKind::Tree) => {
-                if old_entry.id() != new_entry.id() {
-                    stack.push(TreeWork::Diff(old_entry.id(), new_entry.id()));
+                if old_entry.oid != new_entry.oid {
+                    stack.push(TreeWork::Diff(old_entry.oid, new_entry.oid));
                 }
                 Ok(Some((0, 0)))
             }
             (EntryKind::Commit, EntryKind::Commit) => Ok(Some((0, 0))),
             (EntryKind::Commit, EntryKind::RegularBlob | EntryKind::SymlinkBlob) => {
-                Ok(Some((self.count_blob_lines(new_entry.id())?, 0)))
+                Ok(Some((self.count_blob_lines(new_entry.oid)?, 0)))
             }
             (EntryKind::RegularBlob | EntryKind::SymlinkBlob, EntryKind::Commit) => {
-                Ok(Some((0, self.count_blob_lines(old_entry.id())?)))
+                Ok(Some((0, self.count_blob_lines(old_entry.oid)?)))
             }
             (EntryKind::RegularBlob, EntryKind::SymlinkBlob)
             | (EntryKind::SymlinkBlob, EntryKind::RegularBlob) => {
-                let del = self.count_blob_lines(old_entry.id())?;
-                let add = self.count_blob_lines(new_entry.id())?;
+                let del = self.count_blob_lines(old_entry.oid)?;
+                let add = self.count_blob_lines(new_entry.oid)?;
                 Ok(Some((add, del)))
             }
             (EntryKind::RegularBlob, EntryKind::RegularBlob)
             | (EntryKind::SymlinkBlob, EntryKind::SymlinkBlob) => {
-                if old_entry.id() == new_entry.id() {
+                if old_entry.oid == new_entry.oid {
                     return Ok(Some((0, 0)));
                 }
-                self.diff_blob_pair(old_entry.id(), new_entry.id())
+                self.diff_blob_pair(old_entry.oid, new_entry.oid)
             }
             // Unreachable under `cmp_tree_entry` (tree sorts with trailing `/`),
             // but handled explicitly as delete + add for completeness.
@@ -339,29 +319,33 @@ impl<'repo, 'a, F: Fn() -> bool> StatContext<'repo, 'a, F> {
         }
     }
 
-    fn count_blob_lines(&self, oid: Oid) -> color_eyre::Result<usize> {
-        let size = read_blob_size(self.odb, oid)?;
+    fn count_blob_lines(&self, oid: gix::ObjectId) -> color_eyre::Result<usize> {
+        let size = read_blob_size(self.repo, oid)?;
         self.count_blob_lines_with_size(oid, size)
     }
 
-    fn count_blob_lines_with_size(&self, oid: Oid, size: usize) -> color_eyre::Result<usize> {
+    fn count_blob_lines_with_size(
+        &self,
+        oid: gix::ObjectId,
+        size: usize,
+    ) -> color_eyre::Result<usize> {
         if size == 0 || size > self.max_blob_bytes {
             return Ok(0);
         }
         let blob = self.repo.find_blob(oid)?;
-        Ok(count_text_lines(blob.content()))
+        Ok(count_text_lines(&blob.data))
     }
 
     fn diff_blob_pair(
         &mut self,
-        old_oid: Oid,
-        new_oid: Oid,
+        old_oid: gix::ObjectId,
+        new_oid: gix::ObjectId,
     ) -> color_eyre::Result<Option<(usize, usize)>> {
         if (self.should_cancel)() {
             return Ok(None);
         }
-        let old_size = read_blob_size(self.odb, old_oid)?;
-        let new_size = read_blob_size(self.odb, new_oid)?;
+        let old_size = read_blob_size(self.repo, old_oid)?;
+        let new_size = read_blob_size(self.repo, new_oid)?;
         if old_size > self.max_blob_bytes || new_size > self.max_blob_bytes {
             return Ok(Some((0, 0)));
         }
@@ -379,51 +363,33 @@ impl<'repo, 'a, F: Fn() -> bool> StatContext<'repo, 'a, F> {
 
         let old_blob = self.repo.find_blob(old_oid)?;
         let new_blob = self.repo.find_blob(new_oid)?;
-        if is_binary(old_blob.content()) || is_binary(new_blob.content()) {
+        if is_binary(&old_blob.data) || is_binary(&new_blob.data) {
             return Ok(Some((0, 0)));
         }
-
-        let mut additions = 0usize;
-        let mut deletions = 0usize;
-        let mut cancelled = false;
-        let should_cancel = self.should_cancel;
-        let result = self.repo.diff_blobs(
-            Some(&old_blob),
-            Some(""),
-            Some(&new_blob),
-            Some(""),
-            Some(&mut self.diff_opts),
-            None,
-            None,
-            None,
-            Some(&mut |_delta, _hunk, line| {
-                if should_cancel() {
-                    cancelled = true;
-                    return false;
-                }
-                match line.origin() {
-                    '+' => additions += 1,
-                    '-' => deletions += 1,
-                    _ => {}
-                }
-                true
-            }),
-        );
-        match result {
-            Ok(()) => Ok(Some((additions, deletions))),
-            Err(error) if cancelled && error.code() == git2::ErrorCode::User => Ok(None),
-            Err(error) => Err(error.into()),
+        if (self.should_cancel)() {
+            return Ok(None);
         }
+
+        let input =
+            gix::diff::blob::InternedInput::new(old_blob.data.as_slice(), new_blob.data.as_slice());
+        let diff = gix::diff::blob::Diff::compute(gix::diff::blob::Algorithm::Myers, &input);
+        if (self.should_cancel)() {
+            return Ok(None);
+        }
+        Ok(Some((
+            diff.count_additions() as usize,
+            diff.count_removals() as usize,
+        )))
     }
 }
 
-struct TreeCache<'repo> {
-    entries: HashMap<Oid, Tree<'repo>>,
-    order: VecDeque<Oid>,
+struct TreeCache {
+    entries: HashMap<gix::ObjectId, Rc<CachedTree>>,
+    order: VecDeque<gix::ObjectId>,
     total_tree_entries: usize,
 }
 
-impl<'repo> TreeCache<'repo> {
+impl TreeCache {
     fn new() -> Self {
         Self {
             entries: HashMap::new(),
@@ -432,12 +398,26 @@ impl<'repo> TreeCache<'repo> {
         }
     }
 
-    fn get(&mut self, repo: &'repo Repository, oid: Oid) -> Result<Tree<'repo>, git2::Error> {
+    fn get(
+        &mut self,
+        repo: &gix::Repository,
+        oid: gix::ObjectId,
+    ) -> color_eyre::Result<Rc<CachedTree>> {
         if let Some(tree) = self.entries.get(&oid) {
-            return Ok(tree.clone());
+            return Ok(Rc::clone(tree));
         }
         let tree = repo.find_tree(oid)?;
-        let count = tree.len();
+        let decoded = tree.decode()?;
+        let mut entries: Vec<gix::objs::tree::Entry> =
+            decoded.entries.into_iter().map(Into::into).collect();
+        if !entries
+            .windows(2)
+            .all(|pair| cmp_tree_entry(&pair[0], &pair[1]) != Ordering::Greater)
+        {
+            entries.sort_by(cmp_tree_entry);
+        }
+        let count = entries.len();
+        let cached = Rc::new(CachedTree { entries });
         if count <= TREE_CACHE_MAX_ENTRIES {
             while self.entries.len() >= TREE_CACHE_MAX_TREES
                 || self.total_tree_entries + count > TREE_CACHE_MAX_ENTRIES
@@ -446,21 +426,23 @@ impl<'repo> TreeCache<'repo> {
                     break;
                 };
                 if let Some(evicted) = self.entries.remove(&evicted_oid) {
-                    self.total_tree_entries = self.total_tree_entries.saturating_sub(evicted.len());
+                    self.total_tree_entries = self
+                        .total_tree_entries
+                        .saturating_sub(evicted.entries.len());
                 }
             }
             self.total_tree_entries += count;
             self.order.push_back(oid);
-            self.entries.insert(oid, tree.clone());
+            self.entries.insert(oid, Rc::clone(&cached));
         }
-        Ok(tree)
+        Ok(cached)
     }
 }
 
 enum TreeWork {
-    Diff(Oid, Oid),
-    Added(Oid),
-    Deleted(Oid),
+    Diff(gix::ObjectId, gix::ObjectId),
+    Added(gix::ObjectId),
+    Deleted(gix::ObjectId),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -471,32 +453,22 @@ enum EntryKind {
     SymlinkBlob,
 }
 
-fn classify_entry(entry: &TreeEntry<'_>) -> color_eyre::Result<EntryKind> {
-    match entry.kind() {
-        Some(ObjectType::Tree) => Ok(EntryKind::Tree),
-        Some(ObjectType::Commit) => Ok(EntryKind::Commit),
-        Some(ObjectType::Blob) => {
-            if entry.filemode() == 0o120000 {
-                Ok(EntryKind::SymlinkBlob)
-            } else {
-                Ok(EntryKind::RegularBlob)
-            }
-        }
-        other => Err(color_eyre::eyre::eyre!(
-            "unexpected Git tree entry type: {:?} (mode {:o})",
-            other,
-            entry.filemode()
-        )),
+fn classify_entry(entry: &gix::objs::tree::Entry) -> color_eyre::Result<EntryKind> {
+    match entry.mode.kind() {
+        GixEntryKind::Tree => Ok(EntryKind::Tree),
+        GixEntryKind::Commit => Ok(EntryKind::Commit),
+        GixEntryKind::Blob | GixEntryKind::BlobExecutable => Ok(EntryKind::RegularBlob),
+        GixEntryKind::Link => Ok(EntryKind::SymlinkBlob),
     }
 }
 
 /// Compare two Git tree entries using Git's canonical tree sort order, where
 /// directory entries sort as if followed by a trailing `/`.
-fn cmp_tree_entry(a: &TreeEntry<'_>, b: &TreeEntry<'_>) -> Ordering {
-    let a_name = a.name_bytes();
-    let b_name = b.name_bytes();
-    let a_is_tree = a.kind() == Some(ObjectType::Tree);
-    let b_is_tree = b.kind() == Some(ObjectType::Tree);
+fn cmp_tree_entry(a: &gix::objs::tree::Entry, b: &gix::objs::tree::Entry) -> Ordering {
+    let a_name = a.filename.as_slice();
+    let b_name = b.filename.as_slice();
+    let a_is_tree = a.mode.is_tree();
+    let b_is_tree = b.mode.is_tree();
     let common = a_name.len().min(b_name.len());
     match a_name[..common].cmp(&b_name[..common]) {
         Ordering::Equal => {}
@@ -513,64 +485,15 @@ fn cmp_tree_entry(a: &TreeEntry<'_>, b: &TreeEntry<'_>) -> Ordering {
     a_next.cmp(&b_next)
 }
 
-enum EntryOrder {
-    Direct(usize),
-    Sorted(Vec<usize>),
-}
-
-impl EntryOrder {
-    fn for_tree(tree: &Tree<'_>) -> Self {
-        let len = tree.len();
-        let mut sorted = true;
-        for idx in 1..len {
-            let (Some(prev), Some(curr)) = (tree.get(idx - 1), tree.get(idx)) else {
-                break;
-            };
-            if cmp_tree_entry(&prev, &curr) == Ordering::Greater {
-                sorted = false;
-                break;
-            }
-        }
-        if sorted {
-            Self::Direct(len)
-        } else {
-            let mut indices: Vec<usize> = (0..len).collect();
-            indices.sort_by(|&a, &b| match (tree.get(a), tree.get(b)) {
-                (Some(ea), Some(eb)) => cmp_tree_entry(&ea, &eb),
-                _ => a.cmp(&b),
-            });
-            Self::Sorted(indices)
-        }
-    }
-
-    fn len(&self) -> usize {
-        match self {
-            Self::Direct(len) => *len,
-            Self::Sorted(indices) => indices.len(),
-        }
-    }
-
-    fn index(&self, pos: usize) -> usize {
-        match self {
-            Self::Direct(_) => pos,
-            Self::Sorted(indices) => indices[pos],
-        }
-    }
-}
-
-fn read_blob_size(odb: &Odb<'_>, oid: Oid) -> color_eyre::Result<usize> {
-    let (size, kind) = odb.read_header(oid)?;
-    if kind != ObjectType::Blob {
+fn read_blob_size(repo: &gix::Repository, oid: gix::ObjectId) -> color_eyre::Result<usize> {
+    let header = repo.find_header(oid)?;
+    if header.kind() != gix::object::Kind::Blob {
         return Err(color_eyre::eyre::eyre!(
-            "expected blob object for {oid}, found {kind:?}"
+            "expected blob object for {oid}, found {:?}",
+            header.kind()
         ));
     }
-    Ok(size)
-}
-
-fn is_binary(bytes: &[u8]) -> bool {
-    let prefix = &bytes[..bytes.len().min(BINARY_PREFIX_LEN)];
-    prefix.contains(&0)
+    Ok(header.size() as usize)
 }
 
 fn count_text_lines(bytes: &[u8]) -> usize {
@@ -590,10 +513,14 @@ mod tests {
     use std::cell::Cell;
     use std::fs;
 
-    use git2::{Oid, Repository, Signature};
+    use git2::{DiffOptions, ObjectType, Oid, Repository, Signature};
     use tempfile::TempDir;
 
     use super::*;
+
+    fn gix_repo(repo: &Repository) -> gix::Repository {
+        open_gix_for_graph(repo.workdir().unwrap_or_else(|| repo.path())).unwrap()
+    }
 
     fn init_repo() -> (TempDir, Repository) {
         let tmp = TempDir::new().unwrap();
@@ -701,8 +628,13 @@ mod tests {
         let loose = repo.path().join("objects").join(&hex[..2]).join(&hex[2..]);
         fs::remove_file(&loose).unwrap();
 
-        let stats = batch_diff_stats_with_limit(&repo, &[c2.into()], MAX_STAT_BLOB_BYTES, || false)
-            .unwrap();
+        let stats = batch_diff_stats_with_limit(
+            &gix_repo(&repo),
+            &[c2.into()],
+            MAX_STAT_BLOB_BYTES,
+            || false,
+        )
+        .unwrap();
         assert_eq!(stats.len(), 1);
         assert_eq!(stats[0].1.additions, 1);
         assert_eq!(stats[0].1.deletions, 0);
@@ -734,8 +666,13 @@ mod tests {
         let c1 = commit_tree_oid(&repo, None, tree1, "c1");
         let c2 = commit_tree_oid(&repo, Some(c1), tree2, "replace file with dir");
 
-        let stats = batch_diff_stats_with_limit(&repo, &[c2.into()], MAX_STAT_BLOB_BYTES, || false)
-            .unwrap();
+        let stats = batch_diff_stats_with_limit(
+            &gix_repo(&repo),
+            &[c2.into()],
+            MAX_STAT_BLOB_BYTES,
+            || false,
+        )
+        .unwrap();
         assert_eq!(stats[0].1.additions, 3);
         assert_eq!(stats[0].1.deletions, 2);
     }
@@ -754,7 +691,7 @@ mod tests {
         let c4 = commit_tree_oid(&repo, Some(c3), tree4, "chmod only");
 
         let stats = batch_diff_stats_with_limit(
-            &repo,
+            &gix_repo(&repo),
             &[c2.into(), c3.into(), c4.into()],
             MAX_STAT_BLOB_BYTES,
             || false,
@@ -793,7 +730,8 @@ mod tests {
         let c2 = commit_tree_oid(&repo, Some(c1), t2, "c2");
 
         // Cap at 128 bytes so `big` (256 bytes) is skipped by header size check.
-        let stats = batch_diff_stats_with_limit(&repo, &[c2.into()], 128, || false).unwrap();
+        let stats =
+            batch_diff_stats_with_limit(&gix_repo(&repo), &[c2.into()], 128, || false).unwrap();
         assert_eq!((stats[0].1.additions, stats[0].1.deletions), (0, 0));
     }
 
@@ -812,7 +750,7 @@ mod tests {
         let c4 = commit_tree_oid(&repo, Some(c3), t4, "file to gitlink");
 
         let stats = batch_diff_stats_with_limit(
-            &repo,
+            &gix_repo(&repo),
             &[c1.into(), c2.into(), c3.into(), c4.into()],
             MAX_STAT_BLOB_BYTES,
             || false,
@@ -840,9 +778,13 @@ mod tests {
             .unwrap();
         let commit = commit_tree_oid(&repo, None, corrupt_tree_oid, "corrupt");
 
-        let err =
-            batch_diff_stats_with_limit(&repo, &[commit.into()], MAX_STAT_BLOB_BYTES, || false)
-                .unwrap_err();
+        let err = batch_diff_stats_with_limit(
+            &gix_repo(&repo),
+            &[commit.into()],
+            MAX_STAT_BLOB_BYTES,
+            || false,
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("expected blob object"),
             "unexpected error: {err}"
@@ -860,8 +802,13 @@ mod tests {
         let c1 = commit_tree_oid(&repo, None, t1, "c1");
         let c2 = commit_tree_oid(&repo, Some(c1), t2, "c2");
 
-        let stats = batch_diff_stats_with_limit(&repo, &[c2.into()], MAX_STAT_BLOB_BYTES, || false)
-            .unwrap();
+        let stats = batch_diff_stats_with_limit(
+            &gix_repo(&repo),
+            &[c2.into()],
+            MAX_STAT_BLOB_BYTES,
+            || false,
+        )
+        .unwrap();
         assert_eq!((stats[0].1.additions, stats[0].1.deletions), (1, 0));
     }
 
@@ -876,11 +823,16 @@ mod tests {
         let c2 = commit_tree_oid(&repo, Some(c1), t2, "c2");
 
         let checks = Cell::new(0usize);
-        let stats = batch_diff_stats_with_limit(&repo, &[c2.into()], MAX_STAT_BLOB_BYTES, || {
-            let n = checks.get() + 1;
-            checks.set(n);
-            n >= 4
-        })
+        let stats = batch_diff_stats_with_limit(
+            &gix_repo(&repo),
+            &[c2.into()],
+            MAX_STAT_BLOB_BYTES,
+            || {
+                let n = checks.get() + 1;
+                checks.set(n);
+                n >= 4
+            },
+        )
         .unwrap();
         assert!(
             stats.is_empty(),
@@ -921,8 +873,13 @@ mod tests {
         let c1 = commit_tree_oid(&repo, None, t1, "c1");
         let c2 = commit_tree_oid(&repo, Some(c1), t2, "c2");
 
-        let stats = batch_diff_stats_with_limit(&repo, &[c2.into()], MAX_STAT_BLOB_BYTES, || false)
-            .unwrap();
+        let stats = batch_diff_stats_with_limit(
+            &gix_repo(&repo),
+            &[c2.into()],
+            MAX_STAT_BLOB_BYTES,
+            || false,
+        )
+        .unwrap();
         assert_eq!((stats[0].1.additions, stats[0].1.deletions), (1, 0));
     }
 
@@ -958,9 +915,13 @@ mod tests {
             .stats()
             .unwrap();
 
-        let stats =
-            batch_diff_stats_with_limit(&repo, &[commit2.into()], MAX_STAT_BLOB_BYTES, || false)
-                .unwrap();
+        let stats = batch_diff_stats_with_limit(
+            &gix_repo(&repo),
+            &[commit2.into()],
+            MAX_STAT_BLOB_BYTES,
+            || false,
+        )
+        .unwrap();
         assert_eq!(stats[0].1.additions, expected.insertions());
         assert_eq!(stats[0].1.deletions, expected.deletions());
         assert_eq!((stats[0].1.additions, stats[0].1.deletions), (5, 3));
