@@ -673,10 +673,12 @@ fn end_to_end_prebuilt_update_verifies_and_replaces_symlinked_target() {
             .file_type()
             .is_symlink()
     );
-    let output = std::process::Command::new(&link_bin)
-        .arg("--version")
-        .output()
-        .unwrap();
+    let output = super::install::spawn_retrying_executable_busy(|| {
+        std::process::Command::new(&link_bin)
+            .arg("--version")
+            .output()
+    })
+    .unwrap();
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
@@ -785,10 +787,12 @@ fn end_to_end_update_falls_back_to_sha256sums_asset_when_inline_digest_is_absent
     super::apply_prebuilt_update(&endpoints, &plan, &target, Duration::from_secs(5)).unwrap();
     server.join().unwrap();
 
-    let output = std::process::Command::new(&target)
-        .arg("--version")
-        .output()
-        .unwrap();
+    let output = super::install::spawn_retrying_executable_busy(|| {
+        std::process::Command::new(&target)
+            .arg("--version")
+            .output()
+    })
+    .unwrap();
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
@@ -869,4 +873,81 @@ fn preflight_writable_reports_permission_denied_with_sudo_hint() {
         }
         other => panic!("expected PermissionDenied, got {other:?}"),
     }
+}
+
+#[test]
+fn spawn_retry_handles_transient_executable_file_busy_and_preserves_other_errors() {
+    let mut attempts = 0usize;
+    let mut delays = Vec::new();
+    let value = super::install::spawn_retrying_executable_busy_with_sleep(
+        || {
+            attempts += 1;
+            if attempts < 4 {
+                Err(std::io::Error::from(std::io::ErrorKind::ExecutableFileBusy))
+            } else {
+                Ok("started")
+            }
+        },
+        |delay| delays.push(delay),
+    )
+    .unwrap();
+    assert_eq!(value, "started");
+    assert_eq!(attempts, 4);
+    assert_eq!(
+        delays,
+        vec![
+            Duration::from_millis(1),
+            Duration::from_millis(2),
+            Duration::from_millis(4),
+        ]
+    );
+
+    let mut non_busy_attempts = 0usize;
+    let mut non_busy_sleeps = 0usize;
+    let err = super::install::spawn_retrying_executable_busy_with_sleep(
+        || -> std::io::Result<()> {
+            non_busy_attempts += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        },
+        |_| non_busy_sleeps += 1,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(non_busy_attempts, 1);
+    assert_eq!(non_busy_sleeps, 0);
+
+    let mut exhausted_attempts = 0usize;
+    let err = super::install::spawn_retrying_executable_busy_with_sleep(
+        || -> std::io::Result<()> {
+            exhausted_attempts += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::ExecutableFileBusy))
+        },
+        |_| {},
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::ExecutableFileBusy);
+    assert_eq!(exhausted_attempts, 20);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn verify_staged_binary_retries_real_linux_etxtbsy_until_writer_closes() {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let staged = tmp.path().join("staged-gitpane");
+    std::fs::write(&staged, b"#!/bin/sh\necho 'gitpane 9.9.11'\n").unwrap();
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Hold a writable descriptor open across the initial execve so the Linux
+    // kernel returns ETXTBSY until the writer drops it.
+    let writer = OpenOptions::new().write(true).open(&staged).unwrap();
+    let releaser = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(25));
+        drop(writer);
+    });
+
+    verify_staged_binary(&staged, "9.9.11", Duration::from_secs(5)).unwrap();
+    releaser.join().unwrap();
 }
