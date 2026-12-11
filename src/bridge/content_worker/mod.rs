@@ -231,7 +231,14 @@ pub(super) fn guard() -> ! {
     }
     let mut input = io::stdin();
     let mut buffer = [0u8; 256];
-    while matches!(input.read(&mut buffer), Ok(count) if count > 0) {}
+    loop {
+        match input.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(_) => continue,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
     unsafe {
         libc::kill(-libc::getpgrp(), libc::SIGKILL);
     }
@@ -253,12 +260,31 @@ pub(super) fn guard() -> ! {
     std::process::exit(1);
 }
 
-fn supervise() -> Result<(), BridgeError> {
-    enum WorkerEvent {
-        Cancelled,
-        Exited,
-    }
+#[derive(Debug, PartialEq, Eq)]
+enum WorkerEvent {
+    Cancelled,
+    Exited,
+}
 
+fn worker_outcome(outcome: Result<WorkerEvent, mpsc::RecvTimeoutError>) -> Result<(), BridgeError> {
+    match outcome {
+        Ok(WorkerEvent::Exited) => Ok(()),
+        Ok(WorkerEvent::Cancelled) => Err(BridgeError::new(
+            "worker_cancelled",
+            "Git content worker was cancelled.",
+        )),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(BridgeError::new(
+            "worker_timeout",
+            "Git content worker timed out.",
+        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(BridgeError::new(
+            "worker_cancelled",
+            "Git content worker ended unexpectedly.",
+        )),
+    }
+}
+
+fn supervise() -> Result<(), BridgeError> {
     let started = Instant::now();
     let request = decode(&read_line(MAX_REQUEST_BYTES)?)?;
     validate(&request)?;
@@ -272,7 +298,12 @@ fn supervise() -> Result<(), BridgeError> {
     std::thread::spawn(move || {
         let mut input = io::stdin();
         let mut byte = [0u8; 1];
-        let _ = input.read(&mut byte);
+        loop {
+            match input.read(&mut byte) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                _ => break,
+            }
+        }
         let _ = cancel.send(WorkerEvent::Cancelled);
     });
     if rx.try_recv().is_ok() {
@@ -326,21 +357,13 @@ fn supervise() -> Result<(), BridgeError> {
         let _ = tx.send(WorkerEvent::Exited);
         status
     });
-    let completed = matches!(
-        rx.recv_timeout(DEADLINE.saturating_sub(started.elapsed())),
-        Ok(WorkerEvent::Exited)
-    );
+    let outcome = rx.recv_timeout(DEADLINE.saturating_sub(started.elapsed()));
     #[cfg(windows)]
     drop(job);
     #[cfg(unix)]
     cleanup_guardian(&mut guardian);
     let status = waiter.join().map_err(|_| failure("Worker wait failed."))?;
-    if !completed {
-        return Err(BridgeError::new(
-            "worker_cancelled",
-            "Git content worker was cancelled or timed out.",
-        ));
-    }
+    worker_outcome(outcome)?;
     if status.map_err(failure)?.success() {
         return Ok(());
     }
@@ -359,4 +382,28 @@ pub(super) fn main(exec_mode: bool) -> ! {
         std::process::exit(1);
     }
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::RecvTimeoutError;
+
+    use super::{WorkerEvent, worker_outcome};
+
+    #[test]
+    fn worker_outcome_distinguishes_timeout_from_cancellation() {
+        assert!(worker_outcome(Ok(WorkerEvent::Exited)).is_ok());
+
+        let cancelled = worker_outcome(Ok(WorkerEvent::Cancelled)).unwrap_err();
+        assert_eq!(cancelled.code, "worker_cancelled");
+        assert_eq!(cancelled.message, "Git content worker was cancelled.");
+
+        let timed_out = worker_outcome(Err(RecvTimeoutError::Timeout)).unwrap_err();
+        assert_eq!(timed_out.code, "worker_timeout");
+        assert_eq!(timed_out.message, "Git content worker timed out.");
+
+        let disconnected = worker_outcome(Err(RecvTimeoutError::Disconnected)).unwrap_err();
+        assert_eq!(disconnected.code, "worker_cancelled");
+        assert!(disconnected.message.contains("unexpectedly"));
+    }
 }

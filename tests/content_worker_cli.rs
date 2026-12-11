@@ -232,6 +232,12 @@ fn cancelled_worker_kills_converter_that_ignores_termination() {
     drop(stdin);
     let output = child.wait_with_output().unwrap();
     assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("\"code\":\"worker_cancelled\"")
+            && stderr.contains("Git content worker was cancelled."),
+        "unexpected cancellation stderr: {stderr}"
+    );
     let started = Instant::now();
     while unsafe { libc::kill(pid, 0) } == 0 && started.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(20));
