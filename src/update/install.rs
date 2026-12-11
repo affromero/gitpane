@@ -12,6 +12,42 @@ use super::archive::extract_binary;
 use super::{ArchiveKind, UpdateError};
 
 const MAX_SMOKE_OUTPUT_BYTES: u64 = 8 * 1024;
+const ETXTBSY_MAX_ATTEMPTS: usize = 20;
+
+/// Retry `Command::spawn` on transient Linux `ETXTBSY` (`ExecutableFileBusy`),
+/// which can occur in multi-threaded processes when a concurrent `fork()`
+/// briefly duplicates an `O_CLOEXEC` write descriptor before `execve()`.
+pub(crate) fn spawn_retrying_executable_busy<T, F>(spawn: F) -> io::Result<T>
+where
+    F: FnMut() -> io::Result<T>,
+{
+    spawn_retrying_executable_busy_with_sleep(spawn, thread::sleep)
+}
+
+pub(crate) fn spawn_retrying_executable_busy_with_sleep<T, F, S>(
+    mut spawn: F,
+    mut sleep: S,
+) -> io::Result<T>
+where
+    F: FnMut() -> io::Result<T>,
+    S: FnMut(Duration),
+{
+    let mut attempt = 0usize;
+    loop {
+        match spawn() {
+            Ok(value) => return Ok(value),
+            Err(err)
+                if err.kind() == io::ErrorKind::ExecutableFileBusy
+                    && attempt + 1 < ETXTBSY_MAX_ATTEMPTS =>
+            {
+                let delay_ms = (1u64 << attempt.min(5)).min(25);
+                sleep(Duration::from_millis(delay_ms));
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
 
 pub(crate) fn resolve_executable_paths() -> Result<(PathBuf, PathBuf), UpdateError> {
     let raw = std::env::current_exe().map_err(|err| {
@@ -94,18 +130,20 @@ pub(crate) fn verify_staged_binary(
     expected_version: &str,
     timeout: Duration,
 ) -> Result<(), UpdateError> {
-    let mut child = Command::new(staged)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| {
-            UpdateError::VerificationFailed(format!(
-                "downloaded binary failed to execute ({err}).\n\
-                 Your system may not be compatible with this prebuilt binary; run `gitpane update --from-source` to build locally."
-            ))
-        })?;
+    let mut child = spawn_retrying_executable_busy(|| {
+        Command::new(staged)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    })
+    .map_err(|err| {
+        UpdateError::VerificationFailed(format!(
+            "downloaded binary failed to execute ({err}).\n\
+             Your system may not be compatible with this prebuilt binary; run `gitpane update --from-source` to build locally."
+        ))
+    })?;
 
     let stdout_handle = child.stdout.take().map(spawn_bounded_reader);
     let stderr_handle = child.stderr.take().map(spawn_bounded_reader);
