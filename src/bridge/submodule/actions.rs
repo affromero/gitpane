@@ -68,8 +68,8 @@ mod unix {
     struct Entry {
         name: String,
         path: PathBuf,
-        head: Option<git2::Oid>,
-        index: Option<git2::Oid>,
+        head: Option<crate::git::ObjectId>,
+        index: Option<crate::git::ObjectId>,
         url: Option<String>,
         local_url: Option<String>,
         module_update: Option<String>,
@@ -83,7 +83,7 @@ mod unix {
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct ChildHead {
         branch_ref: Option<String>,
-        oid: Option<git2::Oid>,
+        oid: Option<crate::git::ObjectId>,
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,12 +100,18 @@ mod unix {
         BridgeError::new("repository_error", error.to_string())
     }
 
-    fn config_value(config: &git2::Config, key: &str) -> Result<Option<String>, BridgeError> {
-        match config.get_string(key) {
-            Ok(value) => Ok(Some(value)),
-            Err(failure) if failure.code() == git2::ErrorCode::NotFound => Ok(None),
-            Err(failure) => Err(error(failure)),
-        }
+    fn config_value_by(
+        config: &gix::config::File,
+        section: &str,
+        subsection: Option<&str>,
+        key: &str,
+    ) -> Result<Option<String>, BridgeError> {
+        let Some(value) = config.string_by(section, subsection.map(Into::into), key) else {
+            return Ok(None);
+        };
+        std::str::from_utf8(value.as_ref())
+            .map(|text| Some(text.to_owned()))
+            .map_err(|_| error("Git configuration value is not valid UTF-8"))
     }
 
     fn validate_update(value: &str) -> Result<(), BridgeError> {
@@ -175,37 +181,39 @@ mod unix {
                     ".gitmodules must be a regular file",
                 ));
             }
-            Ok(_) => Some(git2::Config::open(&modules_path).map_err(error)?),
+            Ok(_) => crate::git::status::load_gitmodules_config(&modules_path).map_err(error)?,
             Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => None,
             Err(failure) => return Err(error(failure)),
         };
-        let repo = git2::Repository::open(path).map_err(error)?;
-        let config = repo.config().map_err(error)?;
+        let repo = crate::git::open_gix(path).map_err(error)?;
+        let snapshot = repo.config_snapshot();
+        let config = snapshot.plumbing();
         if operation == "update"
             && let Some(module_config) = &module_config
+            && let Some(sections) = module_config.sections_by_name("submodule")
         {
-            let mut config_entries = module_config.entries(None).map_err(error)?;
-            while let Some(item) = config_entries.next() {
-                let item = item.map_err(error)?;
-                let key = item.name().map_err(error)?;
-                if let Some(name) = key
-                    .strip_prefix("submodule.")
-                    .and_then(|name| name.strip_suffix(".path"))
+            for section in sections {
+                let Some(raw_name) = section.header().subsection_name() else {
+                    continue;
+                };
+                if section.value("path").is_none() {
+                    continue;
+                }
+                let name = std::str::from_utf8(raw_name.as_ref())
+                    .map_err(|_| error("submodule name is not valid UTF-8"))?;
+                for value in [
+                    config_value_by(config, "submodule", Some(name), "update")?,
+                    config_value_by(module_config, "submodule", Some(name), "update")?,
+                ]
+                .into_iter()
+                .flatten()
                 {
-                    for value in [
-                        config_value(&config, &format!("submodule.{name}.update"))?,
-                        config_value(module_config, &format!("submodule.{name}.update"))?,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        validate_update(&value)?;
-                    }
+                    validate_update(&value)?;
                 }
             }
         }
         scope.validate_submodules(path)?;
-        let subs = repo.submodules().map_err(error)?;
+        let subs = crate::git::status::submodule_registrations(&repo).map_err(error)?;
         if subs.len() > MAX_SUBMODULES {
             return Err(BridgeError::new(
                 "invalid_request",
@@ -214,8 +222,9 @@ mod unix {
         }
         let mut result = Vec::with_capacity(subs.len());
         for sub in subs {
-            let name = sub.name().map_err(error)?.to_owned();
-            let relative = sub.path().to_path_buf();
+            let name = String::from_utf8(sub.name)
+                .map_err(|_| error("submodule name is not valid UTF-8"))?;
+            let relative = sub.path;
             if relative.to_str().is_none() {
                 return Err(BridgeError::new(
                     "repository_error",
@@ -223,10 +232,14 @@ mod unix {
                 ));
             }
             safe_path(scope, path, &relative)?;
-            let local_url = config_value(&config, &format!("submodule.{name}.url"))?;
-            let local_update = config_value(&config, &format!("submodule.{name}.update"))?;
+            let local_url = config_value_by(config, "submodule", Some(&name), "url")?;
+            let module_url = match &module_config {
+                Some(cfg) => config_value_by(cfg, "submodule", Some(&name), "url")?,
+                None => None,
+            };
+            let local_update = config_value_by(config, "submodule", Some(&name), "update")?;
             let module_update = match &module_config {
-                Some(config) => config_value(config, &format!("submodule.{name}.update"))?,
+                Some(cfg) => config_value_by(cfg, "submodule", Some(&name), "update")?,
                 None => None,
             };
             if operation == "update" {
@@ -256,7 +269,7 @@ mod unix {
             } else {
                 None
             };
-            let index = sub.index_id();
+            let index = sub.index_oid;
             let skip = if operation == "sync" {
                 local_url.is_none()
             } else if operation == "update" {
@@ -268,9 +281,9 @@ mod unix {
             result.push(Entry {
                 name,
                 path: relative,
-                head: sub.head_id(),
+                head: sub.head_oid,
                 index,
-                url: sub.url().map_err(error)?.map(str::to_owned),
+                url: local_url.clone().or(module_url),
                 local_url,
                 module_update,
                 local_update,
@@ -285,33 +298,48 @@ mod unix {
     }
 
     fn read_head(path: &Path) -> Result<ChildHead, BridgeError> {
-        let child = git2::Repository::open(path).map_err(error)?;
-        let head = child.find_reference("HEAD").map_err(error)?;
-        let branch_ref = head.symbolic_target().map_err(error)?.map(str::to_owned);
-        let oid = match crate::git::resolve_head(&child).map_err(error)? {
-            Some(reference) => Some(reference.peel_to_commit().map_err(error)?.id()),
+        let child = crate::git::open_gix(path).map_err(error)?;
+        let head = crate::git::head::read_head_gix(&child).map_err(error)?;
+        let branch_ref = head
+            .symbolic_target_bytes()
+            .map(|bytes| {
+                std::str::from_utf8(bytes)
+                    .map(str::to_owned)
+                    .map_err(|_| error("HEAD target is not valid UTF-8"))
+            })
+            .transpose()?;
+        let oid = match head.target_oid() {
+            Some(oid) => {
+                let commit = child
+                    .find_object(oid.to_gix())
+                    .map_err(error)?
+                    .peel_to_commit()
+                    .map_err(error)?;
+                Some(crate::git::ObjectId::from(commit.id))
+            }
             None => None,
         };
         Ok(ChildHead { branch_ref, oid })
     }
 
     fn pull_remote(path: &Path) -> Result<PullTarget, BridgeError> {
-        let repo = git2::Repository::open(path).map_err(error)?;
+        let repo = crate::git::open_gix(path).map_err(error)?;
         let head = read_head(path)?;
-        let config = repo.config().map_err(error)?;
+        let snapshot = repo.config_snapshot();
+        let config = snapshot.plumbing();
         let branch = head
             .branch_ref
             .as_deref()
             .filter(|name| name.as_bytes() != crate::git::INVALID_HEAD_PLACEHOLDER)
             .and_then(|name| name.strip_prefix("refs/heads/"));
-        let pull_rebase = config_value(&config, "pull.rebase")?;
+        let pull_rebase = config_value_by(config, "pull", None, "rebase")?;
         let branch_rebase = match branch {
-            Some(branch) => config_value(&config, &format!("branch.{branch}.rebase"))?,
+            Some(branch) => config_value_by(config, "branch", Some(branch), "rebase")?,
             None => None,
         };
-        let pull_ff = config_value(&config, "pull.ff")?;
+        let pull_ff = config_value_by(config, "pull", None, "ff")?;
         let configured = if let Some(branch) = branch
-            && let Some(remote) = config_value(&config, &format!("branch.{branch}.remote"))?
+            && let Some(remote) = config_value_by(config, "branch", Some(branch), "remote")?
         {
             Some(remote)
         } else {
@@ -320,13 +348,19 @@ mod unix {
         let name = match configured {
             Some(name) => name,
             None => {
-                let remotes = repo.remotes().map_err(error)?;
-                let mut names = remotes
-                    .iter()
+                let mut names = repo
+                    .remote_names()
+                    .into_iter()
+                    .filter(|r| {
+                        let sub = Some(r.as_ref());
+                        config.string_by("remote", sub, "url").is_some()
+                            || config.string_by("remote", sub, "pushurl").is_some()
+                            || config.string_by("remote", sub, "fetch").is_some()
+                    })
                     .map(|name| {
-                        name.map_err(error)?
+                        std::str::from_utf8(name.as_ref())
                             .map(str::to_owned)
-                            .ok_or_else(|| error("remote name is not valid UTF-8"))
+                            .map_err(|_| error("remote name is not valid UTF-8"))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 names.sort();
@@ -346,15 +380,16 @@ mod unix {
                 pull_ff,
             });
         }
-        let remote = repo.find_remote(&name).map_err(error)?;
-        let url = remote.url().map_err(error)?.to_owned();
-        let refspecs = remote.fetch_refspecs().map_err(error)?;
-        let fetch = refspecs
-            .iter()
+        let url = config_value_by(config, "remote", Some(&name), "url")?
+            .ok_or_else(|| error(format!("remote '{name}' has no configured url")))?;
+        let fetch = config
+            .strings_by("remote", Some(name.as_str().into()), "fetch")
+            .unwrap_or_default()
+            .into_iter()
             .map(|spec| {
-                spec.map_err(error)?
+                std::str::from_utf8(spec.as_ref())
                     .map(str::to_owned)
-                    .ok_or_else(|| error("remote refspec is not valid UTF-8"))
+                    .map_err(|_| error("remote refspec is not valid UTF-8"))
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(PullTarget {

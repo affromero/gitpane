@@ -101,7 +101,7 @@ pub(super) fn query_opened(
         }
     }
     validate_submodules_opened(scope, repo, common_repo)?;
-    let is_linked_worktree = is_registered_linked_worktree(common_repo.git2(), repo)?;
+    let is_linked_worktree = is_registered_linked_worktree(common_repo.gix(), repo)?;
     let common_dir = common_repo
         .common_dir()
         .canonicalize()
@@ -186,7 +186,7 @@ pub(super) fn query_opened(
             }
         }
         let symlink_set: HashSet<&Path> = symlinks.iter().copied().collect();
-        let batch = watched_symlinks(common_repo.git2(), &symlinks);
+        let batch = watched_symlinks(common_repo.gix(), &symlinks);
         for path in paths {
             let entry = (|| {
                 if let Some(error) = initial_errors.remove(path) {
@@ -200,14 +200,14 @@ pub(super) fn query_opened(
                             BridgeError::new("repository_error", error.to_string())
                         })?;
                         if batch_status.fallback.contains(path) {
-                            watched_file(common_repo.git2(), path).map_err(|error| {
+                            watched_file(common_repo.gix(), path).map_err(|error| {
                                 BridgeError::new("repository_error", error.to_string())
                             })?
                         } else {
                             batch_status.files.get(path).cloned().flatten()
                         }
                     } else {
-                        watched_file(common_repo.git2(), path).map_err(|error| {
+                        watched_file(common_repo.gix(), path).map_err(|error| {
                             BridgeError::new("repository_error", error.to_string())
                         })?
                     }
@@ -270,7 +270,7 @@ pub(super) fn query_opened(
     let mut incomplete_submodules = Vec::new();
     let mut incomplete_submodules_omitted = 0usize;
     if result.has_submodules {
-        let registrations = submodule_registrations(common_repo.git2())
+        let registrations = submodule_registrations(common_repo.gix())
             .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
         for entry in registrations {
             if !entry.configured_path || entry.configured_index_oid.is_some() {
@@ -331,7 +331,7 @@ pub(super) fn query_opened(
     let (rechecked_path, rechecked_repo) = scope.repository_open(repo)?;
     if rechecked_path != repo
         || RepositoryIdentity::read_opened(repo, &rechecked_repo)? != repo_identity
-        || is_registered_linked_worktree(common_repo.git2(), repo)? != is_linked_worktree
+        || is_registered_linked_worktree(common_repo.gix(), repo)? != is_linked_worktree
     {
         return Err(BridgeError::new(
             "stale_target",
@@ -347,7 +347,7 @@ fn validate_submodules_opened(
     opened: &crate::git::RepoHandle,
 ) -> Result<(), BridgeError> {
     scope.validate_status_submodules_opened(repo, opened, |child, child_repo| {
-        validate_initialized_submodule_repo(child_repo.git2()).map_err(|error| {
+        validate_initialized_submodule_repo(child_repo.gix()).map_err(|error| {
             BridgeError::new(
                 "repository_error",
                 format!("submodule {}: {error}", child.display()),
@@ -651,8 +651,9 @@ mod tests {
         std::fs::remove_file(repo_path.join("new/Link")).unwrap();
         symlink("changed", repo_path.join("new/Link")).unwrap();
         let alias = Path::new("new/link");
+        let gix_repo = crate::git::open_gix(&repo_path).unwrap();
         assert!(
-            watched_file(&repo, Path::new("new/Link"))
+            watched_file(&gix_repo, Path::new("new/Link"))
                 .unwrap()
                 .is_some()
         );
@@ -663,7 +664,7 @@ mod tests {
             }
             panic!("reading case-alias fixture failed: {error}");
         }
-        assert!(watched_file(&repo, alias).unwrap().is_some());
+        assert!(watched_file(&gix_repo, alias).unwrap().is_some());
         let response = status(&repo_path, &scope, &[alias.to_path_buf()]);
         assert_eq!(
             response["files"],

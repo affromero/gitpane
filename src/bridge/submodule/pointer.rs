@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -73,7 +74,7 @@ fn identity(value: &str) -> bool {
     crate::hash::is_sha256_hex(value)
 }
 
-fn entry(path: &str, mode: u32, oid: git2::Oid) -> Result<Value, BridgeError> {
+fn entry(path: &str, mode: u32, oid: crate::git::ObjectId) -> Result<Value, BridgeError> {
     if !valid_submodule_path(Path::new(path)) {
         return Err(invalid("Invalid submodule pointer path."));
     }
@@ -96,13 +97,17 @@ fn entry(path: &str, mode: u32, oid: git2::Oid) -> Result<Value, BridgeError> {
     Ok(json!({"path": path, "mode": mode, "oid": oid.to_string(), "kind": kind}))
 }
 
-fn index_entry(index: &git2::Index, path: Option<&str>, stage: i32) -> Result<Value, BridgeError> {
+fn index_entry(
+    index: &gix::index::State,
+    path: Option<&str>,
+    stage: gix::index::entry::Stage,
+) -> Result<Value, BridgeError> {
     match path.and_then(|path| {
         index
-            .get_path(Path::new(path), stage)
+            .entry_by_path_and_stage(path.as_bytes().into(), stage)
             .map(|item| (path, item))
     }) {
-        Some((path, item)) => entry(path, item.mode, item.id),
+        Some((path, item)) => entry(path, item.mode.bits(), crate::git::ObjectId::from(item.id)),
         None if path.is_none() => Ok(Value::Null),
         None => Err(stale()),
     }
@@ -131,16 +136,16 @@ fn record_key(record: &Value) -> Result<(&str, &str), BridgeError> {
     Ok((path, group))
 }
 
-fn read_head(repo: &git2::Repository) -> Result<Option<git2::Commit<'_>>, BridgeError> {
-    match repo.head() {
-        Ok(head) => Ok(Some(head.peel_to_commit().map_err(repository_error)?)),
-        Err(error)
-            if error.code() == git2::ErrorCode::NotFound
-                || crate::git::is_unborn_head_error(repo, &error) =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(repository_error(error)),
+fn read_head(repo: &gix::Repository) -> Result<Option<gix::Commit<'_>>, BridgeError> {
+    match crate::git::head::read_head_gix(repo).map_err(repository_error)? {
+        crate::git::head::GixHead::Unborn { .. } => Ok(None),
+        crate::git::head::GixHead::Attached { oid, .. }
+        | crate::git::head::GixHead::Detached { oid } => Ok(Some(
+            repo.find_object(oid.to_gix())
+                .map_err(repository_error)?
+                .peel_to_commit()
+                .map_err(repository_error)?,
+        )),
     }
 }
 
@@ -159,12 +164,12 @@ fn snapshot(
     if first_identity.fingerprint()? != request.expected_repo_identity {
         return Err(stale());
     }
-    let repo = git2::Repository::open(&repo_path).map_err(repository_error)?;
+    let repo = crate::git::open_gix(&repo_path).map_err(repository_error)?;
     if changes::current_record(&repo, cfg, path, group)?.as_ref() != Some(&request.record) {
         return Err(stale());
     }
     let head = read_head(&repo)?;
-    let index = repo.index().map_err(repository_error)?;
+    let index = crate::git::open_index_or_empty(&repo).map_err(repository_error)?;
     let result = snapshot_fields(
         scope,
         &repo_path,
@@ -185,13 +190,13 @@ fn snapshot(
 fn snapshot_fields(
     scope: &Scope,
     repo_path: &Path,
-    index: &git2::Index,
-    head: &Option<git2::Commit<'_>>,
+    index: &gix::index::State,
+    head: &Option<gix::Commit<'_>>,
     record: &Value,
     expected_identity: &str,
 ) -> Result<Value, BridgeError> {
     let (path, group) = record_key(record)?;
-    let head_oid = head.as_ref().map(|commit| commit.id().to_string());
+    let head_oid = head.as_ref().map(|commit| commit.id.to_string());
     let sides = if group == "index" {
         let old = record
             .get("original_path")
@@ -204,21 +209,28 @@ fn snapshot_fields(
             Some(commit) => match commit
                 .tree()
                 .map_err(repository_error)?
-                .get_path(Path::new(old))
+                .lookup_entry(old.as_bytes().split(|&b| b == b'/'))
+                .map_err(repository_error)?
             {
-                Ok(item) => entry(old, item.filemode() as u32, item.id())?,
-                Err(error) if error.code() == git2::ErrorCode::NotFound => Value::Null,
-                Err(error) => return Err(repository_error(error)),
+                Some(item) => entry(
+                    old,
+                    u32::from(item.mode().value()),
+                    crate::git::ObjectId::from(item.oid().to_owned()),
+                )?,
+                None => Value::Null,
             },
             None => Value::Null,
         };
-        let current = match index.get_path(Path::new(path), 0) {
-            Some(item) => entry(path, item.mode, item.id)?,
+        let current = match index.entry_by_path_and_stage(
+            path.as_bytes().into(),
+            gix::index::entry::Stage::Unconflicted,
+        ) {
+            Some(item) => entry(path, item.mode.bits(), crate::git::ObjectId::from(item.id))?,
             None => Value::Null,
         };
         json!({"base":base,"index":current})
     } else if group == "working" {
-        let current = index_entry(index, Some(path), 0)?;
+        let current = index_entry(index, Some(path), gix::index::entry::Stage::Unconflicted)?;
         if current["kind"] != "gitlink" {
             return Err(invalid(
                 "Working comparison requires an indexed submodule pointer.",
@@ -246,9 +258,9 @@ fn snapshot_fields(
                 _ => Err(invalid("Invalid conflict stage path.")),
             }
         };
-        json!({"base":index_entry(index,stage_path("base")?,1)?,
-            "ours":index_entry(index,stage_path("ours")?,2)?,
-            "theirs":index_entry(index,stage_path("theirs")?,3)?})
+        json!({"base":index_entry(index,stage_path("base")?,gix::index::entry::Stage::Base)?,
+            "ours":index_entry(index,stage_path("ours")?,gix::index::entry::Stage::Ours)?,
+            "theirs":index_entry(index,stage_path("theirs")?,gix::index::entry::Stage::Theirs)?})
     };
     Ok(json!({"repo_identity":expected_identity,"head_oid":head_oid,"record":record,"sides":sides}))
 }
@@ -264,7 +276,7 @@ fn batch_pass(
     if before.fingerprint()? != request.expected_repo_identity {
         return Err(stale());
     }
-    let repo = git2::Repository::open(&repo_path).map_err(repository_error)?;
+    let repo = crate::git::open_gix(&repo_path).map_err(repository_error)?;
     let keys: HashSet<_> = request
         .snapshots
         .iter()
@@ -276,7 +288,7 @@ fn batch_pass(
         .collect();
     let records = changes::current_records(&repo, cfg, &keys)?;
     let head = read_head(&repo)?;
-    let index = repo.index().map_err(repository_error)?;
+    let index = crate::git::open_index_or_empty(&repo).map_err(repository_error)?;
     let results = request
         .snapshots
         .iter()
@@ -382,8 +394,8 @@ pub(in crate::bridge) fn content(
     } else {
         let oid = side["oid"].as_str().ok_or_else(stale)?;
         let repo_path = scope.repository(&compare_request.repo)?;
-        let repo = git2::Repository::open(repo_path).map_err(repository_error)?;
-        let oid = git2::Oid::from_str(oid).map_err(repository_error)?;
+        let repo = crate::git::open_gix(&repo_path).map_err(repository_error)?;
+        let oid = crate::git::ObjectId::from_str(oid).map_err(repository_error)?;
         blob::read_text(&repo, oid)?
     };
     if snapshot(scope, &compare_request, cfg)? != initial {

@@ -839,10 +839,11 @@ fn expired_snapshot_reports_stale() {
 
 #[test]
 fn change_record_limit_is_an_explicit_error() {
-    let (_temporary, path, repo) = setup();
+    let (_temporary, path, _repo) = setup();
     fs::write(path.join("one.txt"), "new").unwrap();
     fs::write(path.join("two.txt"), "new").unwrap();
-    let result = crate::git::status::collect_changes(&repo, &SubmoduleConfig::default(), 1);
+    let gix_repo = crate::git::open_gix(&path).unwrap();
+    let result = crate::git::status::collect_changes(&gix_repo, &SubmoduleConfig::default(), 1);
     assert!(matches!(
         result,
         Err(crate::git::status::ChangeError::Limit)

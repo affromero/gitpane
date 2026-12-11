@@ -41,9 +41,32 @@ fn error(error: impl std::fmt::Display) -> BridgeError {
     BridgeError::new("repository_error", error.to_string())
 }
 
-fn ensure_no_conflict(repo: &git2::Repository, path: &std::path::Path) -> Result<(), BridgeError> {
-    let index = repo.index().map_err(error)?;
-    if (1..=3).any(|stage| index.get_path(path, stage).is_some()) {
+fn path_bytes(path: &Path) -> Vec<u8> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if cfg!(windows) {
+        bytes
+            .iter()
+            .map(|&b| if b == b'\\' { b'/' } else { b })
+            .collect()
+    } else {
+        bytes.to_vec()
+    }
+}
+
+fn ensure_no_conflict(repo: &gix::Repository, path: &std::path::Path) -> Result<(), BridgeError> {
+    let index = crate::git::open_index_or_empty(repo).map_err(error)?;
+    let key = path_bytes(path);
+    if [
+        gix::index::entry::Stage::Base,
+        gix::index::entry::Stage::Ours,
+        gix::index::entry::Stage::Theirs,
+    ]
+    .into_iter()
+    .any(|stage| {
+        index
+            .entry_by_path_and_stage(key.as_slice().into(), stage)
+            .is_some()
+    }) {
         return Err(BridgeError::new(
             "invalid_request",
             "Conflicted submodule pointers cannot be inspected as staged or unstaged changes.",
@@ -53,38 +76,42 @@ fn ensure_no_conflict(repo: &git2::Repository, path: &std::path::Path) -> Result
 }
 
 fn head_filemode(
-    repo: &git2::Repository,
+    repo: &gix::Repository,
     path: &std::path::Path,
 ) -> Result<Option<u32>, BridgeError> {
-    Ok(match repo.head() {
-        Ok(head) => {
-            let tree = head.peel_to_tree().map_err(error)?;
-            match tree.get_path(path) {
-                Ok(entry) => Some(entry.filemode() as u32),
-                Err(failure) if failure.code() == git2::ErrorCode::NotFound => None,
-                Err(failure) => return Err(error(failure)),
-            }
+    match crate::git::head::read_head_gix(repo).map_err(error)? {
+        crate::git::head::GixHead::Unborn { .. } => Ok(None),
+        crate::git::head::GixHead::Attached { oid, .. }
+        | crate::git::head::GixHead::Detached { oid } => {
+            let tree = repo
+                .find_object(oid.to_gix())
+                .map_err(error)?
+                .peel_to_commit()
+                .map_err(error)?
+                .tree()
+                .map_err(error)?;
+            let key = path_bytes(path);
+            let entry = tree
+                .lookup_entry(key.split(|&b| b == b'/'))
+                .map_err(error)?;
+            Ok(entry.map(|item| u32::from(item.mode().value())))
         }
-        Err(failure)
-            if failure.code() == git2::ErrorCode::NotFound
-                || crate::git::is_unborn_head_error(repo, &failure) =>
-        {
-            None
-        }
-        Err(failure) => return Err(error(failure)),
-    })
+    }
 }
 
 fn ensure_no_type_change(
-    repo: &git2::Repository,
+    repo: &gix::Repository,
     path: &std::path::Path,
 ) -> Result<(), BridgeError> {
     let head_mode = head_filemode(repo, path)?;
-    let index_mode = repo
-        .index()
-        .map_err(error)?
-        .get_path(path, 0)
-        .map(|entry| entry.mode);
+    let index = crate::git::open_index_or_empty(repo).map_err(error)?;
+    let key = path_bytes(path);
+    let index_mode = index
+        .entry_by_path_and_stage(
+            key.as_slice().into(),
+            gix::index::entry::Stage::Unconflicted,
+        )
+        .map(|entry| entry.mode.bits());
     if let (Some(head_mode), Some(index_mode)) = (head_mode, index_mode)
         && (head_mode & 0o170000 == 0o160000) != (index_mode & 0o170000 == 0o160000)
     {
@@ -96,14 +123,15 @@ fn ensure_no_type_change(
     Ok(())
 }
 
-fn ensure_gitlink_index(
-    repo: &git2::Repository,
-    path: &std::path::Path,
-) -> Result<(), BridgeError> {
-    let index = repo.index().map_err(error)?;
+fn ensure_gitlink_index(repo: &gix::Repository, path: &std::path::Path) -> Result<(), BridgeError> {
+    let index = crate::git::open_index_or_empty(repo).map_err(error)?;
+    let key = path_bytes(path);
     if index
-        .get_path(path, 0)
-        .is_some_and(|entry| entry.mode & 0o170000 != 0o160000)
+        .entry_by_path_and_stage(
+            key.as_slice().into(),
+            gix::index::entry::Stage::Unconflicted,
+        )
+        .is_some_and(|entry| entry.mode != gix::index::entry::Mode::COMMIT)
     {
         return Err(BridgeError::new(
             "invalid_request",
@@ -114,7 +142,7 @@ fn ensure_gitlink_index(
 }
 
 fn ensure_supported_type(
-    repo: &git2::Repository,
+    repo: &gix::Repository,
     path: &std::path::Path,
     group: Option<Group>,
 ) -> Result<(), BridgeError> {
@@ -132,11 +160,11 @@ struct LinkSnapshot {
     child: PathBuf,
     parent_identity: RepositoryIdentity,
     child_identity: RepositoryIdentity,
-    parent_head: Option<git2::Oid>,
-    index: Option<git2::Oid>,
-    child_head: git2::Oid,
-    base: Option<git2::Oid>,
-    head: Option<git2::Oid>,
+    parent_head: Option<crate::git::ObjectId>,
+    index: Option<crate::git::ObjectId>,
+    child_head: crate::git::ObjectId,
+    base: Option<crate::git::ObjectId>,
+    head: Option<crate::git::ObjectId>,
 }
 
 fn valid_submodule_path(path: &Path) -> bool {
@@ -153,8 +181,8 @@ struct RegisteredLink {
     child: PathBuf,
     parent_identity: RepositoryIdentity,
     child_identity: RepositoryIdentity,
-    parent_head: Option<git2::Oid>,
-    index: Option<git2::Oid>,
+    parent_head: Option<crate::git::ObjectId>,
+    index: Option<crate::git::ObjectId>,
 }
 
 fn registered_link(
@@ -172,19 +200,16 @@ fn registered_link(
     let parent_path = scope.repository(repo)?;
     let parent_identity = RepositoryIdentity::read(&parent_path)?;
     scope.validate_modules_file(&parent_path)?;
-    let parent = git2::Repository::open(&parent_path).map_err(error)?;
-    let modules = parent.submodules().map_err(error)?;
-    let sub = modules
-        .iter()
-        .find(|sub| sub.path() == path)
-        .ok_or_else(|| {
-            BridgeError::new(
-                "invalid_request",
-                "Submodule is no longer registered or unavailable.",
-            )
-        })?;
+    let parent = crate::git::open_gix(&parent_path).map_err(error)?;
+    let modules = crate::git::status::submodule_registrations(&parent).map_err(error)?;
+    let sub = modules.iter().find(|sub| sub.path == path).ok_or_else(|| {
+        BridgeError::new(
+            "invalid_request",
+            "Submodule is no longer registered or unavailable.",
+        )
+    })?;
     if pin {
-        require_pin_registration(&parent_path, sub, path)?;
+        require_pin_registration(&parent_path, &sub.name, path)?;
         require_pin_path(&parent_path, path)?;
     }
     let child_path = parent_path.join(path);
@@ -222,14 +247,14 @@ fn registered_link(
         child,
         parent_identity,
         child_identity,
-        parent_head: sub.head_id(),
-        index: sub.index_id(),
+        parent_head: sub.head_oid,
+        index: sub.index_oid,
     })
 }
 
 fn require_pin_registration(
     parent_path: &Path,
-    sub: &git2::Submodule<'_>,
+    sub_name: &[u8],
     path: &Path,
 ) -> Result<(), BridgeError> {
     let no_registration = || {
@@ -246,16 +271,17 @@ fn require_pin_registration(
         }
         Err(failure) => return Err(error(failure)),
     }
-    let config = git2::Config::open(&modules_path).map_err(error)?;
-    let key = format!("submodule.{}.path", sub.name().map_err(error)?);
-    let declared = config.get_string(&key).map_err(|failure| {
-        if failure.code() == git2::ErrorCode::NotFound {
-            no_registration()
-        } else {
-            error(failure)
-        }
-    })?;
-    if Path::new(&declared) != path {
+    let Some(config) = crate::git::status::load_gitmodules_config(&modules_path).map_err(error)?
+    else {
+        return Err(no_registration());
+    };
+    let sub_name = std::str::from_utf8(sub_name).map_err(|_| error("invalid submodule name"))?;
+    let declared = config
+        .string_by("submodule", Some(sub_name.into()), "path")
+        .ok_or_else(no_registration)?;
+    let declared = std::str::from_utf8(declared.as_ref())
+        .map_err(|_| error("Submodule path is not valid UTF-8"))?;
+    if Path::new(declared) != path {
         return Err(no_registration());
     }
     Ok(())
@@ -312,16 +338,25 @@ fn read_link(scope: &Scope, input: &Request) -> Result<LinkSnapshot, BridgeError
             "Staged submodule renames cannot be inspected yet. Inspect the rename in Source Control.",
         ));
     }
-    let parent = git2::Repository::open(&parent_path).map_err(error)?;
+    let parent = crate::git::open_gix(&parent_path).map_err(error)?;
     ensure_no_conflict(&parent, &input.path)?;
     ensure_supported_type(&parent, &input.path, input.group)?;
     let registered = registered_link(scope, &parent_path, &input.path, false)?;
-    let child_repo = git2::Repository::open(&registered.child).map_err(error)?;
-    let child_head = child_repo
-        .head()
-        .and_then(|head| head.peel_to_commit())
-        .map_err(error)?
-        .id();
+    let child_repo = crate::git::open_gix(&registered.child).map_err(error)?;
+    let child_head = match crate::git::head::read_head_gix(&child_repo).map_err(error)? {
+        crate::git::head::GixHead::Attached { oid, .. }
+        | crate::git::head::GixHead::Detached { oid } => {
+            let commit = child_repo
+                .find_object(oid.to_gix())
+                .map_err(error)?
+                .peel_to_commit()
+                .map_err(error)?;
+            crate::git::ObjectId::from(commit.id)
+        }
+        crate::git::head::GixHead::Unborn { .. } => {
+            return Err(error("Submodule HEAD has no commit"));
+        }
+    };
     let parent_head = registered.parent_head;
     let index = registered.index;
     let (base, head) = match input.group {
@@ -361,12 +396,7 @@ pub(super) fn inspect(
     let files = if initial.base == initial.head {
         Vec::new()
     } else {
-        list_revision_files(
-            &initial.child,
-            initial.base.map(crate::git::ObjectId::from),
-            initial.head.map(crate::git::ObjectId::from),
-        )
-        .map_err(error)?
+        list_revision_files(&initial.child, initial.base, initial.head).map_err(error)?
     };
     let child_status = status::query(
         &initial.child,

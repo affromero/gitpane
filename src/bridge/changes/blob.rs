@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -74,34 +75,34 @@ pub(in crate::bridge) fn valid_path(path: &str) -> bool {
 }
 
 fn object(
-    repo: &git2::Repository,
+    repo: &gix::Repository,
     reference: &str,
-    path: &Path,
-    cached_index: Option<&git2::Index>,
-) -> Result<(git2::Oid, u32, Option<git2::Oid>), BridgeError> {
+    path: &str,
+    cached_index: Option<&gix::index::File>,
+) -> Result<(crate::git::ObjectId, u32, Option<crate::git::ObjectId>), BridgeError> {
+    use gix::bstr::ByteSlice;
+
     if reference == "HEAD" || commit_oid(reference) {
         let commit = if reference == "HEAD" {
-            let head = repo.head().map_err(|error| {
-                if error.code() == git2::ErrorCode::NotFound
-                    || crate::git::is_unborn_head_error(repo, &error)
-                {
-                    content_not_found()
-                } else {
-                    repository_error(error)
-                }
-            })?;
-            head.peel_to_commit().map_err(repository_error)?
+            match crate::git::head::read_head_gix(repo).map_err(repository_error)? {
+                crate::git::head::GixHead::Unborn { .. } => return Err(content_not_found()),
+                crate::git::head::GixHead::Attached { oid, .. }
+                | crate::git::head::GixHead::Detached { oid } => repo
+                    .find_object(oid.to_gix())
+                    .map_err(repository_error)?
+                    .peel_to_commit()
+                    .map_err(repository_error)?,
+            }
         } else {
-            let oid = git2::Oid::from_str(reference)
+            let oid = crate::git::ObjectId::from_str(reference)
                 .map_err(|_| invalid("Invalid Git content reference."))?;
-            let object = repo.find_object(oid, None).map_err(|error| {
-                if error.code() == git2::ErrorCode::NotFound {
-                    content_not_found()
-                } else {
-                    repository_error(error)
-                }
-            })?;
-            object.into_commit().map_err(|_| {
+            let Some(object) = repo
+                .try_find_object(oid.to_gix())
+                .map_err(repository_error)?
+            else {
+                return Err(content_not_found());
+            };
+            object.try_into_commit().map_err(|_| {
                 BridgeError::new(
                     "unsupported_content",
                     "Git content reference is not a commit.",
@@ -109,20 +110,21 @@ fn object(
             })?
         };
         let tree = commit.tree().map_err(repository_error)?;
-        let entry = tree.get_path(path).map_err(|error| {
-            if error.code() == git2::ErrorCode::NotFound {
-                content_not_found()
-            } else {
-                repository_error(error)
-            }
-        })?;
-        return Ok((entry.id(), entry.filemode() as u32, Some(commit.id())));
+        let entry = tree
+            .lookup_entry(path.as_bytes().split(|&b| b == b'/'))
+            .map_err(repository_error)?
+            .ok_or_else(content_not_found)?;
+        return Ok((
+            crate::git::ObjectId::from(entry.oid().to_owned()),
+            u32::from(entry.mode().value()),
+            Some(crate::git::ObjectId::from(commit.id)),
+        ));
     }
     let stage = match reference {
-        "" => 0,
-        ":1" => 1,
-        ":2" => 2,
-        ":3" => 3,
+        "" => gix::index::entry::Stage::Unconflicted,
+        ":1" => gix::index::entry::Stage::Base,
+        ":2" => gix::index::entry::Stage::Ours,
+        ":3" => gix::index::entry::Stage::Theirs,
         _ => return Err(invalid("Invalid Git content reference.")),
     };
     let owned_index;
@@ -132,42 +134,47 @@ fn object(
         owned_index = read_index(repo)?;
         &owned_index
     };
-    let entry = index.get_path(path, stage).ok_or_else(content_not_found)?;
-    if entry.path.as_slice() != path.as_os_str().as_encoded_bytes() {
+    let entry = index
+        .entry_by_path_and_stage(path.as_bytes().as_bstr(), stage)
+        .ok_or_else(content_not_found)?;
+    if entry.path(index).as_bytes() != path.as_bytes() {
         return Err(content_not_found());
     }
-    Ok((entry.id, entry.mode, None))
+    Ok((
+        crate::git::ObjectId::from(entry.id),
+        entry.mode.bits(),
+        None,
+    ))
 }
 
-fn read_index(repo: &git2::Repository) -> Result<git2::Index, BridgeError> {
-    let mut index = repo.index().map_err(repository_error)?;
-    index.read(true).map_err(repository_error)?;
-    Ok(index)
+fn read_index(repo: &gix::Repository) -> Result<gix::index::File, BridgeError> {
+    crate::git::open_index_or_empty(repo).map_err(repository_error)
 }
 
 fn blob_value(
-    repo: &git2::Repository,
-    odb: &git2::Odb<'_>,
+    repo: &gix::Repository,
     reference: &str,
     path: &str,
-    cached_index: Option<&git2::Index>,
+    cached_index: Option<&gix::index::File>,
 ) -> Result<Value, BridgeError> {
-    let (oid, mode, head_oid) = object(repo, reference, Path::new(path), cached_index)?;
+    let (oid, mode, head_oid) = object(repo, reference, path, cached_index)?;
     if !matches!(mode & 0o170000, 0o100000 | 0o120000) {
         return Err(BridgeError::new(
             "unsupported_content",
             "Git content is not a file or symlink.",
         ));
     }
-    let (size, kind) = odb.read_header(oid).map_err(repository_error)?;
-    if kind != git2::ObjectType::Blob {
+    let header = repo.find_header(oid.to_gix()).map_err(repository_error)?;
+    if header.kind() != gix::object::Kind::Blob {
         return Err(BridgeError::new(
             "unsupported_content",
             "Git content is not a blob.",
         ));
     }
-    Ok(json!({"oid": oid.to_string(), "mode": mode, "size": size,
-        "head_oid": head_oid.map(|value| value.to_string())}))
+    Ok(
+        json!({"oid": oid.to_string(), "mode": mode, "size": header.size(),
+        "head_oid": head_oid.map(|value| value.to_string())}),
+    )
 }
 
 pub(in crate::bridge) fn metadata(
@@ -185,8 +192,7 @@ pub(in crate::bridge) fn metadata(
     if identity.fingerprint()? != request.expected_repo_identity {
         return Err(stale());
     }
-    let odb = repo.git2().odb().map_err(repository_error)?;
-    let first = match blob_value(repo.git2(), &odb, &request.reference, &request.path, None) {
+    let first = match blob_value(repo.gix(), &request.reference, &request.path, None) {
         Ok(value) => value,
         Err(error) => {
             // A missing entry must not mask a repository replacement while it was
@@ -200,15 +206,14 @@ pub(in crate::bridge) fn metadata(
             return Err(error);
         }
     };
-    let second = blob_value(repo.git2(), &odb, &request.reference, &request.path, None).map_err(
-        |error| {
+    let second =
+        blob_value(repo.gix(), &request.reference, &request.path, None).map_err(|error| {
             if error.code == "content_not_found" {
                 stale()
             } else {
                 error
             }
-        },
-    )?;
+        })?;
     let (rechecked_path, rechecked_repo) = scope.repository_open(&request.repo)?;
     if second != first
         || rechecked_path != repo_path
@@ -220,7 +225,7 @@ pub(in crate::bridge) fn metadata(
 }
 
 fn batch_pass(
-    repo: &git2::Repository,
+    repo: &gix::Repository,
     items: &[BatchItem],
 ) -> Result<Vec<Result<Value, BridgeError>>, BridgeError> {
     let index = if items
@@ -231,7 +236,6 @@ fn batch_pass(
     } else {
         None
     };
-    let odb = repo.odb().map_err(repository_error)?;
     Ok(items
         .iter()
         .map(|item| {
@@ -249,7 +253,7 @@ fn batch_pass(
             } else {
                 None
             };
-            blob_value(repo, &odb, &item.reference, &item.path, item_index)
+            blob_value(repo, &item.reference, &item.path, item_index)
         })
         .collect())
 }
@@ -292,8 +296,8 @@ pub(in crate::bridge) fn metadata_batch(
     if identity.fingerprint()? != request.expected_repo_identity {
         return Err(stale());
     }
-    let first = batch_pass(repo.git2(), &request.items)?;
-    let second = batch_pass(repo.git2(), &request.items)?;
+    let first = batch_pass(repo.gix(), &request.items)?;
+    let second = batch_pass(repo.gix(), &request.items)?;
     let (rechecked_path, rechecked_repo) = scope.repository_open(&request.repo)?;
     if rechecked_path != repo_path
         || RepositoryIdentity::read_opened(&repo_path, &rechecked_repo)? != identity

@@ -134,7 +134,8 @@ fn fingerprint_changes_when_other_branch_moves() {
     let base = repo.head().unwrap().peel_to_commit().unwrap();
     repo.branch("feature", &base, false).unwrap();
 
-    let before = graph_refs_fingerprint(&repo);
+    let gix_repo = crate::git::open_gix(_tmp.path()).unwrap();
+    let before = graph_refs_fingerprint(&gix_repo);
     let head_before = repo.head().unwrap().target();
 
     // New commit on `feature` only — HEAD (master/main) is never updated,
@@ -147,7 +148,7 @@ fn fingerprint_changes_when_other_branch_moves() {
     repo.reference("refs/heads/feature", moved, true, "move feature")
         .unwrap();
 
-    let after = graph_refs_fingerprint(&repo);
+    let after = graph_refs_fingerprint(&gix_repo);
 
     assert_ne!(
         before.local, after.local,
@@ -167,9 +168,10 @@ fn fingerprint_changes_when_branch_added_at_existing_commit() {
     let (_tmp, repo) = init_temp_repo();
     let base = repo.head().unwrap().peel_to_commit().unwrap();
 
-    let before = graph_refs_fingerprint(&repo);
+    let gix_repo = crate::git::open_gix(_tmp.path()).unwrap();
+    let before = graph_refs_fingerprint(&gix_repo);
     repo.branch("feature", &base, false).unwrap();
-    let after = graph_refs_fingerprint(&repo);
+    let after = graph_refs_fingerprint(&gix_repo);
 
     assert_ne!(before.local, after.local);
 }
@@ -181,10 +183,11 @@ fn fingerprint_buckets_remote_separately_from_local() {
     let (_tmp, repo) = init_temp_repo();
     let base = repo.head().unwrap().peel_to_commit().unwrap();
 
-    let before = graph_refs_fingerprint(&repo);
+    let gix_repo = crate::git::open_gix(_tmp.path()).unwrap();
+    let before = graph_refs_fingerprint(&gix_repo);
     repo.reference("refs/remotes/origin/feature", base.id(), true, "remote tip")
         .unwrap();
-    let after = graph_refs_fingerprint(&repo);
+    let after = graph_refs_fingerprint(&gix_repo);
 
     assert_eq!(
         before.local, after.local,

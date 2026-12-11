@@ -117,34 +117,31 @@ pub(super) fn verify_sync_head(
     expected_branch: Option<&str>,
     expected_head: &str,
 ) -> Result<String, BridgeError> {
-    let repo = git2::Repository::open(repo_path).map_err(repo_error)?;
-    let head = repo.head().map_err(|error| {
-        if crate::git::is_unborn_head_error(&repo, &error) {
-            BridgeError::new(
+    let repo = crate::git::open_gix(repo_path).map_err(repo_error)?;
+    let head = crate::git::head::read_head_gix(&repo).map_err(repo_error)?;
+    let (branch, oid) = match head {
+        crate::git::head::GixHead::Unborn { .. } => {
+            return Err(BridgeError::new(
                 "stale_target",
                 "Cannot sync a repository without a HEAD commit",
-            )
-        } else {
-            repo_error(error)
+            ));
         }
-    })?;
-    let oid = head
-        .target()
-        .or_else(|| head.peel_to_commit().ok().map(|commit| commit.id()))
-        .ok_or_else(|| repo_error("HEAD does not identify a commit"))?;
-    let detached = repo.head_detached().map_err(repo_error)?;
-    let branch = if detached {
-        None
-    } else {
-        Some(head.shorthand().map_err(repo_error)?)
+        crate::git::head::GixHead::Detached { oid } => (None, oid),
+        crate::git::head::GixHead::Attached { ref_name, oid } => {
+            let short = ref_name.strip_prefix(b"refs/heads/").unwrap_or(&ref_name);
+            let name = std::str::from_utf8(short)
+                .map_err(|_| repo_error("HEAD branch name is not valid UTF-8"))?
+                .to_owned();
+            (Some(name), oid)
+        }
     };
-    if branch != expected_branch || oid.to_string() != expected_head {
+    if branch.as_deref() != expected_branch || oid.to_string() != expected_head {
         return Err(BridgeError::new(
             "stale_target",
             "Branch or HEAD changed; refresh before syncing",
         ));
     }
-    Ok(branch.unwrap_or("HEAD").to_owned())
+    Ok(branch.unwrap_or_else(|| "HEAD".to_owned()))
 }
 
 pub(super) fn repo_sync(scope: &Scope, input: RepoSync) -> Result<Value, BridgeError> {
@@ -232,15 +229,16 @@ pub(super) struct WorkingSymlink {
 }
 
 pub(super) fn working_symlink(scope: &Scope, input: WorkingSymlink) -> Result<Value, BridgeError> {
+    use crate::git::head::FileStatusFlags;
     let repo_path = scope.repository(&input.repo)?;
     validate_file_path(scope, &repo_path, &input.path)?;
-    let repo = git2::Repository::open(&repo_path).map_err(repo_error)?;
-    let status = crate::git::status_file(&repo, &input.path).map_err(repo_error)?;
-    let working = git2::Status::WT_NEW
-        | git2::Status::WT_MODIFIED
-        | git2::Status::WT_TYPECHANGE
-        | git2::Status::WT_RENAMED;
-    if !status.intersects(working) {
+    let repo = crate::git::open_gix(&repo_path).map_err(repo_error)?;
+    let status = crate::git::head::status_file_gix(&repo, &input.path).map_err(repo_error)?;
+    let working = FileStatusFlags::WT_NEW
+        | FileStatusFlags::WT_MODIFIED
+        | FileStatusFlags::WT_TYPECHANGE
+        | FileStatusFlags::WT_RENAMED;
+    if (status & working) == FileStatusFlags::CURRENT {
         return Err(BridgeError::new(
             "stale_target",
             "The symlink change is no longer available.",
@@ -248,7 +246,7 @@ pub(super) fn working_symlink(scope: &Scope, input: WorkingSymlink) -> Result<Va
     }
     let target = file_identity::link_target(&repo_path.join(&input.path))?;
     if scope.repository(&input.repo)? != repo_path
-        || crate::git::status_file(&repo, &input.path).map_err(repo_error)? != status
+        || crate::git::head::status_file_gix(&repo, &input.path).map_err(repo_error)? != status
     {
         return Err(BridgeError::new(
             "stale_target",
@@ -263,12 +261,13 @@ fn prepare_file_action(
     scope: &Scope,
     input: &FileAction,
 ) -> Result<(PathBuf, file_ops::FileOperation), BridgeError> {
+    use crate::git::head::FileStatusFlags;
     let repo_path = scope.repository(&input.repo)?;
     validate_file_path(scope, &repo_path, &input.path)?;
     scope.validate_submodules(&repo_path)?;
-    let repo = git2::Repository::open(&repo_path).map_err(repo_error)?;
-    for submodule in repo.submodules().map_err(repo_error)? {
-        let sub = submodule.path();
+    let repo = crate::git::open_gix(&repo_path).map_err(repo_error)?;
+    for submodule in crate::git::status::submodule_registrations(&repo).map_err(repo_error)? {
+        let sub = submodule.path.as_path();
         if input.path.starts_with(sub) || sub.starts_with(&input.path) {
             return Err(BridgeError::new(
                 "invalid_request",
@@ -276,22 +275,20 @@ fn prepare_file_action(
             ));
         }
     }
-    let status = crate::git::status_file(&repo, &input.path).map_err(repo_error)?;
-    let staged = status.intersects(
-        git2::Status::INDEX_NEW
-            | git2::Status::INDEX_MODIFIED
-            | git2::Status::INDEX_DELETED
-            | git2::Status::INDEX_RENAMED
-            | git2::Status::INDEX_TYPECHANGE,
-    );
-    let unstaged = status.intersects(
-        git2::Status::WT_NEW
-            | git2::Status::WT_MODIFIED
-            | git2::Status::WT_DELETED
-            | git2::Status::WT_TYPECHANGE
-            | git2::Status::WT_RENAMED
-            | git2::Status::CONFLICTED,
-    );
+    let status = crate::git::head::status_file_gix(&repo, &input.path).map_err(repo_error)?;
+    let staged_mask = FileStatusFlags::INDEX_NEW
+        | FileStatusFlags::INDEX_MODIFIED
+        | FileStatusFlags::INDEX_DELETED
+        | FileStatusFlags::INDEX_RENAMED
+        | FileStatusFlags::INDEX_TYPECHANGE;
+    let unstaged_mask = FileStatusFlags::WT_NEW
+        | FileStatusFlags::WT_MODIFIED
+        | FileStatusFlags::WT_DELETED
+        | FileStatusFlags::WT_TYPECHANGE
+        | FileStatusFlags::WT_RENAMED
+        | FileStatusFlags::CONFLICTED;
+    let staged = (status & staged_mask) != FileStatusFlags::CURRENT;
+    let unstaged = (status & unstaged_mask) != FileStatusFlags::CURRENT;
     let operation = match input.operation.as_str() {
         "stage" if unstaged => file_ops::FileOperation::Stage,
         "unstage" if staged => file_ops::FileOperation::Unstage,
@@ -394,7 +391,12 @@ fn absolute_path(path: &Path) -> Result<(), BridgeError> {
 }
 
 pub(super) fn validate_worktree_branch(branch: &str) -> Result<(), BridgeError> {
-    if branch.starts_with('-') || !git2::Branch::name_is_valid(branch).map_err(repo_error)? {
+    let full = format!("refs/heads/{branch}");
+    if branch.is_empty()
+        || branch == "HEAD"
+        || branch.starts_with('-')
+        || gix::validate::reference::name(full.as_bytes().into()).is_err()
+    {
         return Err(BridgeError::new("invalid_request", "invalid branch name"));
     }
     Ok(())
@@ -451,19 +453,15 @@ struct WorktreeSelection {
     worktree_identity: RepositoryIdentity,
 }
 
-fn registered_worktree(repo: &git2::Repository, target: &Path) -> Result<bool, BridgeError> {
-    let names = repo.worktrees().map_err(repo_error)?;
-    for i in 0..names.len() {
-        let name = names
-            .get(i)
-            .map_err(repo_error)?
-            .ok_or_else(|| repo_error("worktree name is not valid UTF-8"))?;
-        let worktree = repo.find_worktree(name).map_err(repo_error)?;
-        if worktree
-            .path()
-            .canonicalize()
-            .is_ok_and(|path| path == target)
-        {
+fn registered_worktree(repo: &gix::Repository, target: &Path) -> Result<bool, BridgeError> {
+    let worktrees = repo.worktrees().map_err(repo_error)?;
+    for worktree in worktrees {
+        let raw_id = worktree.id().map_err(repo_error)?;
+        if std::str::from_utf8(raw_id.as_ref()).is_err() {
+            return Err(repo_error("worktree name is not valid UTF-8"));
+        }
+        let wt_path = worktree.base().map_err(repo_error)?;
+        if wt_path.canonicalize().is_ok_and(|path| path == target) {
             return Ok(true);
         }
     }
@@ -471,10 +469,10 @@ fn registered_worktree(repo: &git2::Repository, target: &Path) -> Result<bool, B
 }
 
 pub(super) fn is_registered_linked_worktree(
-    repo: &git2::Repository,
+    repo: &gix::Repository,
     path: &Path,
 ) -> Result<bool, BridgeError> {
-    if !repo.is_worktree() {
+    if repo.git_dir() == repo.common_dir() {
         return Ok(false);
     }
     if !registered_worktree(repo, path)? {
@@ -518,9 +516,10 @@ fn worktree_selection(
             )
         });
     }
-    let repo = git2::Repository::open(&repo_path).map_err(repo_error)?;
-    let common_dir = repo.commondir().canonicalize().map_err(repo_error)?;
-    if target == repo_path && (!repo.is_worktree() || common_dir.starts_with(&target)) {
+    let repo = crate::git::open_gix(&repo_path).map_err(repo_error)?;
+    let common_dir = repo.common_dir().canonicalize().map_err(repo_error)?;
+    let is_linked = repo.git_dir() != repo.common_dir();
+    if target == repo_path && (!is_linked || common_dir.starts_with(&target)) {
         return Err(BridgeError::new(
             "invalid_request",
             "cannot remove this repository as a linked worktree",
@@ -609,7 +608,7 @@ pub(super) fn worktree_remove(scope: &Scope, input: RemoveWorktree) -> Result<Va
 }
 
 fn verified_prunable_worktree(
-    repository: &git2::Repository,
+    repository: &gix::Repository,
     target: &Path,
 ) -> Result<String, BridgeError> {
     let target_normalized: PathBuf = crate::repo_id::boundary_path(target).components().collect();
@@ -623,8 +622,8 @@ fn verified_prunable_worktree(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(repo_error(error)),
     }
-    let expected_common = DirectoryIdentity::read(repository.commondir())?;
-    let worktrees_dir = repository.commondir().join("worktrees");
+    let expected_common = DirectoryIdentity::read(repository.common_dir())?;
+    let worktrees_dir = repository.common_dir().join("worktrees");
     let worktrees_meta = std::fs::symlink_metadata(&worktrees_dir).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             BridgeError::new(
@@ -641,27 +640,26 @@ fn verified_prunable_worktree(
             "Worktree metadata directory must not be a symlink.",
         ));
     }
-    let names = repository.worktrees().map_err(repo_error)?;
+    let worktrees = repository.worktrees().map_err(repo_error)?;
     let mut matched_non_prunable = false;
-    for i in 0..names.len() {
-        let name = names
-            .get(i)
-            .map_err(repo_error)?
-            .ok_or_else(|| repo_error("worktree name is not valid UTF-8"))?;
+    for worktree in worktrees {
+        let raw_id = worktree.id().map_err(repo_error)?;
+        let name = std::str::from_utf8(raw_id.as_ref())
+            .map_err(|_| repo_error("worktree name is not valid UTF-8"))?;
         if !matches!(
             Path::new(name).components().collect::<Vec<_>>().as_slice(),
             [Component::Normal(_)]
         ) {
             continue;
         }
-        let worktree = repository.find_worktree(name).map_err(repo_error)?;
-        let registered: PathBuf = crate::repo_id::boundary_path(worktree.path())
+        let wt_base = worktree.base().map_err(repo_error)?;
+        let registered: PathBuf = crate::repo_id::boundary_path(&wt_base)
             .components()
             .collect();
         if registered != target_normalized {
             continue;
         }
-        if !worktree.is_prunable(None).map_err(repo_error)? {
+        if !worktree.is_prunable() {
             matched_non_prunable = true;
             continue;
         }
@@ -734,25 +732,27 @@ pub(super) fn worktree_prune(scope: &Scope, input: PruneWorktree) -> Result<Valu
     if identity.fingerprint()? != input.expected_repo_identity {
         return Err(stale_worktree());
     }
-    let first_name = verified_prunable_worktree(repo.git2(), &input.path)?;
+    let first_name = verified_prunable_worktree(repo.gix(), &input.path)?;
     let (rechecked_path, rechecked_repo) = scope.repository_open(&input.repo)?;
     if rechecked_path != repo_path
         || RepositoryIdentity::read_opened(&rechecked_path, &rechecked_repo)? != identity
     {
         return Err(stale_worktree());
     }
-    let second_name = verified_prunable_worktree(rechecked_repo.git2(), &input.path)?;
+    let second_name = verified_prunable_worktree(rechecked_repo.gix(), &input.path)?;
     if second_name != first_name {
         return Err(stale_worktree());
     }
-    let worktree = rechecked_repo
-        .git2()
-        .find_worktree(&second_name)
-        .map_err(repo_error)?;
-    if !worktree.is_prunable(None).map_err(repo_error)? {
+    let prunable = rechecked_repo
+        .gix()
+        .worktrees()
+        .map_err(repo_error)?
+        .into_iter()
+        .find(|wt| wt.id().ok().is_some_and(|id| id == second_name.as_bytes()))
+        .is_some_and(|wt| wt.is_prunable());
+    if !prunable {
         return Err(stale_worktree());
     }
-    drop(worktree);
     crate::git::worktree_ops::prune_admin_dir(rechecked_repo.common_dir(), &second_name)
         .map_err(repo_error)?;
     Ok(json!({}))

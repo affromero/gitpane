@@ -131,7 +131,7 @@ pub(crate) fn format_patch(input: &PatchInput<'_>) -> String {
     }
 
     if input.is_binary {
-        if oids_differ {
+        if oids_differ || input.old_bytes != input.new_bytes {
             out.push_str("Binary files differ\n");
         }
         return out;
@@ -153,6 +153,31 @@ pub(crate) fn format_patch(input: &PatchInput<'_>) -> String {
     }
 
     out
+}
+
+/// Format an in-memory two-buffer unified patch with custom path prefixes
+/// (for example `"ours/"` and `"theirs/"` in conflict previews).
+pub(crate) fn format_buffer_patch(
+    old_prefix: &str,
+    new_prefix: &str,
+    old_path: &[u8],
+    new_path: &[u8],
+    old_bytes: &[u8],
+    new_bytes: &[u8],
+) -> String {
+    if old_bytes == new_bytes {
+        return String::new();
+    }
+    let old_label = quote_prefixed_path(old_prefix, old_path);
+    let new_label = quote_prefixed_path(new_prefix, new_path);
+    if is_binary(old_bytes) || is_binary(new_bytes) {
+        return format!("Binary files {old_label} and {new_label} differ\n");
+    }
+    let hunks = format_unified_hunks(old_bytes, new_bytes, 3);
+    if hunks.is_empty() {
+        return String::new();
+    }
+    format!("--- {old_label}\n+++ {new_label}\n{hunks}")
 }
 
 /// Compute unified diff hunks between `old_bytes` and `new_bytes` with `context` lines.

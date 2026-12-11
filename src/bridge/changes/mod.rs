@@ -204,7 +204,7 @@ fn change_error(error: ChangeError) -> BridgeError {
 }
 
 pub(super) fn current_record(
-    repo: &git2::Repository,
+    repo: &gix::Repository,
     sub_cfg: &SubmoduleConfig,
     path: &str,
     group: &str,
@@ -222,7 +222,7 @@ pub(super) fn current_record(
 }
 
 pub(super) fn current_records(
-    repo: &git2::Repository,
+    repo: &gix::Repository,
     sub_cfg: &SubmoduleConfig,
     keys: &HashSet<(String, String)>,
 ) -> Result<HashMap<(String, String), Value>, BridgeError> {
@@ -432,7 +432,7 @@ impl Snapshots {
         scope.validate_status_submodules_opened(&repo, &repository, |_, _| Ok(()))?;
         let identity = RepositoryIdentity::read_opened(&repo, &repository)?;
         let changes =
-            collect_changes(repository.git2(), sub_cfg, MAX_RECORDS).map_err(change_error)?;
+            collect_changes(repository.gix(), sub_cfg, MAX_RECORDS).map_err(change_error)?;
         let (rechecked_path, rechecked_repo) = scope.repository_open(&input.repo)?;
         if rechecked_path != repo
             || RepositoryIdentity::read_opened(&repo, &rechecked_repo)? != identity

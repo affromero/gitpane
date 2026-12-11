@@ -3,6 +3,7 @@ use super::test_support::{
     add_commit_on_head, commit_index, init_repo_with_submodule, init_temp_repo,
     stage_submodule_pointer,
 };
+use git2::Repository;
 
 #[test]
 fn staged_and_working_gitlink_changes_are_independent() {
@@ -33,7 +34,8 @@ fn staged_and_working_gitlink_changes_are_independent() {
                 crate::git::ObjectId::from(staged)
             ))
         );
-        let records = collect_changes(&repo, &SubmoduleConfig::default(), 100).unwrap();
+        let gix_repo = crate::git::open_gix(tmp.path()).unwrap();
+        let records = collect_changes(&gix_repo, &SubmoduleConfig::default(), 100).unwrap();
         let records = serde_json::to_value(records).unwrap();
         records
             .as_array()
@@ -161,19 +163,59 @@ fn nested_child_observations_preserve_git_ignore_and_state_rules() {
                 }
                 _ => unreachable!(),
             }
-            for ignore in [
-                SubmoduleIgnore::None,
-                SubmoduleIgnore::Untracked,
-                SubmoduleIgnore::Dirty,
-                SubmoduleIgnore::All,
+            for (git2_ignore, gix_ignore) in [
+                (
+                    SubmoduleIgnore::None,
+                    super::super::submodule::SubmoduleIgnore::None,
+                ),
+                (
+                    SubmoduleIgnore::Untracked,
+                    super::super::submodule::SubmoduleIgnore::Untracked,
+                ),
+                (
+                    SubmoduleIgnore::Dirty,
+                    super::super::submodule::SubmoduleIgnore::Dirty,
+                ),
+                (
+                    SubmoduleIgnore::All,
+                    super::super::submodule::SubmoduleIgnore::All,
+                ),
             ] {
-                let expected = parent.submodule_status("my-sub", ignore).unwrap();
-                let observed =
-                    super::super::submodule::observe_child(&child, Some(recorded), ignore).unwrap();
+                let expected = parent.submodule_status("my-sub", git2_ignore).unwrap();
+                let gix_child = crate::git::open_gix(&tmp.path().join("my-sub")).unwrap();
+                let observed = super::super::submodule::observe_child(
+                    &gix_child,
+                    Some(crate::git::ObjectId::from(recorded)),
+                    gix_ignore,
+                )
+                .unwrap();
+                let to_flags = |s: SubmoduleStatus| {
+                    use super::super::submodule::SubmoduleStatusFlags as F;
+                    let mut out = F::empty();
+                    if s.contains(SubmoduleStatus::WD_ADDED) {
+                        out |= F::WD_ADDED;
+                    }
+                    if s.contains(SubmoduleStatus::WD_DELETED) {
+                        out |= F::WD_DELETED;
+                    }
+                    if s.contains(SubmoduleStatus::WD_MODIFIED) {
+                        out |= F::WD_MODIFIED;
+                    }
+                    if s.contains(SubmoduleStatus::WD_INDEX_MODIFIED) {
+                        out |= F::WD_INDEX_MODIFIED;
+                    }
+                    if s.contains(SubmoduleStatus::WD_WD_MODIFIED) {
+                        out |= F::WD_WD_MODIFIED;
+                    }
+                    if s.contains(SubmoduleStatus::WD_UNTRACKED) {
+                        out |= F::WD_UNTRACKED;
+                    }
+                    out
+                };
                 assert_eq!(
-                    observed.status & mask,
-                    expected & mask,
-                    "{scenario} {ignore:?} nested={nested_ignore} diff={diff_ignore:?}"
+                    observed.status,
+                    to_flags(expected & mask),
+                    "{scenario} {git2_ignore:?} nested={nested_ignore} diff={diff_ignore:?}"
                 );
             }
         }
@@ -220,7 +262,11 @@ fn working_submodule_records_follow_repository_diff_ignore_configuration() {
                     ignore_dirty: false,
                     warn_unpushed: false,
                 };
-                let mut options = super::super::change_summary::status_options(true, &config);
+                let mut options = git2::StatusOptions::new();
+                options
+                    .include_untracked(true)
+                    .recurse_untracked_dirs(true)
+                    .renames_head_to_index(true);
                 let expected = repo
                     .statuses(Some(&mut options))
                     .unwrap()
@@ -229,8 +275,10 @@ fn working_submodule_records_follow_repository_diff_ignore_configuration() {
                         entry.path().is_ok_and(|path| path == "my-sub")
                             && entry.status().is_wt_modified()
                     });
+                let gix_repo = crate::git::open_gix(tmp.path()).unwrap();
                 let records =
-                    serde_json::to_value(collect_changes(&repo, &config, 100).unwrap()).unwrap();
+                    serde_json::to_value(collect_changes(&gix_repo, &config, 100).unwrap())
+                        .unwrap();
                 let actual = records
                     .as_array()
                     .unwrap()
@@ -270,7 +318,11 @@ fn compact_gitlink_changes_match_git_after_removal_from_index_or_config() {
                 ignore_dirty: false,
                 warn_unpushed: false,
             };
-            let mut options = super::super::change_summary::status_options(false, &config);
+            let mut options = git2::StatusOptions::new();
+            options
+                .include_untracked(true)
+                .recurse_untracked_dirs(false)
+                .renames_head_to_index(true);
             let expected: Vec<_> = repo
                 .statuses(Some(&mut options))
                 .unwrap()
@@ -284,8 +336,42 @@ fn compact_gitlink_changes_match_git_after_removal_from_index_or_config() {
                         .path()
                         .unwrap()
                         .to_path_buf();
-                    let file =
-                        super::super::change_summary::file_entry(path, entry.status()).unwrap();
+                    let s = entry.status();
+                    let mut flags = crate::git::head::FileStatusFlags::CURRENT;
+                    if s.is_index_new() {
+                        flags |= crate::git::head::FileStatusFlags::INDEX_NEW;
+                    }
+                    if s.is_index_modified() {
+                        flags |= crate::git::head::FileStatusFlags::INDEX_MODIFIED;
+                    }
+                    if s.is_index_deleted() {
+                        flags |= crate::git::head::FileStatusFlags::INDEX_DELETED;
+                    }
+                    if s.is_index_renamed() {
+                        flags |= crate::git::head::FileStatusFlags::INDEX_RENAMED;
+                    }
+                    if s.is_index_typechange() {
+                        flags |= crate::git::head::FileStatusFlags::INDEX_TYPECHANGE;
+                    }
+                    if s.is_wt_new() {
+                        flags |= crate::git::head::FileStatusFlags::WT_NEW;
+                    }
+                    if s.is_wt_modified() {
+                        flags |= crate::git::head::FileStatusFlags::WT_MODIFIED;
+                    }
+                    if s.is_wt_deleted() {
+                        flags |= crate::git::head::FileStatusFlags::WT_DELETED;
+                    }
+                    if s.is_wt_renamed() {
+                        flags |= crate::git::head::FileStatusFlags::WT_RENAMED;
+                    }
+                    if s.is_wt_typechange() {
+                        flags |= crate::git::head::FileStatusFlags::WT_TYPECHANGE;
+                    }
+                    if s.is_conflicted() {
+                        flags |= crate::git::head::FileStatusFlags::CONFLICTED;
+                    }
+                    let file = super::super::change_summary::file_entry(path, flags).unwrap();
                     (file.path, file.status, file.staged, file.unstaged)
                 })
                 .collect();
@@ -324,9 +410,11 @@ fn staged_rename_keeps_its_working_edit_or_deletion_as_a_separate_change() {
         } else {
             std::fs::write(tmp.path().join("new"), "working edit\n").unwrap();
         }
-        let records =
-            serde_json::to_value(collect_changes(&repo, &SubmoduleConfig::default(), 100).unwrap())
-                .unwrap();
+        let gix_repo = crate::git::open_gix(tmp.path()).unwrap();
+        let records = serde_json::to_value(
+            collect_changes(&gix_repo, &SubmoduleConfig::default(), 100).unwrap(),
+        )
+        .unwrap();
         let records = records.as_array().unwrap();
         assert_eq!(records.len(), 2);
         let staged = records
@@ -445,7 +533,8 @@ fn placeholder_head_collects_summary_and_changes_including_ignore_dirty_submodul
             .any(|f| f.path == Path::new("pure-sub"))
     );
 
-    let default_changes = collect_changes(&repo, &default_cfg, 100).unwrap();
+    let gix_repo = crate::git::open_gix(tmp.path()).unwrap();
+    let default_changes = collect_changes(&gix_repo, &default_cfg, 100).unwrap();
     assert!(
         default_changes
             .iter()
@@ -485,7 +574,8 @@ fn placeholder_head_collects_summary_and_changes_including_ignore_dirty_submodul
                 .any(|f| f.path == Path::new("replaced-sub"))
         );
 
-        let ignored_changes = collect_changes(&repo, &ignored_cfg, 100).unwrap();
+        let gix_repo = crate::git::open_gix(tmp.path()).unwrap();
+        let ignored_changes = collect_changes(&gix_repo, &ignored_cfg, 100).unwrap();
         assert!(
             !ignored_changes
                 .iter()

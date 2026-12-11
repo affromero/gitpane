@@ -51,8 +51,9 @@ fn commit(repo: &Repository) {
         .unwrap();
 }
 
-fn request(repo: &Repository, path: &Path, name: &str, group: &str) -> CompareRequest {
-    let record = changes::current_record(repo, &SubmoduleConfig::default(), name, group)
+fn request(path: &Path, name: &str, group: &str) -> CompareRequest {
+    let gix_repo = crate::git::open_gix(path).unwrap();
+    let record = changes::current_record(&gix_repo, &SubmoduleConfig::default(), name, group)
         .unwrap()
         .unwrap();
     assert_eq!(record["is_submodule"], true, "{record:?}");
@@ -91,14 +92,14 @@ fn staged_gitlinks_use_head_and_index_and_reject_same_status_oid_changes() {
     let (_temp, path, repo, scope) = setup();
     let first = repo.head().unwrap().target().unwrap();
     put(&repo, "child", 0o160000, first, 0);
-    let added = request(&repo, &path, "child", "index");
+    let added = request(&path, "child", "index");
     let added_snapshot = compare(&scope, added, &SubmoduleConfig::default()).unwrap();
     assert!(added_snapshot["sides"]["base"].is_null());
     assert_eq!(added_snapshot["sides"]["index"]["oid"], first.to_string());
     commit(&repo);
     let second = repo.head().unwrap().target().unwrap();
     put(&repo, "child", 0o160000, second, 0);
-    let selected = request(&repo, &path, "child", "index");
+    let selected = request(&path, "child", "index");
     let snapshot = compare(
         &scope,
         CompareRequest {
@@ -118,9 +119,14 @@ fn staged_gitlinks_use_head_and_index_and_reject_same_status_oid_changes() {
     let third = git2::Oid::from_str("1111111111111111111111111111111111111111").unwrap();
     put(&repo, "child", 0o160000, third, 0);
     assert_eq!(
-        changes::current_record(&repo, &SubmoduleConfig::default(), "child", "index")
-            .unwrap()
-            .unwrap(),
+        changes::current_record(
+            &crate::git::open_gix(&path).unwrap(),
+            &SubmoduleConfig::default(),
+            "child",
+            "index"
+        )
+        .unwrap()
+        .unwrap(),
         selected.record
     );
     assert_eq!(
@@ -132,7 +138,7 @@ fn staged_gitlinks_use_head_and_index_and_reject_same_status_oid_changes() {
     let mut index = repo.index().unwrap();
     index.remove_path(Path::new("child")).unwrap();
     index.write().unwrap();
-    let deleted = request(&repo, &path, "child", "index");
+    let deleted = request(&path, "child", "index");
     let snapshot = compare(&scope, deleted, &SubmoduleConfig::default()).unwrap();
     assert_eq!(snapshot["sides"]["base"]["kind"], "gitlink");
     assert!(snapshot["sides"]["index"].is_null());
@@ -146,7 +152,7 @@ fn conflicted_stages_include_blob_and_gitlink_and_guard_changed_blob() {
     put(&repo, "child", 0o160000, oid, 1);
     put(&repo, "child", 0o100644, blob, 2);
     put(&repo, "child", 0o160000, oid, 3);
-    let selected = request(&repo, &path, "child", "merge");
+    let selected = request(&path, "child", "merge");
     let snapshot = compare(
         &scope,
         CompareRequest {
@@ -172,7 +178,7 @@ fn conflicted_stages_include_blob_and_gitlink_and_guard_changed_blob() {
     for bytes in [vec![b'x'; MAX_CONTENT + 1], b"binary\0data".to_vec()] {
         let blob = repo.blob(&bytes).unwrap();
         put(&repo, "child", 0o100644, blob, 2);
-        let selected = request(&repo, &path, "child", "merge");
+        let selected = request(&path, "child", "merge");
         let snapshot = compare(
             &scope,
             CompareRequest {
@@ -198,7 +204,7 @@ fn staged_gitlink_typechange_exposes_both_real_parent_sides() {
     commit(&repo);
     let blob = repo.blob(b"replacement\n").unwrap();
     put(&repo, "child", 0o100644, blob, 0);
-    let selected = request(&repo, &path, "child", "index");
+    let selected = request(&path, "child", "index");
     let snapshot = compare(
         &scope,
         CompareRequest {
@@ -230,7 +236,7 @@ fn unborn_addition_and_missing_conflict_stage_remain_empty() {
     let arbitrary = git2::Oid::from_str("1111111111111111111111111111111111111111").unwrap();
     put(&repo, "child", 0o160000, arbitrary, 0);
     let scope = Scope::new(vec![path.clone()]).unwrap();
-    let selected = request(&repo, &path, "child", "index");
+    let selected = request(&path, "child", "index");
     let snapshot = compare(
         &scope,
         CompareRequest {
@@ -251,7 +257,7 @@ fn unborn_addition_and_missing_conflict_stage_remain_empty() {
     index.remove_path(Path::new("child")).unwrap();
     index.write().unwrap();
     put(&repo, "child", 0o160000, arbitrary, 2);
-    let selected = request(&repo, &path, "child", "merge");
+    let selected = request(&path, "child", "merge");
     let snapshot = compare(
         &scope,
         CompareRequest {
@@ -272,7 +278,7 @@ fn content_rejects_untrusted_snapshots_and_outside_scope() {
     let (_temp, path, repo, scope) = setup();
     let oid = repo.head().unwrap().target().unwrap();
     put(&repo, "child", 0o160000, oid, 0);
-    let selected = request(&repo, &path, "child", "index");
+    let selected = request(&path, "child", "index");
     let mut snapshot = compare(
         &scope,
         CompareRequest {
@@ -314,8 +320,8 @@ fn batch_validates_many_snapshots_and_identifies_one_changed_pointer() {
     let oid = repo.head().unwrap().target().unwrap();
     put(&repo, "one", 0o160000, oid, 0);
     put(&repo, "two", 0o160000, oid, 0);
-    let one = request(&repo, &path, "one", "index");
-    let two = request(&repo, &path, "two", "index");
+    let one = request(&path, "one", "index");
+    let two = request(&path, "two", "index");
     let one_snapshot = compare(
         &scope,
         CompareRequest {
@@ -360,9 +366,14 @@ fn batch_validates_many_snapshots_and_identifies_one_changed_pointer() {
     let replacement = git2::Oid::from_str("1111111111111111111111111111111111111111").unwrap();
     put(&repo, "two", 0o160000, replacement, 0);
     assert_eq!(
-        changes::current_record(&repo, &SubmoduleConfig::default(), "two", "index")
-            .unwrap()
-            .unwrap(),
+        changes::current_record(
+            &crate::git::open_gix(&path).unwrap(),
+            &SubmoduleConfig::default(),
+            "two",
+            "index"
+        )
+        .unwrap()
+        .unwrap(),
         two.record
     );
     let response = validate_batch(&scope, make_request(), &SubmoduleConfig::default()).unwrap();

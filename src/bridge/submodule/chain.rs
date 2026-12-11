@@ -153,7 +153,7 @@ fn read_current(
     config: &SubmoduleConfig,
 ) -> Result<Option<LinkSnapshot>, BridgeError> {
     let parent = scope.repository(&link.repo)?;
-    let repository = git2::Repository::open(&parent)
+    let repository = crate::git::open_gix(&parent)
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
     let record = changes::current_record(
         &repository,

@@ -330,7 +330,7 @@ impl Scope {
             self.validate_modules_file(parent)?;
             // Authorize conservative candidate locations, including conflict
             // stages, before a status caller can inspect any checkouts.
-            for relative in crate::git::status::submodule_candidate_paths(repo.git2())
+            for relative in crate::git::status::submodule_candidate_paths(repo.gix())
                 .map_err(|error| BridgeError::new("repository_error", error.to_string()))?
             {
                 if relative.as_os_str().is_empty()
@@ -360,7 +360,7 @@ impl Scope {
                     ));
                 }
             }
-            let submodules = crate::git::status::submodule_registrations(repo.git2())
+            let submodules = crate::git::status::submodule_registrations(repo.gix())
                 .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
             for submodule in submodules {
                 let relative = &submodule.path;

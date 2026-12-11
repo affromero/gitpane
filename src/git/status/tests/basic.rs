@@ -1,5 +1,6 @@
 use super::super::*;
 use super::test_support::*;
+use git2::Repository;
 use std::{fs, path::Path};
 use tempfile::TempDir;
 
@@ -79,7 +80,10 @@ fn test_default_branch_name_resolves_origin_main() {
     let oid = repo.head().unwrap().target().unwrap();
     repo.reference("refs/remotes/origin/main", oid, true, "test")
         .unwrap();
-    assert_eq!(default_branch_name(&repo).as_deref(), Some("origin/main"));
+    assert_eq!(
+        default_branch_name_at_path(repo.workdir().unwrap()).as_deref(),
+        Some("origin/main")
+    );
 }
 
 #[test]
@@ -95,13 +99,16 @@ fn test_default_branch_name_follows_symbolic_head() {
         "test",
     )
     .unwrap();
-    assert_eq!(default_branch_name(&repo).as_deref(), Some("origin/master"));
+    assert_eq!(
+        default_branch_name_at_path(repo.workdir().unwrap()).as_deref(),
+        Some("origin/master")
+    );
 }
 
 #[test]
 fn test_default_branch_name_none_without_remote() {
     let (_tmp, repo) = init_temp_repo();
-    assert_eq!(default_branch_name(&repo), None);
+    assert_eq!(default_branch_name_at_path(repo.workdir().unwrap()), None);
 }
 
 #[test]
@@ -543,7 +550,10 @@ fn test_default_branch_name_uses_non_origin_remote() {
     let oid = repo.head().unwrap().target().unwrap();
     repo.reference("refs/remotes/gerrit/main", oid, true, "test")
         .unwrap();
-    assert_eq!(default_branch_name(&repo).as_deref(), Some("gerrit/main"));
+    assert_eq!(
+        default_branch_name_at_path(repo.workdir().unwrap()).as_deref(),
+        Some("gerrit/main")
+    );
 }
 
 #[test]

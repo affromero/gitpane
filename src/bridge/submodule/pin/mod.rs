@@ -47,18 +47,25 @@ fn stale() -> BridgeError {
 }
 
 fn has_gitlink(parent: &Path, path: &Path) -> Result<bool, BridgeError> {
-    let repo = git2::Repository::open(parent)
+    let repo = crate::git::open_gix(parent)
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
     if head_filemode(&repo, path)?.is_some_and(|mode| mode & 0o170000 == 0o160000) {
         return Ok(true);
     }
-    let index = repo
-        .index()
+    let index = crate::git::open_index_or_empty(&repo)
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
-    Ok((0..=3).any(|stage| {
+    let key = super::path_bytes(path);
+    Ok([
+        gix::index::entry::Stage::Unconflicted,
+        gix::index::entry::Stage::Base,
+        gix::index::entry::Stage::Ours,
+        gix::index::entry::Stage::Theirs,
+    ]
+    .into_iter()
+    .any(|stage| {
         index
-            .get_path(path, stage)
-            .is_some_and(|entry| entry.mode & 0o170000 == 0o160000)
+            .entry_by_path_and_stage(key.as_slice().into(), stage)
+            .is_some_and(|entry| entry.mode == gix::index::entry::Mode::COMMIT)
     }))
 }
 
@@ -66,14 +73,13 @@ fn has_gitlink(parent: &Path, path: &Path) -> Result<bool, BridgeError> {
 pub(in crate::bridge) fn list(scope: &Scope, repo: &Path) -> Result<Value, BridgeError> {
     let root = scope.repository(repo)?;
     scope.validate_modules_file(&root)?;
-    let parent = git2::Repository::open(&root)
+    let parent = crate::git::open_gix(&root)
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
-    let modules = parent
-        .submodules()
+    let modules = crate::git::status::submodule_registrations(&parent)
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
     let mut children = Vec::new();
     for module in &modules {
-        let path = module.path();
+        let path = module.path.as_path();
         if !valid_submodule_path(path) || !has_gitlink(&root, path)? {
             continue;
         }

@@ -1,9 +1,11 @@
 use std::path::PathBuf;
+use std::str::FromStr;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::bridge::{BridgeError, changes::RepositoryIdentity, scope::Scope};
+use crate::git::ObjectId;
 
 use super::valid_submodule_path;
 
@@ -32,11 +34,11 @@ fn stale() -> BridgeError {
     )
 }
 
-fn full_oid(value: &str) -> Result<git2::Oid, BridgeError> {
+fn full_oid(value: &str) -> Result<ObjectId, BridgeError> {
     if !crate::hash::is_lower_oid_hex(value) {
         return Err(invalid("A full Git object ID is required."));
     }
-    git2::Oid::from_str(value).map_err(|_| invalid("Invalid Git object ID."))
+    ObjectId::from_str(value).map_err(|_| invalid("Invalid Git object ID."))
 }
 
 pub(in crate::bridge) fn content(
@@ -60,23 +62,24 @@ pub(in crate::bridge) fn content(
     if identity.fingerprint()? != request.expected_repo_identity {
         return Err(stale());
     }
-    let repo = git2::Repository::open(&repo_path)
+    let repo = crate::git::open_gix(&repo_path)
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
-    let commit = repo.find_commit(commit_oid).map_err(|_| stale())?;
+    let commit = repo.find_commit(commit_oid.to_gix()).map_err(|_| stale())?;
     let tree = commit
         .tree()
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
-    let entry = tree.get_path(&request.path).map_err(|_| stale())?;
-    if entry.id() != expected_oid || entry.filemode() != request.expected_mode {
+    let entry = tree
+        .lookup_entry_by_path(&request.path)
+        .map_err(|_| stale())?
+        .ok_or_else(stale)?;
+    if ObjectId::from(entry.oid().to_owned()) != expected_oid
+        || i32::from(entry.mode().value()) != request.expected_mode
+    {
         return Err(stale());
     }
-    let error = |error: git2::Error| BridgeError::new("repository_error", error.to_string());
-    let (size, kind) = repo
-        .odb()
-        .map_err(error)?
-        .read_header(expected_oid)
-        .map_err(error)?;
-    if kind != git2::ObjectType::Blob {
+    let error = |error: gix::Error| BridgeError::new("repository_error", error.to_string());
+    let header = repo.find_header(expected_oid.to_gix()).map_err(error)?;
+    if header.kind() != gix::object::Kind::Blob {
         return Err(BridgeError::new(
             "repository_error",
             "Historical content is not a blob.",
@@ -88,5 +91,5 @@ pub(in crate::bridge) fn content(
     {
         return Err(stale());
     }
-    Ok(json!({"size": size}))
+    Ok(json!({"size": header.size()}))
 }

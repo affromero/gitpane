@@ -1,3 +1,4 @@
+pub(crate) mod cli_status;
 pub(crate) mod commit;
 pub(crate) mod commit_files;
 pub(crate) mod diff_format;
@@ -16,12 +17,12 @@ pub(crate) mod status;
 pub(crate) mod worktree_ops;
 
 pub(crate) use oid::ObjectId;
-pub(crate) use repo::{RepoHandle, open_gix, open_gix_for_graph};
-
-pub(crate) use head::{
-    INVALID_HEAD_PLACEHOLDER, UnbornStatusOptions, for_each_unborn_status,
-    is_invalid_head_placeholder_error, is_unborn_head_error, resolve_head, status_file,
+pub(crate) use repo::{
+    RepoHandle, open_gix, open_gix_cached, open_gix_for_graph, open_index_or_empty,
+    request_shutdown, shutdown_flag, status_thread_limit,
 };
+
+pub(crate) use head::INVALID_HEAD_PLACEHOLDER;
 
 use std::io;
 use std::sync::OnceLock;
@@ -92,25 +93,17 @@ pub(crate) fn git_test_available() -> bool {
 /// specific is configured: `origin` if present, else the lexicographically
 /// first remote (stable even when config order is not).
 pub(crate) fn preferred_remote_gix(repo: &gix::Repository) -> Option<String> {
+    let config = repo.config_snapshot();
     let mut remotes: Vec<String> = repo
         .remote_names()
         .into_iter()
+        .filter(|name| {
+            let sub = Some(name.as_ref());
+            config.string_by("remote", sub, "url").is_some()
+                || config.string_by("remote", sub, "pushurl").is_some()
+                || config.string_by("remote", sub, "fetch").is_some()
+        })
         .filter_map(|r| std::str::from_utf8(r.as_ref()).ok().map(str::to_owned))
-        .collect();
-    if remotes.iter().any(|r| r == "origin") {
-        return Some("origin".into());
-    }
-    remotes.sort();
-    remotes.into_iter().next()
-}
-
-/// Transitional `git2` wrapper kept until Phase 2 migrates `src/git/status/`.
-pub(crate) fn preferred_remote(repo: &git2::Repository) -> Option<String> {
-    let mut remotes: Vec<String> = repo
-        .remotes()
-        .ok()?
-        .iter()
-        .filter_map(|r| r.ok().flatten().map(|s| s.to_string()))
         .collect();
     if remotes.iter().any(|r| r == "origin") {
         return Some("origin".into());

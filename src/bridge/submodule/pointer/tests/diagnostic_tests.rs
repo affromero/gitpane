@@ -31,7 +31,7 @@ fn pointer_comparison_expires_when_submodule_diagnostics_change() {
     submodule.reload(true).unwrap();
     submodule.add_to_index(true).unwrap();
 
-    let selected = request(&repo, &path, "child", "index");
+    let selected = request(&path, "child", "index");
     let before = selected.record["submodule"]["head"].clone();
     let snapshot = compare(
         &scope,
@@ -49,9 +49,14 @@ fn pointer_comparison_expires_when_submodule_diagnostics_change() {
         .unwrap();
     child.set_head("refs/heads/different-name").unwrap();
     assert_eq!(child.head().unwrap().target(), Some(oid));
-    let after = changes::current_record(&repo, &SubmoduleConfig::default(), "child", "index")
-        .unwrap()
-        .unwrap();
+    let after = changes::current_record(
+        &crate::git::open_gix(&path).unwrap(),
+        &SubmoduleConfig::default(),
+        "child",
+        "index",
+    )
+    .unwrap()
+    .unwrap();
     assert_ne!(after["submodule"]["head"], before);
     assert_eq!(
         read(&scope, &selected, &snapshot, "index")

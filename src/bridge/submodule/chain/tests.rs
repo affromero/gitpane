@@ -16,7 +16,7 @@ fn make_link(scope: &Scope, repo: &Path, path: &str) -> Link {
         original_path: None,
     };
     let snapshot = read_link(scope, &inspect).unwrap();
-    let parent = Repository::open(repo).unwrap();
+    let parent = crate::git::open_gix(repo).unwrap();
     let record = changes::current_record(&parent, &SubmoduleConfig::default(), path, "working")
         .unwrap()
         .expect("working submodule change");
@@ -198,7 +198,7 @@ fn rejects_repointed_gitdir_even_when_the_visible_state_is_identical() {
         links[0].child_head_oid
     );
     let record = changes::current_record(
-        &Repository::open(&links[0].repo).unwrap(),
+        &crate::git::open_gix(&links[0].repo).unwrap(),
         &SubmoduleConfig::default(),
         "child",
         "working",
@@ -220,9 +220,14 @@ fn rejects_current_gitlink_file_type_change() {
     index.write().unwrap();
     let mut changed = links[0].clone();
     changed.group = Group::Index;
-    changed.record = changes::current_record(&repo, &SubmoduleConfig::default(), "child", "index")
-        .unwrap()
-        .expect("staged type change");
+    changed.record = changes::current_record(
+        &crate::git::open_gix(&links[0].repo).unwrap(),
+        &SubmoduleConfig::default(),
+        "child",
+        "index",
+    )
+    .unwrap()
+    .expect("staged type change");
     let error = check(&scope, vec![changed]).unwrap_err();
     assert_eq!(error.code, "invalid_request");
     assert!(error.message.contains("type changes cannot be inspected"));

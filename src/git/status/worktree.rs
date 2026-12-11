@@ -1,9 +1,9 @@
+use std::path::Path;
+
 use crate::config::SubmoduleConfig;
 use crate::git::head::{GixHead, read_head_gix};
 use crate::git::process::{kill_process_group, spawn_killable, unregister_killable_pid};
-use crate::git::{ObjectId, open_gix};
-use git2::Repository;
-use std::path::Path;
+use crate::git::{ObjectId, open_gix, open_gix_cached};
 
 use super::change_summary::{ChangeSummary, collect_change_summary};
 use super::{DefaultBranchLag, WorktreeEntry, default_branch_names_gix};
@@ -28,12 +28,6 @@ pub(super) fn resolve_default_branch_ref_gix(repo: &gix::Repository) -> Option<D
         short_branch,
         oid: ObjectId::from(oid),
     })
-}
-
-pub(super) fn resolve_default_branch_ref(repo: &Repository) -> Option<DefaultBranchRef> {
-    let target = repo.workdir().unwrap_or_else(|| repo.path());
-    let gix_repo = open_gix(target).ok()?;
-    resolve_default_branch_ref_gix(&gix_repo)
 }
 
 pub(super) struct HeadSyncInfo {
@@ -133,73 +127,61 @@ pub(super) fn collect_head_sync_info_gix(
     }
 }
 
-pub(super) fn collect_head_sync_info(
-    repo: &Repository,
-    compute_lags: bool,
-    shared_default: Option<&DefaultBranchRef>,
-) -> HeadSyncInfo {
-    let target = repo.workdir().unwrap_or_else(|| repo.path());
-    match open_gix(target) {
-        Ok(gix_repo) => collect_head_sync_info_gix(&gix_repo, compute_lags, shared_default),
-        Err(_) => HeadSyncInfo {
-            branch: "(no branch)".to_string(),
-            head_oid: None,
-            ahead: 0,
-            behind: 0,
-            default_branch_lag: None,
-            base_branch_lag: None,
-        },
-    }
-}
-
-/// Collect details for each linked worktree using the git2 API.
-/// Mirrors the pattern in `git/graph.rs::collect_worktree_branches`.
+/// Collect details for each linked worktree using `gix`.
 pub(super) fn collect_worktree_info(
-    repo: &Repository,
+    repo: &gix::Repository,
     sub_cfg: &SubmoduleConfig,
     allow_worktree: Option<&dyn Fn(&Path) -> bool>,
+    concurrent_poll: bool,
 ) -> color_eyre::Result<Vec<WorktreeEntry>> {
-    let wt_names = match repo.worktrees() {
-        Ok(names) => names,
+    let proxies = match repo.worktrees() {
+        Ok(proxies) => proxies,
         Err(error) if allow_worktree.is_some() => return Err(error.into()),
         Err(_) => return Ok(Vec::new()),
     };
-    if wt_names.is_empty() {
+    if proxies.is_empty() {
         return Ok(Vec::new());
     }
-    // Linked worktrees share the parent's `refs/remotes/*`; resolve default once.
-    let shared_default = resolve_default_branch_ref(repo);
-    let mut entries = Vec::with_capacity(wt_names.len());
-    for i in 0..wt_names.len() {
-        let name = match wt_names.get(i) {
-            Ok(Some(n)) => n,
-            Ok(None) if allow_worktree.is_some() => {
-                return Err(color_eyre::eyre::eyre!("worktree name is not valid UTF-8"));
-            }
-            Err(error) if allow_worktree.is_some() => return Err(error.into()),
-            _ => continue,
-        };
-        let wt = match repo.find_worktree(name) {
-            Ok(wt) => wt,
+    let shared_default = resolve_default_branch_ref_gix(repo);
+    let mut entries = Vec::with_capacity(proxies.len());
+    for proxy in proxies {
+        let raw_id = match proxy.id() {
+            Ok(id) => id,
             Err(error) if allow_worktree.is_some() => return Err(error.into()),
             Err(_) => continue,
         };
-        let wt_path = wt.path().to_path_buf();
+        let name = match std::str::from_utf8(raw_id.as_ref()) {
+            Ok(name) => name.to_owned(),
+            Err(_) if allow_worktree.is_some() => {
+                return Err(color_eyre::eyre::eyre!("worktree name is not valid UTF-8"));
+            }
+            Err(_) => continue,
+        };
+        let wt_path = match proxy.base() {
+            Ok(path) => path,
+            Err(error) if allow_worktree.is_some() => return Err(error.into()),
+            Err(_) => continue,
+        };
         if allow_worktree.is_some_and(|allow| !allow(&wt_path)) {
             continue;
         }
-        let wt_repo = match Repository::open(&wt_path) {
+        let wt_repo = match if concurrent_poll {
+            open_gix_cached(&wt_path)
+        } else {
+            open_gix(&wt_path)
+        } {
             Ok(wt_repo) => wt_repo,
             Err(error) if allow_worktree.is_some() => return Err(error.into()),
             Err(_) => continue,
         };
-        let sync = collect_head_sync_info(&wt_repo, true, shared_default.as_ref());
+        let sync = collect_head_sync_info_gix(&wt_repo, true, shared_default.as_ref());
         let summary = match collect_change_summary(
             &wt_repo,
             &wt_path,
             false,
             sub_cfg,
             allow_worktree.is_some(),
+            concurrent_poll,
         ) {
             Ok(summary) => summary,
             Err(error) if allow_worktree.is_some() => return Err(error),
@@ -212,15 +194,21 @@ pub(super) fn collect_worktree_info(
                 checkout_submodules: Vec::new(),
                 has_dirty_submodules: false,
                 has_unpushed_submodules: false,
+                cli_branch_info: None,
             },
+        };
+        let (branch, ahead, behind) = if let Some((b, _, a, bh)) = summary.cli_branch_info {
+            (b, a, bh)
+        } else {
+            (sync.branch, sync.ahead, sync.behind)
         };
 
         entries.push(WorktreeEntry {
-            name: name.to_string(),
+            name,
             path: wt_path,
-            branch: sync.branch,
-            ahead: sync.ahead,
-            behind: sync.behind,
+            branch,
+            ahead,
+            behind,
             default_branch_lag: sync.default_branch_lag,
             base_branch_lag: sync.base_branch_lag,
             is_dirty: summary.is_dirty,
@@ -234,22 +222,8 @@ pub(super) fn collect_worktree_info(
 }
 
 /// Run `git fetch` with a 30-second timeout to update remote-tracking refs.
-/// Uses the CLI because git2 fetch doesn't support SSH agent / credential helpers
-/// out of the box. Returns `true` on success, `false` on failure/timeout.
-///
-/// The fetch runs in its own process group so a timeout kill takes the whole
-/// tree down with it: `git fetch` over SSH leaves a detached `ssh`
-/// (git-upload-pack) child behind if only the git process is killed, and that
-/// orphan keeps the server-side connection alive until the network gives up.
-///
-/// The child pid is also registered (see `kill_in_flight_git_ops`) so that
-/// quitting the app takes the whole group down too, instead of leaving the ssh
-/// connection running until the fetch times out.
-///
-/// The 30s timeout here is a fixed background-poll bound, deliberately separate
-/// from the mutating-op timeout (which governs user-initiated
-/// pull/push/worktree operations): a background poll should not hold a
-/// blocking-pool thread for long.
+/// Uses the CLI so SSH agent and credential helpers work out of the box.
+/// Returns `true` on success, `false` on failure/timeout.
 pub(super) fn fetch_remote_silent(path: &Path) -> bool {
     use wait_timeout::ChildExt;
 
@@ -260,8 +234,6 @@ pub(super) fn fetch_remote_silent(path: &Path) -> bool {
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    // `spawn_killable` puts the child in its own process group and registers
-    // the pid, so a quit can take git + its ssh child down together.
     let mut c = match spawn_killable(&mut cmd) {
         Ok(c) => c,
         Err(_) => return false,
@@ -271,15 +243,11 @@ pub(super) fn fetch_remote_silent(path: &Path) -> bool {
     let result = match c.wait_timeout(std::time::Duration::from_secs(30)) {
         Ok(Some(status)) => status.success(),
         Ok(None) => {
-            // Timed out — kill the whole process group (git + its ssh
-            // children), not just git.
             kill_process_group(&mut c);
             let _ = c.wait();
             false
         }
         Err(_) => {
-            // Spawn/wait error — kill the whole group too, so a still-running
-            // child is not left untracked (and unregistered) as an orphan.
             kill_process_group(&mut c);
             let _ = c.wait();
             false
@@ -389,14 +357,6 @@ fn compute_branch_lags_gix(
 }
 
 /// Returns (ahead, behind) for HEAD relative to its publishing target.
-///
-/// Fast path: if HEAD's branch has a configured upstream, compute ahead/behind
-/// against that upstream's tip.
-///
-/// Fallback (no upstream, e.g. a freshly-created local branch): walk HEAD
-/// hiding every `refs/remotes/*` tip, count what remains. Semantics match
-/// `git log HEAD --not --remotes`. `behind` is always 0 in this case. If the
-/// repo has no remote-tracking refs at all, returns (0, 0).
 pub(super) fn compute_ahead_behind_gix(repo: &gix::Repository) -> (usize, usize) {
     let Ok(GixHead::Attached { ref_name, oid }) = read_head_gix(repo) else {
         return (0, 0);
@@ -408,14 +368,6 @@ pub(super) fn compute_ahead_behind_gix(repo: &gix::Repository) -> (usize, usize)
         return ahead_behind_gix(repo, oid.to_gix(), upstream_oid.to_gix()).unwrap_or((0, 0));
     }
     ahead_against_remote_tips_gix(repo, oid.to_gix())
-}
-
-pub(super) fn compute_ahead_behind(repo: &Repository) -> (usize, usize) {
-    let target = repo.workdir().unwrap_or_else(|| repo.path());
-    match open_gix(target) {
-        Ok(gix_repo) => compute_ahead_behind_gix(&gix_repo),
-        Err(_) => (0, 0),
-    }
 }
 
 /// Count commits reachable from `local_oid` but not from any
