@@ -142,6 +142,14 @@ pub(crate) fn diff(repo_path: &Path, selected: &Path) -> color_eyre::Result<Stri
     })
 }
 
+pub(crate) fn conflict_diff_at_path(
+    repo_path: &Path,
+    selected: &Path,
+) -> color_eyre::Result<Option<String>> {
+    let repo = git2::Repository::open(repo_path)?;
+    conflict_diff(&repo, selected)
+}
+
 pub(crate) fn conflict_diff(
     repo: &git2::Repository,
     selected: &Path,

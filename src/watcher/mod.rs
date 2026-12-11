@@ -26,11 +26,11 @@ struct RepoMetadata {
 
 impl RepoMetadata {
     fn resolve(owner: &Path) -> Option<Self> {
-        let repo = git2::Repository::open(owner).ok()?;
+        let repo = crate::git::RepoHandle::open(owner).ok()?;
         Some(Self {
             owner: owner.to_path_buf(),
-            git_dir: repo.path().canonicalize().ok()?,
-            common_dir: repo.commondir().canonicalize().ok()?,
+            git_dir: repo.git_dir().canonicalize().ok()?,
+            common_dir: repo.common_dir().canonicalize().ok()?,
         })
     }
 }

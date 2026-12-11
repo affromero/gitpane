@@ -177,7 +177,7 @@ fn exec() -> Result<(), BridgeError> {
         Operation::GraphStats { oids } => {
             let oids = oids
                 .iter()
-                .map(|oid| git2::Oid::from_str(oid))
+                .map(|oid| oid.parse::<crate::git::ObjectId>())
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(failure)?;
             let stats = crate::git::commit_files::batch_diff_stats(&request.repo, &oids)

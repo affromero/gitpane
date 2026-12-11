@@ -734,23 +734,26 @@ pub(super) fn worktree_prune(scope: &Scope, input: PruneWorktree) -> Result<Valu
     if identity.fingerprint()? != input.expected_repo_identity {
         return Err(stale_worktree());
     }
-    let first_name = verified_prunable_worktree(&repo, &input.path)?;
+    let first_name = verified_prunable_worktree(repo.git2(), &input.path)?;
     let (rechecked_path, rechecked_repo) = scope.repository_open(&input.repo)?;
     if rechecked_path != repo_path
         || RepositoryIdentity::read_opened(&rechecked_path, &rechecked_repo)? != identity
     {
         return Err(stale_worktree());
     }
-    let second_name = verified_prunable_worktree(&rechecked_repo, &input.path)?;
+    let second_name = verified_prunable_worktree(rechecked_repo.git2(), &input.path)?;
     if second_name != first_name {
         return Err(stale_worktree());
     }
     let worktree = rechecked_repo
+        .git2()
         .find_worktree(&second_name)
         .map_err(repo_error)?;
     if !worktree.is_prunable(None).map_err(repo_error)? {
         return Err(stale_worktree());
     }
-    worktree.prune(None).map_err(repo_error)?;
+    drop(worktree);
+    crate::git::worktree_ops::prune_admin_dir(rechecked_repo.common_dir(), &second_name)
+        .map_err(repo_error)?;
     Ok(json!({}))
 }

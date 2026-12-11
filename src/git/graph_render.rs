@@ -369,7 +369,7 @@ mod tests {
             commit_col: 0,
             lanes: vec![LaneSegment::Commit],
             horizontal_spans: Vec::new(),
-            oid: git2::Oid::from_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap(),
+            oid: crate::git::ObjectId::from_bytes(&[0xaa; 20]).unwrap(),
             short_id: short_id.to_string(),
             message: message.to_string(),
             author: author.to_string(),
@@ -554,8 +554,8 @@ mod tests {
 
     #[test]
     fn test_render_graph_prefix_horizontal_dash_between_spans() {
+        use crate::git::ObjectId;
         use crate::git::graph::{GraphRow, LaneSegment, lane_color};
-        use git2::Oid;
 
         let row = GraphRow {
             commit_col: 2,
@@ -565,7 +565,7 @@ mod tests {
                 LaneSegment::MergeLeft,
             ],
             horizontal_spans: vec![(0, 2, lane_color(2))],
-            oid: Oid::from_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap(),
+            oid: ObjectId::from_bytes(&[0xaa; 20]).unwrap(),
             short_id: String::new(),
             message: String::new(),
             author: String::new(),

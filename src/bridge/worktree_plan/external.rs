@@ -401,7 +401,7 @@ pub(in crate::bridge) fn validate(scope: &Scope, input: Selection) -> Result<Val
     if identity.fingerprint()? != input.expected_repo_identity || !input.path.is_absolute() {
         return Err(stale());
     }
-    if !has_registration(&repository, &input.path)? {
+    if !has_registration(repository.git2(), &input.path)? {
         return Err(stale());
     }
     let target = input.path.canonicalize().map_err(|_| stale())?;
@@ -412,7 +412,7 @@ pub(in crate::bridge) fn validate(scope: &Scope, input: Selection) -> Result<Val
     if worktree_identity.fingerprint()? != input.expected_worktree_identity {
         return Err(stale());
     }
-    let target_repo = git2::Repository::open(&target).map_err(|_| stale())?;
+    let target_repo = crate::git::RepoHandle::open(&target).map_err(|_| stale())?;
     if target_repo
         .workdir()
         .and_then(|path: &Path| path.canonicalize().ok())
@@ -426,7 +426,7 @@ pub(in crate::bridge) fn validate(scope: &Scope, input: Selection) -> Result<Val
     if !identity.same_common(&target_identity)
         || rechecked_repo_path != repo
         || RepositoryIdentity::read_opened(&repo, &rechecked_repo)? != identity
-        || !has_registration(&rechecked_repo, &input.path)?
+        || !has_registration(rechecked_repo.git2(), &input.path)?
         || input.path.canonicalize().ok().as_ref() != Some(&target)
         || DirectoryIdentity::read(&target)? != worktree_identity
         || RepositoryIdentity::read(&target)? != target_identity

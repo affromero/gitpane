@@ -89,7 +89,7 @@ impl GraphCache {
     pub(crate) fn apply_stats(
         &mut self,
         key: &GraphCacheKey,
-        stat_map: &HashMap<git2::Oid, DiffStat>,
+        stat_map: &HashMap<crate::git::ObjectId, DiffStat>,
     ) {
         if let Some(entry) = self.entries.get_mut(key) {
             for row in &mut entry.cached.rows {
@@ -127,7 +127,7 @@ impl GraphCache {
 /// each frame, so neither is part of the key.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct RowRenderKey {
-    pub(crate) oid: git2::Oid,
+    pub(crate) oid: crate::git::ObjectId,
     pub(crate) theme_generation: u64,
     pub(crate) label_max_len: usize,
     pub(crate) dimmed: bool,

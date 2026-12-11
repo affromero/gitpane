@@ -480,8 +480,8 @@ mod diff_scroll_indicator_tests {
         pointer.is_submodule = true;
         pointer.staged = true;
         pointer.recorded_commits = Some((
-            git2::Oid::from_bytes(&[0xab; 20]).unwrap(),
-            git2::Oid::from_bytes(&[0xcd; 20]).unwrap(),
+            crate::git::ObjectId::from_bytes(&[0xab; 20]).unwrap(),
+            crate::git::ObjectId::from_bytes(&[0xcd; 20]).unwrap(),
         ));
         list.set_files(
             vec![pointer, entry("plain")],
@@ -500,6 +500,18 @@ mod diff_scroll_indicator_tests {
         list.state.select(Some(1));
         terminal.draw(|f| list.draw(f, f.area()).unwrap()).unwrap();
         assert!(!rows(&terminal).join("\n").contains("abababa"));
+
+        // Mixed SHA-256 and SHA-1 OIDs with a shared 40-char prefix must not
+        // panic when finding the diverging prefix length.
+        let mut mixed = entry("mixed-hash");
+        mixed.recorded_commits = Some((
+            crate::git::ObjectId::from_bytes(&[0xab; 32]).unwrap(),
+            crate::git::ObjectId::from_bytes(&[0xab; 20]).unwrap(),
+        ));
+        list.set_files(vec![mixed], "parent", RepoId(PathBuf::from("/parent")));
+        list.state.select(Some(0));
+        terminal.draw(|f| list.draw(f, f.area()).unwrap()).unwrap();
+        assert!(rows(&terminal).join("\n").contains("abababa"));
     }
 
     /// The scroll-indicator column inside the diff pane, top row first.

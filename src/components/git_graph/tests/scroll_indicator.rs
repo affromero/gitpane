@@ -476,7 +476,7 @@ fn a_commit_row_click_at_the_indicator_column_still_selects_the_commit() {
         // A different oid, so clicking this row is a fresh open rather than the
         // no-op a click on the already-open commit is.
         let mut second = mock_row("def5678", "second", "Bob");
-        second.oid = git2::Oid::from_str("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
+        second.oid = crate::git::ObjectId::from_bytes(&[0xbb; 20]).unwrap();
         second
     }]);
     graph.horizontal_layout = true;

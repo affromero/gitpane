@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use crate::config::BranchFilter;
+use crate::git::{ObjectId, RepoHandle};
 
 mod refs;
 mod segments;
@@ -11,6 +12,8 @@ mod segments;
 mod tests;
 #[cfg(test)]
 mod tests_filters;
+#[cfg(test)]
+mod tests_segments;
 
 use refs::{merge_stash_labels, resolve_refs};
 
@@ -120,7 +123,7 @@ pub(crate) struct GraphRow {
     )]
     pub commit_col: usize,
     pub lanes: Vec<LaneSegment>,
-    pub oid: Oid,
+    pub oid: ObjectId,
     pub short_id: String,
     pub message: String,
     pub author: String,
@@ -128,7 +131,7 @@ pub(crate) struct GraphRow {
     pub labels: Vec<BranchLabel>,
     pub is_merge: bool,
     pub horizontal_spans: Vec<(usize, usize, usize)>,
-    pub parent_oids: Vec<Oid>,
+    pub parent_oids: Vec<ObjectId>,
     pub diff_stat: Option<DiffStat>,
     /// If set, this row is a collapsed-branch placeholder: (branch_name, hidden_count).
     pub collapsed: Option<(String, usize)>,
@@ -151,7 +154,7 @@ pub(crate) enum LaneSegment {
 
 #[derive(Clone, Debug)]
 pub(crate) struct GraphBuilder {
-    active_lanes: Vec<Option<Oid>>,
+    active_lanes: Vec<Option<ObjectId>>,
 }
 
 impl GraphBuilder {
@@ -251,7 +254,7 @@ impl GraphBuilder {
         self,
         path: &Path,
         options: &GraphOptions,
-    ) -> color_eyre::Result<(Repository, Vec<String>, Vec<GraphRow>)> {
+    ) -> color_eyre::Result<(RepoHandle, Vec<String>, Vec<GraphRow>)> {
         self.build_inner(path, options, None)
     }
 
@@ -262,7 +265,7 @@ impl GraphBuilder {
         path: &Path,
         options: &GraphOptions,
         allow_worktree: &dyn Fn(&Path) -> bool,
-    ) -> color_eyre::Result<(Repository, Vec<String>, Vec<GraphRow>)> {
+    ) -> color_eyre::Result<(RepoHandle, Vec<String>, Vec<GraphRow>)> {
         self.build_inner(path, options, Some(allow_worktree))
     }
 
@@ -271,7 +274,7 @@ impl GraphBuilder {
         path: &Path,
         options: &GraphOptions,
         allow_worktree: Option<&dyn Fn(&Path) -> bool>,
-    ) -> color_eyre::Result<(Repository, Vec<String>, Vec<GraphRow>)> {
+    ) -> color_eyre::Result<(RepoHandle, Vec<String>, Vec<GraphRow>)> {
         let mut repo = Repository::open(path)?;
         let mut ref_map = resolve_refs(&repo, &options.branch_filter, allow_worktree, false)?;
         let branch_names: Vec<String> = ref_map
@@ -302,7 +305,7 @@ impl GraphBuilder {
                 .collect::<HashSet<_>>()
         });
         if selected_branch_oids.as_ref().is_some_and(HashSet::is_empty) {
-            return Ok((repo, branch_names, Vec::new()));
+            return Ok((RepoHandle::from(repo), branch_names, Vec::new()));
         }
 
         for labels in ref_map.values_mut() {
@@ -343,12 +346,12 @@ impl GraphBuilder {
         let mut rows = Vec::new();
 
         for oid_result in revwalk.take(MAX_COMMITS) {
-            let oid = oid_result?;
-            let commit = repo.find_commit(oid)?;
-
-            let parent_oids: Vec<Oid> = commit.parent_ids().collect();
+            let raw_oid = oid_result?;
+            let commit = repo.find_commit(raw_oid)?;
+            let oid = ObjectId::from(raw_oid);
+            let parent_oids: Vec<ObjectId> = commit.parent_ids().map(ObjectId::from).collect();
             let is_merge = commit.parent_count() > 1;
-            let labels = ref_map.remove(&oid).unwrap_or_default();
+            let labels = ref_map.remove(&raw_oid).unwrap_or_default();
             let (commit_col, lanes, horizontal_spans) = self.process_commit(oid, &parent_oids);
 
             let bytes = oid.as_bytes();
@@ -391,7 +394,7 @@ impl GraphBuilder {
             });
         }
 
-        Ok((repo, branch_names, rows))
+        Ok((RepoHandle::from(repo), branch_names, rows))
     }
 
     /// Branch names available to the filter picker, independent of the active
@@ -415,8 +418,8 @@ impl GraphBuilder {
 
     fn process_commit(
         &mut self,
-        oid: Oid,
-        parent_oids: &[Oid],
+        oid: ObjectId,
+        parent_oids: &[ObjectId],
     ) -> (usize, Vec<LaneSegment>, Vec<(usize, usize, usize)>) {
         // Find which lane this commit occupies
         let commit_col = self

@@ -68,7 +68,7 @@ pub(super) fn query(
 
 pub(super) fn query_opened(
     repo: &Path,
-    common_repo: &git2::Repository,
+    common_repo: &crate::git::RepoHandle,
     scope: &Scope,
     sub_cfg: &SubmoduleConfig,
     include_worktrees: bool,
@@ -101,9 +101,9 @@ pub(super) fn query_opened(
         }
     }
     validate_submodules_opened(scope, repo, common_repo)?;
-    let is_linked_worktree = is_registered_linked_worktree(common_repo, repo)?;
+    let is_linked_worktree = is_registered_linked_worktree(common_repo.git2(), repo)?;
     let common_dir = common_repo
-        .commondir()
+        .common_dir()
         .canonicalize()
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
     let failure = RefCell::new(None);
@@ -186,7 +186,7 @@ pub(super) fn query_opened(
             }
         }
         let symlink_set: HashSet<&Path> = symlinks.iter().copied().collect();
-        let batch = watched_symlinks(common_repo, &symlinks);
+        let batch = watched_symlinks(common_repo.git2(), &symlinks);
         for path in paths {
             let entry = (|| {
                 if let Some(error) = initial_errors.remove(path) {
@@ -200,14 +200,14 @@ pub(super) fn query_opened(
                             BridgeError::new("repository_error", error.to_string())
                         })?;
                         if batch_status.fallback.contains(path) {
-                            watched_file(common_repo, path).map_err(|error| {
+                            watched_file(common_repo.git2(), path).map_err(|error| {
                                 BridgeError::new("repository_error", error.to_string())
                             })?
                         } else {
                             batch_status.files.get(path).cloned().flatten()
                         }
                     } else {
-                        watched_file(common_repo, path).map_err(|error| {
+                        watched_file(common_repo.git2(), path).map_err(|error| {
                             BridgeError::new("repository_error", error.to_string())
                         })?
                     }
@@ -270,7 +270,7 @@ pub(super) fn query_opened(
     let mut incomplete_submodules = Vec::new();
     let mut incomplete_submodules_omitted = 0usize;
     if result.has_submodules {
-        let registrations = submodule_registrations(common_repo)
+        let registrations = submodule_registrations(common_repo.git2())
             .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
         for entry in registrations {
             if !entry.configured_path || entry.configured_index_oid.is_some() {
@@ -331,7 +331,7 @@ pub(super) fn query_opened(
     let (rechecked_path, rechecked_repo) = scope.repository_open(repo)?;
     if rechecked_path != repo
         || RepositoryIdentity::read_opened(repo, &rechecked_repo)? != repo_identity
-        || is_registered_linked_worktree(common_repo, repo)? != is_linked_worktree
+        || is_registered_linked_worktree(common_repo.git2(), repo)? != is_linked_worktree
     {
         return Err(BridgeError::new(
             "stale_target",
@@ -344,10 +344,10 @@ pub(super) fn query_opened(
 fn validate_submodules_opened(
     scope: &Scope,
     repo: &Path,
-    opened: &git2::Repository,
+    opened: &crate::git::RepoHandle,
 ) -> Result<(), BridgeError> {
     scope.validate_status_submodules_opened(repo, opened, |child, child_repo| {
-        validate_initialized_submodule_repo(child_repo).map_err(|error| {
+        validate_initialized_submodule_repo(child_repo.git2()).map_err(|error| {
             BridgeError::new(
                 "repository_error",
                 format!("submodule {}: {error}", child.display()),

@@ -134,7 +134,7 @@ pub(crate) enum Action {
     },
     DiffStatsLoaded {
         generation: u64,
-        stats: Vec<(git2::Oid, DiffStat)>,
+        stats: Vec<(crate::git::ObjectId, DiffStat)>,
     },
     /// Open the graph filter overlay from a graph-row context click.
     OpenGraphFilters,

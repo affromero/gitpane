@@ -40,9 +40,10 @@ impl FileList {
             .and_then(|entry| entry.recorded_commits);
         if let Some((old, new)) = recorded {
             let (old, new) = (old.to_string(), new.to_string());
-            let length = (7..=old.len())
+            let common = old.len().min(new.len());
+            let length = (7.min(common)..=common)
                 .find(|&n| old[..n] != new[..n])
-                .unwrap_or(old.len());
+                .unwrap_or(common);
             let pair = format!("{} → {}", &old[..length], &new[..length]);
             let detail = format!(" Recorded commit: {pair} ");
             block = block.title_bottom(if detail.chars().count() + 2 <= usize::from(area.width) {

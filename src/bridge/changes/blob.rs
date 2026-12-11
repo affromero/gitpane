@@ -185,8 +185,8 @@ pub(in crate::bridge) fn metadata(
     if identity.fingerprint()? != request.expected_repo_identity {
         return Err(stale());
     }
-    let odb = repo.odb().map_err(repository_error)?;
-    let first = match blob_value(&repo, &odb, &request.reference, &request.path, None) {
+    let odb = repo.git2().odb().map_err(repository_error)?;
+    let first = match blob_value(repo.git2(), &odb, &request.reference, &request.path, None) {
         Ok(value) => value,
         Err(error) => {
             // A missing entry must not mask a repository replacement while it was
@@ -200,14 +200,15 @@ pub(in crate::bridge) fn metadata(
             return Err(error);
         }
     };
-    let second =
-        blob_value(&repo, &odb, &request.reference, &request.path, None).map_err(|error| {
+    let second = blob_value(repo.git2(), &odb, &request.reference, &request.path, None).map_err(
+        |error| {
             if error.code == "content_not_found" {
                 stale()
             } else {
                 error
             }
-        })?;
+        },
+    )?;
     let (rechecked_path, rechecked_repo) = scope.repository_open(&request.repo)?;
     if second != first
         || rechecked_path != repo_path
@@ -291,8 +292,8 @@ pub(in crate::bridge) fn metadata_batch(
     if identity.fingerprint()? != request.expected_repo_identity {
         return Err(stale());
     }
-    let first = batch_pass(&repo, &request.items)?;
-    let second = batch_pass(&repo, &request.items)?;
+    let first = batch_pass(repo.git2(), &request.items)?;
+    let second = batch_pass(repo.git2(), &request.items)?;
     let (rechecked_path, rechecked_repo) = scope.repository_open(&request.repo)?;
     if rechecked_path != repo_path
         || RepositoryIdentity::read_opened(&repo_path, &rechecked_repo)? != identity

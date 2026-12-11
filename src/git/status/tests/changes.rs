@@ -26,7 +26,13 @@ fn staged_and_working_gitlink_changes_are_independent() {
             .iter()
             .find(|entry| entry.path == Path::new("my-sub"))
             .unwrap();
-        assert_eq!(pointer.recorded_commits, Some((committed, staged)));
+        assert_eq!(
+            pointer.recorded_commits,
+            Some((
+                crate::git::ObjectId::from(committed),
+                crate::git::ObjectId::from(staged)
+            ))
+        );
         let records = collect_changes(&repo, &SubmoduleConfig::default(), 100).unwrap();
         let records = serde_json::to_value(records).unwrap();
         records

@@ -367,7 +367,13 @@ pub(super) fn collect_change_summary(
                         && old.id() != new.id()
                         && let Some(path) = new.path()
                     {
-                        recorded_commits.insert(path.as_os_str().to_owned(), (old.id(), new.id()));
+                        recorded_commits.insert(
+                            path.as_os_str().to_owned(),
+                            (
+                                crate::git::ObjectId::from(old.id()),
+                                crate::git::ObjectId::from(new.id()),
+                            ),
+                        );
                     }
                 }
                 let delta = entry

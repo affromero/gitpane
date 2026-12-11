@@ -416,7 +416,7 @@ fn process(
                         "Repository changed while collecting worktrees",
                     ));
                 }
-                let mut paths = worktree_plan::external::list(scope, &repository)?;
+                let mut paths = worktree_plan::external::list(scope, repository.git2())?;
                 // Keep a large worktree list from monopolizing the bridge on every poll.
                 // Entries beyond this limit can still be inspected explicitly.
                 const MAX_EXTERNAL_SUMMARIES: usize = 8;

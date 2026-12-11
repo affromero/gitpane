@@ -146,7 +146,7 @@ pub(crate) struct FileEntry {
     /// Checked-out branch of the submodule (or detached). `None` for non
     /// submodule rows and for submodules that could not be opened.
     pub submodule_head: Option<SubmoduleHead>,
-    pub recorded_commits: Option<(git2::Oid, git2::Oid)>,
+    pub recorded_commits: Option<(crate::git::ObjectId, crate::git::ObjectId)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -524,6 +524,11 @@ fn query_status_inner(
 /// remote-tracking refs but no configured remotes fall back to `origin`.
 pub(crate) fn default_branch_name(repo: &Repository) -> Option<String> {
     default_branch_names(repo).map(|(branch, _)| branch)
+}
+
+pub(crate) fn default_branch_name_at_path(repo_path: &Path) -> Option<String> {
+    let repo = Repository::open(repo_path).ok()?;
+    default_branch_name(&repo)
 }
 
 fn default_branch_names(repo: &Repository) -> Option<(String, String)> {

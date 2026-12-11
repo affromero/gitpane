@@ -134,9 +134,8 @@ fn review_base(action: &Action, repo: &Path) -> Result<Option<String>, BridgeErr
             "A review base is not available for this launcher.",
         ));
     }
-    let repository = git2::Repository::open(repo)
-        .map_err(|error| BridgeError::new("git_error", error.to_string()))?;
-    crate::git::commit_files::resolve_review_base(&repository, action.review_base.as_deref())
+    crate::git::commit_files::resolve_review_base_at_path(repo, action.review_base.as_deref())
+        .map_err(|error| BridgeError::new("git_error", error.to_string()))?
         .map(Some)
         .ok_or_else(|| {
             BridgeError::new(
@@ -307,6 +306,14 @@ mod tests {
                 .unwrap_err()
                 .code,
             "invalid_request"
+        );
+        let non_repo = tempfile::tempdir().unwrap();
+        config.review.base = Some("origin/main".into());
+        assert_eq!(
+            make_plan(&actions(&config).remove(1), non_repo.path())
+                .unwrap_err()
+                .code,
+            "git_error"
         );
         #[cfg(unix)]
         {

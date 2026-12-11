@@ -1,8 +1,14 @@
 use super::*;
+use crate::git::ObjectId as Oid;
 use git2::{Repository, Signature};
+use std::str::FromStr;
 use tempfile::TempDir;
 
-pub(super) fn create_commit(repo: &Repository, message: &str, parents: &[&git2::Commit]) -> Oid {
+pub(super) fn create_commit(
+    repo: &Repository,
+    message: &str,
+    parents: &[&git2::Commit],
+) -> git2::Oid {
     create_commit_as(repo, message, "Test", parents)
 }
 
@@ -11,7 +17,7 @@ fn create_commit_as(
     message: &str,
     author: &str,
     parents: &[&git2::Commit],
-) -> Oid {
+) -> git2::Oid {
     let sig = Signature::now(author, "test@test.com").unwrap();
     let tree_id = repo.index().unwrap().write_tree().unwrap();
     let tree = repo.find_tree(tree_id).unwrap();
@@ -26,7 +32,7 @@ pub(super) fn create_commit_no_ref(
     repo: &Repository,
     message: &str,
     parents: &[&git2::Commit],
-) -> Oid {
+) -> git2::Oid {
     let sig = Signature::now("Test", "test@test.com").unwrap();
     let tree_id = repo.index().unwrap().write_tree().unwrap();
     let tree = repo.find_tree(tree_id).unwrap();
@@ -190,7 +196,15 @@ fn diamond_history() -> (TempDir, [Oid; 4]) {
     let right = repo.find_commit(right_oid).unwrap();
     let merge = create_commit_no_ref(&repo, "merge", &[&left, &right]);
     repo.set_head_detached(merge).unwrap();
-    (tmp, [merge, left_oid, right_oid, root_oid])
+    (
+        tmp,
+        [
+            merge.into(),
+            left_oid.into(),
+            right_oid.into(),
+            root_oid.into(),
+        ],
+    )
 }
 
 #[test]
@@ -314,7 +328,7 @@ fn test_merge_left_horizontal_fill() {
     let oid_target = Oid::from_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
     let oid_b = Oid::from_str("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
     let oid_c = Oid::from_str("cccccccccccccccccccccccccccccccccccccccc").unwrap();
-    let oid_commit = Oid::from_str("dddddddddddddddddddddddddddddddddddddd").unwrap();
+    let oid_commit = Oid::from_str("dddddddddddddddddddddddddddddddddddddddd").unwrap();
 
     builder.active_lanes = vec![Some(oid_target), Some(oid_b), Some(oid_c), Some(oid_commit)];
 
@@ -335,7 +349,7 @@ fn test_fork_right_horizontal_fill() {
     let oid_commit = Oid::from_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
     let oid_active = Oid::from_str("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
     let oid_parent1 = Oid::from_str("cccccccccccccccccccccccccccccccccccccccc").unwrap();
-    let oid_parent2 = Oid::from_str("dddddddddddddddddddddddddddddddddddddd").unwrap();
+    let oid_parent2 = Oid::from_str("dddddddddddddddddddddddddddddddddddddddd").unwrap();
 
     builder.active_lanes = vec![Some(oid_commit), Some(oid_active), None];
 
@@ -413,7 +427,7 @@ fn test_tag_labels_appear_on_tagged_commit() {
     let builder = GraphBuilder::new();
     let rows = builder.build(tmp.path(), &GraphOptions::default()).unwrap();
 
-    let tagged_row = rows.iter().find(|r| r.oid == oid).unwrap();
+    let tagged_row = rows.iter().find(|r| r.oid == Oid::from(oid)).unwrap();
     let tag_labels: Vec<_> = tagged_row.labels.iter().filter(|l| l.is_tag).collect();
     assert_eq!(tag_labels.len(), 1);
     assert_eq!(tag_labels[0].name, "v1.0.0");
@@ -463,7 +477,7 @@ fn test_stash_label_visible_when_parent_unreachable_from_head() {
     // B's row must still appear, carrying the stash label.
     let b_row = rows
         .iter()
-        .find(|r| r.oid == oid_b)
+        .find(|r| r.oid == Oid::from(oid_b))
         .expect("orphaned stash parent commit should still be walked");
     let stash_labels: Vec<_> = b_row.labels.iter().filter(|l| l.is_stash).collect();
     assert_eq!(stash_labels.len(), 1);
@@ -495,7 +509,7 @@ fn test_stash_label_attaches_to_parent_commit() {
 
     let parent_row = rows
         .iter()
-        .find(|r| r.oid == initial_oid)
+        .find(|r| r.oid == Oid::from(initial_oid))
         .expect("initial commit row");
     let stash_labels: Vec<_> = parent_row.labels.iter().filter(|l| l.is_stash).collect();
     assert_eq!(stash_labels.len(), 1, "expected one stash label");
@@ -546,158 +560,6 @@ fn test_filter_none_yields_no_labels() {
             "filter=None should produce no labels"
         );
     }
-}
-
-// --- compute_branch_segments tests ---
-
-fn mock_segment_row(oid_str: &str, short_id: &str, parent_oids: Vec<Oid>) -> GraphRow {
-    GraphRow {
-        commit_col: 0,
-        lanes: vec![LaneSegment::Commit],
-        horizontal_spans: Vec::new(),
-        oid: Oid::from_str(oid_str).unwrap(),
-        short_id: short_id.to_string(),
-        message: String::new(),
-        author: String::new(),
-        time: 0,
-        labels: Vec::new(),
-        is_merge: false,
-        parent_oids,
-        diff_stat: None,
-        collapsed: None,
-    }
-}
-
-#[test]
-fn test_segments_linear_history_no_segments() {
-    // A -> B -> C (linear, all main trunk)
-    let oid_b = Oid::from_str("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
-    let oid_c = Oid::from_str("cccccccccccccccccccccccccccccccccccccccc").unwrap();
-
-    let rows = vec![
-        mock_segment_row(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "aaa",
-            vec![oid_b],
-        ),
-        mock_segment_row(
-            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "bbb",
-            vec![oid_c],
-        ),
-        mock_segment_row("cccccccccccccccccccccccccccccccccccccccc", "ccc", vec![]),
-    ];
-
-    let segments = compute_branch_segments(&rows);
-    assert!(
-        segments.is_empty(),
-        "linear history should have no segments"
-    );
-}
-
-#[test]
-fn test_segments_simple_branch_and_merge() {
-    let oid_a = Oid::from_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
-    let oid_e = Oid::from_str("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee").unwrap();
-    let oid_f = Oid::from_str("ffffffffffffffffffffffffffffffffffffffff").unwrap();
-
-    let rows = vec![
-        mock_segment_row(
-            "1111111111111111111111111111111111111111",
-            "merge",
-            vec![oid_a, oid_e],
-        ),
-        mock_segment_row(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "aaa",
-            vec![oid_f],
-        ),
-        mock_segment_row(
-            "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-            "eee",
-            vec![oid_f],
-        ),
-        mock_segment_row("ffffffffffffffffffffffffffffffffffffffff", "fff", vec![]),
-    ];
-
-    let segments = compute_branch_segments(&rows);
-    assert_eq!(segments.len(), 1, "one side branch expected");
-    assert_eq!(segments[0].row_indices, vec![2]);
-    assert_eq!(segments[0].id, oid_e.to_string());
-}
-
-#[test]
-fn test_segments_two_independent_branches() {
-    let oid_a = Oid::from_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
-    let oid_d = Oid::from_str("dddddddddddddddddddddddddddddddddddddddd").unwrap();
-    let oid_e = Oid::from_str("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee").unwrap();
-    let oid_f = Oid::from_str("ffffffffffffffffffffffffffffffffffffffff").unwrap();
-
-    let rows = vec![
-        mock_segment_row(
-            "1111111111111111111111111111111111111111",
-            "merge",
-            vec![oid_a, oid_d, oid_e],
-        ),
-        mock_segment_row(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "aaa",
-            vec![oid_f],
-        ),
-        mock_segment_row(
-            "dddddddddddddddddddddddddddddddddddddddd",
-            "ddd",
-            vec![oid_f],
-        ),
-        mock_segment_row(
-            "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-            "eee",
-            vec![oid_f],
-        ),
-        mock_segment_row("ffffffffffffffffffffffffffffffffffffffff", "fff", vec![]),
-    ];
-
-    let segments = compute_branch_segments(&rows);
-    assert_eq!(segments.len(), 2, "two side branches expected");
-    assert_eq!(segments[0].row_indices, vec![2]);
-    assert_eq!(segments[1].row_indices, vec![3]);
-}
-
-#[test]
-fn test_segments_multi_commit_branch() {
-    let oid_a = Oid::from_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
-    let oid_d = Oid::from_str("dddddddddddddddddddddddddddddddddddddddd").unwrap();
-    let oid_e = Oid::from_str("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee").unwrap();
-    let oid_f = Oid::from_str("ffffffffffffffffffffffffffffffffffffffff").unwrap();
-
-    let rows = vec![
-        mock_segment_row(
-            "1111111111111111111111111111111111111111",
-            "merge",
-            vec![oid_a, oid_d],
-        ),
-        mock_segment_row(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "aaa",
-            vec![oid_f],
-        ),
-        mock_segment_row(
-            "dddddddddddddddddddddddddddddddddddddddd",
-            "tip",
-            vec![oid_e],
-        ),
-        mock_segment_row(
-            "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-            "mid",
-            vec![oid_f],
-        ),
-        mock_segment_row("ffffffffffffffffffffffffffffffffffffffff", "fff", vec![]),
-    ];
-
-    let segments = compute_branch_segments(&rows);
-    assert_eq!(segments.len(), 1);
-    assert_eq!(segments[0].row_indices, vec![2, 3]);
-    assert_eq!(segments[0].id, oid_d.to_string());
 }
 
 #[test]

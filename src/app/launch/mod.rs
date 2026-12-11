@@ -582,11 +582,12 @@ impl App {
     /// is explicit `[review] base`, else the repo's resolved default branch — no
     /// silent fallback, a doomed `git diff origin/HEAD...HEAD` errors clearly.
     pub(super) fn launch_review(&mut self, path: std::path::PathBuf, tui: &mut Tui) -> Result<()> {
-        let base = self.config.review.base.clone().or_else(|| {
-            git2::Repository::open(&path)
-                .ok()
-                .and_then(|r| crate::git::status::default_branch_name(&r))
-        });
+        let base = self
+            .config
+            .review
+            .base
+            .clone()
+            .or_else(|| crate::git::status::default_branch_name_at_path(&path));
         let Some(base) = base else {
             self.action_tx.send(Action::Error(
                 "no base branch resolved; set [review] base in config".into(),

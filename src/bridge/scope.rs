@@ -287,8 +287,8 @@ impl Scope {
     pub(super) fn validate_status_submodules_opened(
         &self,
         root: &Path,
-        root_repo: &git2::Repository,
-        visit: impl FnMut(&Path, &git2::Repository) -> Result<(), BridgeError>,
+        root_repo: &crate::git::RepoHandle,
+        visit: impl FnMut(&Path, &crate::git::RepoHandle) -> Result<(), BridgeError>,
     ) -> Result<(), BridgeError> {
         self.submodule_repositories_inner(root, Some(root_repo), true, visit)
             .map(|_| ())
@@ -302,9 +302,9 @@ impl Scope {
     fn submodule_repositories_inner(
         &self,
         path: &Path,
-        opened_root: Option<&git2::Repository>,
+        opened_root: Option<&crate::git::RepoHandle>,
         status: bool,
-        mut visit: impl FnMut(&Path, &git2::Repository) -> Result<(), BridgeError>,
+        mut visit: impl FnMut(&Path, &crate::git::RepoHandle) -> Result<(), BridgeError>,
     ) -> Result<Vec<PathBuf>, BridgeError> {
         const MAX_REPOSITORIES: usize = 1024;
         const MAX_DEPTH: usize = 32;
@@ -318,19 +318,19 @@ impl Scope {
             }
         };
         let mut seen = HashSet::from([root.clone()]);
-        let mut pending: Vec<(PathBuf, git2::Repository, usize)> = Vec::new();
+        let mut pending: Vec<(PathBuf, crate::git::RepoHandle, usize)> = Vec::new();
         let mut descendants = Vec::new();
         let mut inspect_parent = |parent: &Path,
-                                  repo: &git2::Repository,
+                                  repo: &crate::git::RepoHandle,
                                   depth: usize,
                                   seen: &mut HashSet<PathBuf>,
                                   descendants: &mut Vec<PathBuf>,
-                                  pending: &mut Vec<(PathBuf, git2::Repository, usize)>|
+                                  pending: &mut Vec<(PathBuf, crate::git::RepoHandle, usize)>|
          -> Result<(), BridgeError> {
             self.validate_modules_file(parent)?;
             // Authorize conservative candidate locations, including conflict
             // stages, before a status caller can inspect any checkouts.
-            for relative in crate::git::status::submodule_candidate_paths(repo)
+            for relative in crate::git::status::submodule_candidate_paths(repo.git2())
                 .map_err(|error| BridgeError::new("repository_error", error.to_string()))?
             {
                 if relative.as_os_str().is_empty()
@@ -360,7 +360,7 @@ impl Scope {
                     ));
                 }
             }
-            let submodules = crate::git::status::submodule_registrations(repo)
+            let submodules = crate::git::status::submodule_registrations(repo.git2())
                 .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
             for submodule in submodules {
                 let relative = &submodule.path;
@@ -457,7 +457,7 @@ impl Scope {
     pub(super) fn repository_open(
         &self,
         path: &Path,
-    ) -> Result<(PathBuf, git2::Repository), BridgeError> {
+    ) -> Result<(PathBuf, crate::git::RepoHandle), BridgeError> {
         if !path.is_absolute() {
             return Err(BridgeError::new(
                 "invalid_request",
@@ -476,7 +476,7 @@ impl Scope {
                 "repository is outside the current workspace",
             ));
         }
-        let repo = git2::Repository::open(&canonical).map_err(|error| {
+        let repo = crate::git::RepoHandle::open(&canonical).map_err(|error| {
             BridgeError::new(
                 "repository_error",
                 format!("cannot open repository: {error}"),

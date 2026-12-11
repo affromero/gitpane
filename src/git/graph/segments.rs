@@ -1,4 +1,4 @@
-use git2::Oid;
+use crate::git::ObjectId;
 use std::collections::{HashMap, HashSet};
 
 use super::GraphRow;
@@ -47,7 +47,7 @@ pub(crate) fn compute_branch_segments(rows: &[GraphRow]) -> Vec<BranchSegment> {
         return Vec::new();
     }
 
-    let oid_to_idx: HashMap<Oid, usize> =
+    let oid_to_idx: HashMap<ObjectId, usize> =
         rows.iter().enumerate().map(|(i, r)| (r.oid, i)).collect();
 
     // Mark main trunk: walk first-parent chain from row 0

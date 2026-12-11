@@ -1,5 +1,6 @@
 use super::super::*;
 use crate::components::Component;
+use crate::git::ObjectId;
 use git2::{Oid, Repository, Signature};
 use ratatui::{Terminal, backend::TestBackend};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -36,7 +37,7 @@ async fn next_rows(rx: &mut UnboundedReceiver<Action>) -> (u64, Vec<GraphRow>) {
 
 fn row(id: u8, message: &str) -> GraphRow {
     let mut row = super::tests::mock_row("abcdef0", message, "Alice");
-    row.oid = Oid::from_bytes(&[id; 20]).unwrap();
+    row.oid = ObjectId::from_bytes(&[id; 20]).unwrap();
     row
 }
 

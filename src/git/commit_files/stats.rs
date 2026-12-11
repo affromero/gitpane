@@ -5,6 +5,7 @@ use std::path::Path;
 use git2::{DiffOptions, ObjectType, Odb, Oid, Repository, Tree, TreeEntry};
 
 use crate::git::graph::DiffStat;
+use crate::git::{ObjectId, RepoHandle};
 
 /// Blobs larger than this threshold are treated as binary for graph statistics
 /// without inflating their content from the object database.
@@ -19,9 +20,9 @@ const TREE_CACHE_MAX_ENTRIES: usize = 50_000;
 /// Compute diff stats (additions/deletions) for a batch of commits.
 pub(crate) fn batch_diff_stats(
     path: &Path,
-    oids: &[Oid],
-) -> color_eyre::Result<Vec<(Oid, DiffStat)>> {
-    let repo = Repository::open(path)?;
+    oids: &[ObjectId],
+) -> color_eyre::Result<Vec<(ObjectId, DiffStat)>> {
+    let repo = RepoHandle::open(path)?;
     batch_diff_stats_with_repo(&repo, oids, || false)
 }
 
@@ -37,19 +38,19 @@ pub(crate) fn batch_diff_stats(
 /// Skips shallow-clone boundary commits whose parent commit object is absent,
 /// while propagating corrupt-tree, corrupt-blob, and diff errors.
 pub(crate) fn batch_diff_stats_with_repo(
-    repo: &Repository,
-    oids: &[Oid],
+    repo: &RepoHandle,
+    oids: &[ObjectId],
     should_cancel: impl Fn() -> bool,
-) -> color_eyre::Result<Vec<(Oid, DiffStat)>> {
-    batch_diff_stats_with_limit(repo, oids, MAX_STAT_BLOB_BYTES, should_cancel)
+) -> color_eyre::Result<Vec<(ObjectId, DiffStat)>> {
+    batch_diff_stats_with_limit(repo.git2(), oids, MAX_STAT_BLOB_BYTES, should_cancel)
 }
 
 fn batch_diff_stats_with_limit(
     repo: &Repository,
-    oids: &[Oid],
+    oids: &[ObjectId],
     max_blob_bytes: usize,
     should_cancel: impl Fn() -> bool,
-) -> color_eyre::Result<Vec<(Oid, DiffStat)>> {
+) -> color_eyre::Result<Vec<(ObjectId, DiffStat)>> {
     let odb = repo.odb()?;
     let mut ctx = StatContext::new(repo, &odb, max_blob_bytes, &should_cancel);
     let mut results = Vec::with_capacity(oids.len());
@@ -57,7 +58,7 @@ fn batch_diff_stats_with_limit(
         if should_cancel() {
             break;
         }
-        let commit = repo.find_commit(oid)?;
+        let commit = repo.find_commit(oid.to_git2()?)?;
         let new_tree_id = commit.tree_id();
         let old_tree_id = if commit.parent_count() == 0 {
             None
@@ -631,9 +632,9 @@ mod tests {
         let tree2 = build_tree(&repo, &[(b"file.txt", blob2, 0o100644)]);
         let oid2 = commit_tree_oid(&repo, Some(first_oid), tree2, "Add lines");
 
-        let stats = batch_diff_stats(tmp.path(), &[oid2]).unwrap();
+        let stats = batch_diff_stats(tmp.path(), &[oid2.into()]).unwrap();
         assert_eq!(stats.len(), 1);
-        assert_eq!(stats[0].0, oid2);
+        assert_eq!(stats[0].0, ObjectId::from(oid2));
         assert_eq!(stats[0].1.additions, 2);
         assert_eq!(stats[0].1.deletions, 0);
     }
@@ -642,9 +643,9 @@ mod tests {
     fn test_batch_diff_stats_root_commit() {
         let (tmp, _repo, oid) = create_repo_with_file("root.txt", "content\n");
 
-        let stats = batch_diff_stats(tmp.path(), &[oid]).unwrap();
+        let stats = batch_diff_stats(tmp.path(), &[oid.into()]).unwrap();
         assert_eq!(stats.len(), 1);
-        assert_eq!(stats[0].0, oid);
+        assert_eq!(stats[0].0, ObjectId::from(oid));
         assert_eq!(stats[0].1.additions, 1);
         assert_eq!(stats[0].1.deletions, 0);
     }
@@ -663,9 +664,9 @@ mod tests {
         let loose = repo.path().join("objects").join(&hex[..2]).join(&hex[2..]);
         fs::remove_file(&loose).unwrap();
 
-        let stats = batch_diff_stats(tmp.path(), &[oid3, oid2]).unwrap();
+        let stats = batch_diff_stats(tmp.path(), &[oid3.into(), oid2.into()]).unwrap();
         assert_eq!(stats.len(), 1);
-        assert_eq!(stats[0].0, oid3);
+        assert_eq!(stats[0].0, ObjectId::from(oid3));
         assert_eq!(stats[0].1.additions, 1);
         assert_eq!(stats[0].1.deletions, 0);
     }
@@ -700,7 +701,8 @@ mod tests {
         let loose = repo.path().join("objects").join(&hex[..2]).join(&hex[2..]);
         fs::remove_file(&loose).unwrap();
 
-        let stats = batch_diff_stats_with_repo(&repo, &[c2], || false).unwrap();
+        let stats = batch_diff_stats_with_limit(&repo, &[c2.into()], MAX_STAT_BLOB_BYTES, || false)
+            .unwrap();
         assert_eq!(stats.len(), 1);
         assert_eq!(stats[0].1.additions, 1);
         assert_eq!(stats[0].1.deletions, 0);
@@ -732,7 +734,8 @@ mod tests {
         let c1 = commit_tree_oid(&repo, None, tree1, "c1");
         let c2 = commit_tree_oid(&repo, Some(c1), tree2, "replace file with dir");
 
-        let stats = batch_diff_stats_with_repo(&repo, &[c2], || false).unwrap();
+        let stats = batch_diff_stats_with_limit(&repo, &[c2.into()], MAX_STAT_BLOB_BYTES, || false)
+            .unwrap();
         assert_eq!(stats[0].1.additions, 3);
         assert_eq!(stats[0].1.deletions, 2);
     }
@@ -750,7 +753,13 @@ mod tests {
         let c3 = commit_tree_oid(&repo, Some(c2), tree3, "symlink to exec file");
         let c4 = commit_tree_oid(&repo, Some(c3), tree4, "chmod only");
 
-        let stats = batch_diff_stats_with_repo(&repo, &[c2, c3, c4], || false).unwrap();
+        let stats = batch_diff_stats_with_limit(
+            &repo,
+            &[c2.into(), c3.into(), c4.into()],
+            MAX_STAT_BLOB_BYTES,
+            || false,
+        )
+        .unwrap();
         assert_eq!((stats[0].1.additions, stats[0].1.deletions), (1, 1));
         assert_eq!((stats[1].1.additions, stats[1].1.deletions), (1, 1));
         assert_eq!((stats[2].1.additions, stats[2].1.deletions), (0, 0));
@@ -784,7 +793,7 @@ mod tests {
         let c2 = commit_tree_oid(&repo, Some(c1), t2, "c2");
 
         // Cap at 128 bytes so `big` (256 bytes) is skipped by header size check.
-        let stats = batch_diff_stats_with_limit(&repo, &[c2], 128, || false).unwrap();
+        let stats = batch_diff_stats_with_limit(&repo, &[c2.into()], 128, || false).unwrap();
         assert_eq!((stats[0].1.additions, stats[0].1.deletions), (0, 0));
     }
 
@@ -802,7 +811,13 @@ mod tests {
         let c3 = commit_tree_oid(&repo, Some(c2), t3, "gitlink to file");
         let c4 = commit_tree_oid(&repo, Some(c3), t4, "file to gitlink");
 
-        let stats = batch_diff_stats_with_repo(&repo, &[c1, c2, c3, c4], || false).unwrap();
+        let stats = batch_diff_stats_with_limit(
+            &repo,
+            &[c1.into(), c2.into(), c3.into(), c4.into()],
+            MAX_STAT_BLOB_BYTES,
+            || false,
+        )
+        .unwrap();
         assert_eq!((stats[0].1.additions, stats[0].1.deletions), (0, 0));
         assert_eq!((stats[1].1.additions, stats[1].1.deletions), (0, 0));
         assert_eq!((stats[2].1.additions, stats[2].1.deletions), (2, 0));
@@ -825,7 +840,9 @@ mod tests {
             .unwrap();
         let commit = commit_tree_oid(&repo, None, corrupt_tree_oid, "corrupt");
 
-        let err = batch_diff_stats_with_repo(&repo, &[commit], || false).unwrap_err();
+        let err =
+            batch_diff_stats_with_limit(&repo, &[commit.into()], MAX_STAT_BLOB_BYTES, || false)
+                .unwrap_err();
         assert!(
             err.to_string().contains("expected blob object"),
             "unexpected error: {err}"
@@ -843,7 +860,8 @@ mod tests {
         let c1 = commit_tree_oid(&repo, None, t1, "c1");
         let c2 = commit_tree_oid(&repo, Some(c1), t2, "c2");
 
-        let stats = batch_diff_stats_with_repo(&repo, &[c2], || false).unwrap();
+        let stats = batch_diff_stats_with_limit(&repo, &[c2.into()], MAX_STAT_BLOB_BYTES, || false)
+            .unwrap();
         assert_eq!((stats[0].1.additions, stats[0].1.deletions), (1, 0));
     }
 
@@ -858,7 +876,7 @@ mod tests {
         let c2 = commit_tree_oid(&repo, Some(c1), t2, "c2");
 
         let checks = Cell::new(0usize);
-        let stats = batch_diff_stats_with_repo(&repo, &[c2], || {
+        let stats = batch_diff_stats_with_limit(&repo, &[c2.into()], MAX_STAT_BLOB_BYTES, || {
             let n = checks.get() + 1;
             checks.set(n);
             n >= 4
@@ -903,7 +921,8 @@ mod tests {
         let c1 = commit_tree_oid(&repo, None, t1, "c1");
         let c2 = commit_tree_oid(&repo, Some(c1), t2, "c2");
 
-        let stats = batch_diff_stats_with_repo(&repo, &[c2], || false).unwrap();
+        let stats = batch_diff_stats_with_limit(&repo, &[c2.into()], MAX_STAT_BLOB_BYTES, || false)
+            .unwrap();
         assert_eq!((stats[0].1.additions, stats[0].1.deletions), (1, 0));
     }
 
@@ -939,7 +958,9 @@ mod tests {
             .stats()
             .unwrap();
 
-        let stats = batch_diff_stats_with_repo(&repo, &[commit2], || false).unwrap();
+        let stats =
+            batch_diff_stats_with_limit(&repo, &[commit2.into()], MAX_STAT_BLOB_BYTES, || false)
+                .unwrap();
         assert_eq!(stats[0].1.additions, expected.insertions());
         assert_eq!(stats[0].1.deletions, expected.deletions());
         assert_eq!((stats[0].1.additions, stats[0].1.deletions), (5, 3));

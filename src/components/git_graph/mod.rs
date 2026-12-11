@@ -361,7 +361,7 @@ impl GitGraph {
                         generation: load_gen,
                         branches,
                     });
-                    let oids: Vec<git2::Oid> = rows.iter().map(|r| r.oid).collect();
+                    let oids: Vec<crate::git::ObjectId> = rows.iter().map(|r| r.oid).collect();
                     let _ = tx.send(Action::GraphLoaded {
                         generation: load_gen,
                         rows,
@@ -469,7 +469,10 @@ impl GitGraph {
             .map(|row| row.oid);
         // Carry forward diff_stats from previous all_rows to avoid blink on refresh
         if !self.all_rows.is_empty() {
-            let old_stats: std::collections::HashMap<git2::Oid, crate::git::graph::DiffStat> = self
+            let old_stats: std::collections::HashMap<
+                crate::git::ObjectId,
+                crate::git::graph::DiffStat,
+            > = self
                 .all_rows
                 .iter()
                 .filter_map(|r| r.diff_stat.clone().map(|s| (r.oid, s)))
@@ -519,7 +522,10 @@ impl GitGraph {
         self.filter_branches.extend(branches);
     }
 
-    pub fn set_diff_stats(&mut self, stats: Vec<(git2::Oid, crate::git::graph::DiffStat)>) {
+    pub fn set_diff_stats(
+        &mut self,
+        stats: Vec<(crate::git::ObjectId, crate::git::graph::DiffStat)>,
+    ) {
         let stat_map: std::collections::HashMap<_, _> = stats.into_iter().collect();
         for row in &mut self.all_rows {
             if let Some(stat) = stat_map.get(&row.oid) {
@@ -806,7 +812,7 @@ impl GitGraph {
         self.restore_selection(selected_oid, selected);
     }
 
-    fn restore_selection(&mut self, oid: Option<git2::Oid>, previous: Option<usize>) {
+    fn restore_selection(&mut self, oid: Option<crate::git::ObjectId>, previous: Option<usize>) {
         let rows = self.display_rows();
         let selected = oid
             .and_then(|oid| rows.iter().position(|row| row.oid == oid))

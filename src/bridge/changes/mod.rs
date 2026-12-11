@@ -151,18 +151,18 @@ impl RepositoryIdentity {
     }
 
     pub(super) fn read(repo: &Path) -> Result<Self, BridgeError> {
-        let repository = git2::Repository::open(repo).map_err(repository_error)?;
+        let repository = crate::git::RepoHandle::open(repo).map_err(repository_error)?;
         Self::read_opened(repo, &repository)
     }
 
     pub(super) fn read_opened(
         repo: &Path,
-        repository: &git2::Repository,
+        repository: &crate::git::RepoHandle,
     ) -> Result<Self, BridgeError> {
         Ok(Self {
             worktree: DirectoryIdentity::read(repo)?,
-            gitdir: DirectoryIdentity::read(repository.path())?,
-            common: DirectoryIdentity::read(repository.commondir())?,
+            gitdir: DirectoryIdentity::read(repository.git_dir())?,
+            common: DirectoryIdentity::read(repository.common_dir())?,
         })
     }
 }
@@ -431,7 +431,8 @@ impl Snapshots {
         let (repo, repository) = scope.repository_open(&input.repo)?;
         scope.validate_status_submodules_opened(&repo, &repository, |_, _| Ok(()))?;
         let identity = RepositoryIdentity::read_opened(&repo, &repository)?;
-        let changes = collect_changes(&repository, sub_cfg, MAX_RECORDS).map_err(change_error)?;
+        let changes =
+            collect_changes(repository.git2(), sub_cfg, MAX_RECORDS).map_err(change_error)?;
         let (rechecked_path, rechecked_repo) = scope.repository_open(&input.repo)?;
         if rechecked_path != repo
             || RepositoryIdentity::read_opened(&repo, &rechecked_repo)? != identity

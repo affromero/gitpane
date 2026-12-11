@@ -192,6 +192,16 @@ pub(crate) fn resolve_review_base(
         .or_else(|| crate::git::status::default_branch_name(repo))
 }
 
+/// Open `repo_path` and resolve its review base, propagating open errors separately
+/// from an unresolved default branch (`Ok(None)`).
+pub(crate) fn resolve_review_base_at_path(
+    repo_path: &Path,
+    configured_base: Option<&str>,
+) -> Result<Option<String>, git2::Error> {
+    let repo = Repository::open(repo_path)?;
+    Ok(resolve_review_base(&repo, configured_base))
+}
+
 /// Compare committed HEAD against the merge base with the configured review base.
 pub(crate) fn list_review_files(
     path: &Path,
