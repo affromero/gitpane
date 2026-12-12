@@ -1,54 +1,45 @@
 use super::super::*;
 use super::test_support::*;
-use git2::Repository;
+use crate::git::ObjectId;
+use crate::git::test_fixture::{TestRepo, set_config_file};
+use gix::bstr::BString;
+use gix::index::entry::Mode;
+use gix::objs::tree::EntryKind;
 use std::{fs, path::Path};
 
 #[test]
 fn relative_dot_submodule_paths_remain_readable() {
     let (tmp, _source, _child) = init_repo_with_submodule();
-    let mut modules = git2::Config::open(&tmp.path().join(".gitmodules")).unwrap();
-    modules
-        .set_str("submodule.my-sub.path", "./my-sub")
-        .unwrap();
-    let repo = Repository::open(tmp.path()).unwrap();
-    assert!(repo.statuses(None).is_ok());
+    set_config_file(
+        &tmp.path().join(".gitmodules"),
+        "submodule",
+        Some("my-sub"),
+        "path",
+        "./my-sub",
+    );
     query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
 }
 
 #[test]
 fn metadata_registrations_keep_head_index_and_conflict_stages_distinct() {
     let (tmp, _source, _child) = init_repo_with_submodule();
-    let repo = Repository::open(tmp.path()).unwrap();
-    let original = repo
-        .index()
-        .unwrap()
-        .get_path(Path::new("my-sub"), 0)
-        .unwrap()
-        .id;
+    let repo = TestRepo::open(tmp.path());
+    let original = repo.index_entry_oid("my-sub", 0).unwrap();
     let staged = add_unpushed_commit_in_sub(tmp.path(), "my-sub");
     stage_submodule_pointer(tmp.path(), "my-sub");
-    let mut index = repo.index().unwrap();
-    index.read(true).unwrap();
-    let mut link = index.get_path(Path::new("my-sub"), 0).unwrap();
-    link.path = b"index-only".to_vec();
-    index.add(&link).unwrap();
-    index.write().unwrap();
+    repo.stage_entry("index-only", Mode::COMMIT, staged, 0);
     let gix_repo = crate::git::open_gix(tmp.path()).unwrap();
     let registrations = super::submodule::submodule_registrations(&gix_repo).unwrap();
     let module = registrations
         .iter()
         .find(|module| module.path == Path::new("my-sub"))
         .unwrap();
-    assert_eq!(module.head_oid, Some(crate::git::ObjectId::from(original)));
-    assert_eq!(module.index_oid, Some(crate::git::ObjectId::from(staged)));
-    index.remove_path(Path::new("my-sub")).unwrap();
-    link.path = b"conflict-only".to_vec();
-    for stage in [1, 2, 3] {
-        link.flags = (link.flags & !0x3000) | (stage << 12);
-        index.add(&link).unwrap();
+    assert_eq!(module.head_oid, Some(original));
+    assert_eq!(module.index_oid, Some(staged));
+    repo.remove_from_index("my-sub");
+    for stage in [1u8, 2, 3] {
+        repo.stage_entry("conflict-only", Mode::COMMIT, staged, stage);
     }
-    index.write().unwrap();
-    let fresh = Repository::open(tmp.path()).unwrap();
     let gix_fresh = crate::git::open_gix(tmp.path()).unwrap();
     let registrations = super::submodule::submodule_registrations(&gix_fresh).unwrap();
     assert!(
@@ -56,31 +47,18 @@ fn metadata_registrations_keep_head_index_and_conflict_stages_distinct() {
             .iter()
             .any(|module| module.path == Path::new("conflict-only"))
     );
-    assert!(
-        !fresh
-            .submodules()
-            .unwrap()
-            .iter()
-            .any(|module| module.path() == Path::new("conflict-only"))
-    );
     let head_only = registrations
         .iter()
         .find(|module| module.path == Path::new("my-sub"))
         .unwrap();
-    assert_eq!(
-        head_only.head_oid,
-        Some(crate::git::ObjectId::from(original))
-    );
+    assert_eq!(head_only.head_oid, Some(original));
     assert_eq!(head_only.index_oid, None);
     let index_only = registrations
         .iter()
         .find(|module| module.path == Path::new("index-only"))
         .unwrap();
     assert_eq!(index_only.head_oid, None);
-    assert_eq!(
-        index_only.index_oid,
-        Some(crate::git::ObjectId::from(staged))
-    );
+    assert_eq!(index_only.index_oid, Some(staged));
 }
 
 #[test]
@@ -95,9 +73,7 @@ fn invalid_or_unregistered_submodule_settings_remain_errors() {
     ] {
         let (tmp, _source, _child) = init_repo_with_submodule();
         fs::write(tmp.path().join(".gitmodules"), config).unwrap();
-        let repo = Repository::open(tmp.path()).unwrap();
         let gix_repo = crate::git::open_gix(tmp.path()).unwrap();
-        assert!(repo.submodules().is_err(), "{config}");
         assert!(
             super::submodule::submodule_registrations(&gix_repo).is_err(),
             "{config}"
@@ -105,29 +81,79 @@ fn invalid_or_unregistered_submodule_settings_remain_errors() {
     }
 }
 
+/// Expected registration rows: (name, path, ignore, has HEAD gitlink, has index gitlink).
+type Row = (
+    &'static str,
+    &'static str,
+    super::super::submodule::SubmoduleIgnore,
+    bool,
+    bool,
+);
+
 #[test]
-fn metadata_registrations_match_libgit2_without_inspecting_checkouts() {
+fn metadata_registrations_parse_gitmodules_variants_without_inspecting_checkouts() {
+    use super::super::submodule::SubmoduleIgnore::{All, Dirty, None as Unset, Untracked};
+
+    // Values match libgit2's `Repository::submodules()` for the same inputs.
     for ignore_case in [false, true] {
-        for config in [
-            None,
-            Some(""),
-            Some("[submodule \"my-sub\"]\nurl = source\n"),
-            Some("[submodule \"alias.with.dots\"]\npath = my-sub\nignore = untracked\n"),
-            Some("[submodule \"my-sub\"]\npath = -option\nunknown = value\n"),
-            Some("[submodule \"url-only\"]\nurl = source\n"),
-            Some("[submodule \"case-alias\"]\npath = MY-SUB\n"),
-            Some("[submodule \"my-sub\"]\npath = ./my-sub\n"),
-            Some("[submodule \"first\"]\npath = my-sub\n[submodule \"second\"]\npath = my-sub/\n"),
-            Some("[include]\npath = included.config\n"),
-            Some("[submodule \"alias\"]\npath = my-sub\npath = -option\n"),
-            Some(
-                "[submodule \"my-sub\"]\nignore = invalid\nignore = dirty\nupdate = invalid\nupdate = checkout\nfetchRecurseSubmodules = invalid\nfetchRecurseSubmodules = on-demand\n",
+        let default_row: Row = ("my-sub", "my-sub", Unset, true, true);
+        let cases: Vec<(Option<&str>, Vec<Row>)> = vec![
+            (None, vec![default_row]),
+            (Some(""), vec![default_row]),
+            (
+                Some("[submodule \"my-sub\"]\nurl = source\n"),
+                vec![default_row],
             ),
-            Some("[submodule \"my-sub\"]\nignore\nupdate\nfetchRecurseSubmodules\n"),
-            Some(
-                "[submodule \"my-sub\"]\nignore = true\nupdate = merge\nfetchRecurseSubmodules = on-demand\n",
+            (
+                Some("[submodule \"alias.with.dots\"]\npath = my-sub\nignore = untracked\n"),
+                vec![("alias.with.dots", "my-sub", Untracked, true, true)],
             ),
-        ] {
+            (
+                Some("[submodule \"my-sub\"]\npath = -option\nunknown = value\n"),
+                vec![default_row],
+            ),
+            (
+                Some("[submodule \"url-only\"]\nurl = source\n"),
+                vec![default_row, ("url-only", "url-only", Unset, false, false)],
+            ),
+            (
+                Some("[submodule \"case-alias\"]\npath = MY-SUB\n"),
+                vec![
+                    ("case-alias", "MY-SUB", Unset, false, ignore_case),
+                    default_row,
+                ],
+            ),
+            (
+                Some("[submodule \"my-sub\"]\npath = ./my-sub\n"),
+                vec![("my-sub", "./my-sub", Unset, false, false)],
+            ),
+            (
+                Some("[include]\npath = included.config\n"),
+                vec![("included", "my-sub", Unset, true, true)],
+            ),
+            (
+                Some("[submodule \"alias\"]\npath = my-sub\npath = -option\n"),
+                vec![("alias", "alias", Unset, false, false)],
+            ),
+            (
+                Some(
+                    "[submodule \"my-sub\"]\nignore = invalid\nignore = dirty\nupdate = invalid\nupdate = checkout\nfetchRecurseSubmodules = invalid\nfetchRecurseSubmodules = on-demand\n",
+                ),
+                vec![("my-sub", "my-sub", Dirty, true, true)],
+            ),
+            (
+                Some("[submodule \"my-sub\"]\nignore\nupdate\nfetchRecurseSubmodules\n"),
+                vec![default_row],
+            ),
+            (
+                Some(
+                    "[submodule \"my-sub\"]\nignore = true\nupdate = merge\nfetchRecurseSubmodules = on-demand\n",
+                ),
+                vec![("my-sub", "my-sub", All, true, true)],
+            ),
+        ];
+
+        for (config, expected_rows) in cases {
             let (tmp, _source, _child) = init_repo_with_submodule();
             match config {
                 Some(text) => fs::write(tmp.path().join(".gitmodules"), text).unwrap(),
@@ -138,38 +164,24 @@ fn metadata_registrations_match_libgit2_without_inspecting_checkouts() {
                 "[submodule \"included\"]\npath = my-sub\nignore = false\n",
             )
             .unwrap();
-            let repo = Repository::open(tmp.path()).unwrap();
-            repo.config()
-                .unwrap()
-                .set_bool("core.ignorecase", ignore_case)
-                .unwrap();
-            let to_ignore = |rule: git2::SubmoduleIgnore| match rule {
-                git2::SubmoduleIgnore::Unspecified => {
-                    super::super::submodule::SubmoduleIgnore::Unspecified
-                }
-                git2::SubmoduleIgnore::None => super::super::submodule::SubmoduleIgnore::None,
-                git2::SubmoduleIgnore::Untracked => {
-                    super::super::submodule::SubmoduleIgnore::Untracked
-                }
-                git2::SubmoduleIgnore::Dirty => super::super::submodule::SubmoduleIgnore::Dirty,
-                git2::SubmoduleIgnore::All => super::super::submodule::SubmoduleIgnore::All,
-            };
-            let mut expected = repo
-                .submodules()
-                .unwrap()
-                .iter()
-                .map(|module| {
+            let repo = TestRepo::open(tmp.path());
+            let recorded = repo.index_entry_oid("my-sub", 0).unwrap();
+            repo.set_config_bool("core", None, "ignorecase", ignore_case);
+
+            let mut expected: Vec<_> = expected_rows
+                .into_iter()
+                .map(|(name, path, ignore, head, index)| {
                     (
-                        module.name_bytes().to_vec(),
-                        module.path().to_path_buf(),
-                        to_ignore(module.ignore_rule()),
-                        module.head_id().map(crate::git::ObjectId::from),
-                        module.index_id().map(crate::git::ObjectId::from),
+                        name.as_bytes().to_vec(),
+                        PathBuf::from(path),
+                        ignore,
+                        head.then_some(recorded),
+                        index.then_some(recorded),
                     )
                 })
-                .collect::<Vec<_>>();
+                .collect();
             let gix_repo = crate::git::open_gix(tmp.path()).unwrap();
-            let mut observed = super::submodule::submodule_registrations(&gix_repo)
+            let mut observed: Vec<_> = super::submodule::submodule_registrations(&gix_repo)
                 .unwrap()
                 .into_iter()
                 .map(|module| {
@@ -181,7 +193,7 @@ fn metadata_registrations_match_libgit2_without_inspecting_checkouts() {
                         module.index_oid,
                     )
                 })
-                .collect::<Vec<_>>();
+                .collect();
             expected.sort_by(|a, b| a.0.cmp(&b.0));
             observed.sort_by(|a, b| a.0.cmp(&b.0));
             assert_eq!(observed, expected, "{config:?}, ignorecase={ignore_case}");
@@ -192,22 +204,16 @@ fn metadata_registrations_match_libgit2_without_inspecting_checkouts() {
 #[test]
 fn corrupt_child_index_is_reported_instead_of_a_clean_child_observation() {
     let (tmp, _source, _child) = init_repo_with_submodule();
-    let child = Repository::open(tmp.path().join("my-sub")).unwrap();
-    fs::write(child.path().join("index"), b"not a Git index").unwrap();
-    drop(child);
+    let child = TestRepo::open(&tmp.path().join("my-sub"));
+    fs::write(child.git_dir().join("index"), b"not a Git index").unwrap();
     let error = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap_err();
     assert!(error.to_string().to_lowercase().contains("index"));
 }
 
 #[test]
 fn direct_child_observations_match_git_submodule_ignore_modes() {
-    use git2::{SubmoduleIgnore, SubmoduleStatus};
-    let mask = SubmoduleStatus::WD_ADDED
-        | SubmoduleStatus::WD_DELETED
-        | SubmoduleStatus::WD_MODIFIED
-        | SubmoduleStatus::WD_INDEX_MODIFIED
-        | SubmoduleStatus::WD_WD_MODIFIED
-        | SubmoduleStatus::WD_UNTRACKED;
+    use super::super::submodule::{SubmoduleIgnore, SubmoduleStatusFlags as F};
+
     for scenario in [
         "clean",
         "untracked",
@@ -217,14 +223,9 @@ fn direct_child_observations_match_git_submodule_ignore_modes() {
         "mixed",
     ] {
         let (tmp, _source, _child) = init_repo_with_submodule();
-        let parent = Repository::open(tmp.path()).unwrap();
-        let child = Repository::open(tmp.path().join("my-sub")).unwrap();
-        let recorded = parent
-            .index()
-            .unwrap()
-            .get_path(Path::new("my-sub"), 0)
-            .unwrap()
-            .id;
+        let parent = TestRepo::open(tmp.path());
+        let child = TestRepo::open(&tmp.path().join("my-sub"));
+        let recorded = parent.index_entry_oid("my-sub", 0).unwrap();
         if matches!(scenario, "pointer" | "mixed") {
             add_commit_on_head(&child, "committed.rs", "committed change");
         }
@@ -234,73 +235,38 @@ fn direct_child_observations_match_git_submodule_ignore_modes() {
         if matches!(scenario, "working" | "staged" | "mixed") {
             fs::write(tmp.path().join("my-sub/lib.rs"), "changed").unwrap();
             if matches!(scenario, "staged" | "mixed") {
-                let mut index = child.index().unwrap();
-                index.add_path(Path::new("lib.rs")).unwrap();
-                index.write().unwrap();
+                child.stage_path(Path::new("lib.rs"));
             }
         }
         let gix_child = crate::git::open_gix(&tmp.path().join("my-sub")).unwrap();
-        let to_flags = |s: SubmoduleStatus| {
-            use super::super::submodule::SubmoduleStatusFlags as F;
-            let mut out = F::empty();
-            if s.contains(SubmoduleStatus::WD_ADDED) {
-                out |= F::WD_ADDED;
-            }
-            if s.contains(SubmoduleStatus::WD_DELETED) {
-                out |= F::WD_DELETED;
-            }
-            if s.contains(SubmoduleStatus::WD_MODIFIED) {
-                out |= F::WD_MODIFIED;
-            }
-            if s.contains(SubmoduleStatus::WD_INDEX_MODIFIED) {
-                out |= F::WD_INDEX_MODIFIED;
-            }
-            if s.contains(SubmoduleStatus::WD_WD_MODIFIED) {
-                out |= F::WD_WD_MODIFIED;
-            }
-            if s.contains(SubmoduleStatus::WD_UNTRACKED) {
-                out |= F::WD_UNTRACKED;
-            }
-            out
+        let base_flags = match scenario {
+            "clean" => F::empty(),
+            "untracked" => F::WD_UNTRACKED,
+            "working" => F::WD_WD_MODIFIED,
+            "staged" => F::WD_INDEX_MODIFIED,
+            "pointer" => F::WD_MODIFIED,
+            "mixed" => F::WD_MODIFIED | F::WD_INDEX_MODIFIED,
+            _ => unreachable!(),
         };
-        for (git2_ignore, gix_ignore) in [
-            (
-                SubmoduleIgnore::None,
-                super::super::submodule::SubmoduleIgnore::None,
-            ),
-            (
-                SubmoduleIgnore::Untracked,
-                super::super::submodule::SubmoduleIgnore::Untracked,
-            ),
-            (
-                SubmoduleIgnore::Dirty,
-                super::super::submodule::SubmoduleIgnore::Dirty,
-            ),
-            (
-                SubmoduleIgnore::All,
-                super::super::submodule::SubmoduleIgnore::All,
-            ),
+        for gix_ignore in [
+            SubmoduleIgnore::None,
+            SubmoduleIgnore::Untracked,
+            SubmoduleIgnore::Dirty,
+            SubmoduleIgnore::All,
         ] {
-            let expected = parent.submodule_status("my-sub", git2_ignore).unwrap();
-            let observed = super::super::submodule::observe_child(
-                &gix_child,
-                Some(crate::git::ObjectId::from(recorded)),
-                gix_ignore,
-            )
-            .unwrap();
-            assert_eq!(
-                observed.status,
-                to_flags(expected & mask),
-                "{scenario} {git2_ignore:?}"
-            );
-            assert_eq!(
-                observed.head_oid,
-                child
-                    .head()
-                    .unwrap()
-                    .target()
-                    .map(crate::git::ObjectId::from)
-            );
+            let expected = match gix_ignore {
+                SubmoduleIgnore::None | SubmoduleIgnore::Unspecified => base_flags,
+                SubmoduleIgnore::Untracked => base_flags - F::WD_UNTRACKED,
+                SubmoduleIgnore::Dirty => {
+                    base_flags & (F::WD_ADDED | F::WD_DELETED | F::WD_MODIFIED)
+                }
+                SubmoduleIgnore::All => F::empty(),
+            };
+            let observed =
+                super::super::submodule::observe_child(&gix_child, Some(recorded), gix_ignore)
+                    .unwrap();
+            assert_eq!(observed.status, expected, "{scenario} {gix_ignore:?}");
+            assert_eq!(observed.head_oid, child.head_oid());
         }
     }
 }
@@ -308,12 +274,9 @@ fn direct_child_observations_match_git_submodule_ignore_modes() {
 #[test]
 fn ignored_submodule_addition_keeps_staged_and_working_type_change() {
     let (tmp, _source, _child) = init_repo_with_submodule();
-    let repo = Repository::open(tmp.path()).unwrap();
-    let mut index = repo.index().unwrap();
-    let mut link = index.get_path(Path::new("my-sub"), 0).unwrap();
-    link.path = b"new-sub".to_vec();
-    index.add(&link).unwrap();
-    index.write().unwrap();
+    let repo = TestRepo::open(tmp.path());
+    let oid = repo.index_entry_oid("my-sub", 0).unwrap();
+    repo.stage_entry("new-sub", Mode::COMMIT, oid, 0);
     fs::write(tmp.path().join("new-sub"), "replacement file").unwrap();
     let config = SubmoduleConfig {
         ignore_dirty: true,
@@ -356,18 +319,14 @@ fn submodule_candidates_preserve_config_paths_includes_and_recorded_links() {
             "[submodule \"included\"]\npath = my-sub\nurl = source\n",
         )
         .unwrap();
-        let repo = Repository::open(tmp.path()).unwrap();
         let gix_repo = crate::git::open_gix(tmp.path()).unwrap();
         let candidates = submodule_candidate_paths(&gix_repo).unwrap();
         assert!(candidates.contains(&Path::new("my-sub").to_path_buf()));
         if let Some(extra) = extra {
             assert!(candidates.contains(&Path::new(extra).to_path_buf()));
         }
-        for module in repo.submodules().unwrap() {
-            assert!(
-                candidates.contains(&module.path().to_path_buf()),
-                "{config}"
-            );
+        for module in super::submodule::submodule_registrations(&gix_repo).unwrap() {
+            assert!(candidates.contains(&module.path), "{config}");
         }
         fs::remove_file(tmp.path().join(".gitmodules")).unwrap();
         assert!(
@@ -392,37 +351,44 @@ fn submodule_candidates_preserve_config_paths_includes_and_recorded_links() {
 fn submodule_candidates_preserve_native_paths_and_unrelated_tree_names() {
     use std::os::unix::ffi::OsStrExt;
     let (tmp, _source, _child) = init_repo_with_submodule();
-    let repo = Repository::open(tmp.path()).unwrap();
-    let parent = repo.head().unwrap().peel_to_commit().unwrap();
-    let original = parent.tree().unwrap();
-    let mut directory = repo.treebuilder(None).unwrap();
-    directory
-        .insert("file", repo.blob(b"ordinary file").unwrap(), 0o100644)
-        .unwrap();
-    let mut root = repo.treebuilder(Some(&original)).unwrap();
-    root.insert(
-        b"directory-\xff".as_slice(),
-        directory.write().unwrap(),
-        0o040000,
-    )
-    .unwrap();
-    root.insert(
-        b"module-\xfe".as_slice(),
-        original.get_name("my-sub").unwrap().id(),
-        0o160000,
-    )
-    .unwrap();
-    let tree = repo.find_tree(root.write().unwrap()).unwrap();
-    let signature = git2::Signature::now("Test", "test@test.com").unwrap();
-    repo.commit(
-        Some("HEAD"),
-        &signature,
-        &signature,
-        "Native paths",
-        &tree,
-        &[&parent],
-    )
-    .unwrap();
+    let repo = TestRepo::open(tmp.path());
+    let parent = repo.head_oid().unwrap();
+    let my_sub_oid = repo.index_entry_oid("my-sub", 0).unwrap();
+    let gitmodules_oid = repo.index_entry_oid(".gitmodules", 0).unwrap();
+    let file_oid = repo.write_blob(b"ordinary file");
+    let dir_tree = repo.write_tree(&[("file", EntryKind::Blob, file_oid)]);
+    let mut root_entries = vec![
+        gix::objs::tree::Entry {
+            mode: EntryKind::Blob.into(),
+            filename: BString::from(".gitmodules"),
+            oid: gitmodules_oid.to_gix(),
+        },
+        gix::objs::tree::Entry {
+            mode: EntryKind::Commit.into(),
+            filename: BString::from("my-sub"),
+            oid: my_sub_oid.to_gix(),
+        },
+        gix::objs::tree::Entry {
+            mode: EntryKind::Tree.into(),
+            filename: BString::from(b"directory-\xff".as_slice()),
+            oid: dir_tree.to_gix(),
+        },
+        gix::objs::tree::Entry {
+            mode: EntryKind::Commit.into(),
+            filename: BString::from(b"module-\xfe".as_slice()),
+            oid: my_sub_oid.to_gix(),
+        },
+    ];
+    root_entries.sort();
+    let root_tree = ObjectId::from(
+        repo.gix()
+            .write_object(&gix::objs::Tree {
+                entries: root_entries,
+            })
+            .unwrap()
+            .detach(),
+    );
+    repo.commit_tree(Some("HEAD"), "Native paths", root_tree, &[parent]);
     let mut config = fs::read(tmp.path().join(".gitmodules")).unwrap();
     config.extend_from_slice(b"\n[submodule \"native\"]\npath = configured-\xfd\n");
     fs::write(tmp.path().join(".gitmodules"), config).unwrap();
@@ -464,18 +430,19 @@ fn replaced_submodule_symlinks_leave_unrelated_changes_visible() {
         } else {
             outside.path().to_path_buf()
         };
-        let parent = Repository::open(tmp.path()).unwrap();
-        fs::write(tmp.path().join("other.txt"), "original\n").unwrap();
-        let mut index = parent.index().unwrap();
-        index.add_path(Path::new("other.txt")).unwrap();
-        index.write().unwrap();
-        commit_index(&parent, "Track unrelated file");
+        let parent = TestRepo::open(tmp.path());
+        parent.commit_file("other.txt", "original\n", "Track unrelated file");
         fs::write(tmp.path().join("other.txt"), "changed\n").unwrap();
         fs::remove_dir_all(tmp.path().join("my-sub")).unwrap();
         std::os::unix::fs::symlink(&destination, tmp.path().join("my-sub")).unwrap();
         if ignore_all {
-            let mut config = git2::Config::open(&tmp.path().join(".gitmodules")).unwrap();
-            config.set_str("submodule.my-sub.ignore", "all").unwrap();
+            set_config_file(
+                &tmp.path().join(".gitmodules"),
+                "submodule",
+                Some("my-sub"),
+                "ignore",
+                "all",
+            );
         }
 
         let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
@@ -498,13 +465,11 @@ fn replaced_submodule_symlinks_leave_unrelated_changes_visible() {
 fn test_dirty_submodule_with_real_git_submodule() {
     let (tmp, _sub_source, _sub_repo) = init_repo_with_submodule();
 
-    // Verify: clean state should show has_submodules but no dirty submodules
     let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
     assert!(status.has_submodules);
     assert!(!status.has_dirty_submodules);
     assert!(status.submodules.is_empty());
 
-    // Now make the submodule dirty by modifying a file inside it
     let sub_workdir = tmp.path().join("my-sub");
     fs::write(sub_workdir.join("lib.rs"), "fn hello() { /* changed */ }").unwrap();
 
@@ -518,7 +483,6 @@ fn test_dirty_submodule_with_real_git_submodule() {
     assert_eq!(sub_info.path, Path::new("my-sub"));
     assert_eq!(sub_info.state, Some(SubmoduleState::Dirty));
 
-    // Verify the file entry is annotated
     let file_entry = status.files.iter().find(|f| f.path == Path::new("my-sub"));
     assert!(file_entry.is_some());
     let file_entry = file_entry.unwrap();

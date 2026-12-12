@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn review_launchers_preserve_raw_configured_bases_and_quote_shell_data() {
         let directory = tempfile::tempdir().unwrap();
-        git2::Repository::init(directory.path()).unwrap();
+        crate::git::test_fixture::TestRepo::init(directory.path());
         let mut config = Config::default();
         config.review.command = Some("reviewer {base} {path}".into());
         config.review.placement = "command".into();

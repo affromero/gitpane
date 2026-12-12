@@ -602,13 +602,14 @@ pub(crate) fn collect_changes(
 mod tests {
     use std::path::Path;
 
-    use git2::{IndexEntry, IndexTime, Repository, Signature};
+    use gix::index::entry::Mode;
     use tempfile::TempDir;
 
     use crate::config::SubmoduleConfig;
     use crate::git::head::{
         WorktreeScanOptions, collect_index_changes_gix, collect_worktree_changes_gix,
     };
+    use crate::git::test_fixture::TestRepo;
     use crate::git::{open_gix, open_index_or_empty};
 
     #[test]
@@ -617,9 +618,7 @@ mod tests {
         let (temporary, repo) = init_temp_repo();
         let path = Path::new("file");
         std::fs::write(temporary.path().join(path), "original\n").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(path).unwrap();
-        index.write().unwrap();
+        repo.stage_path(path);
         commit_index(&repo, "Original");
 
         let gix_repo = open_gix(temporary.path()).unwrap();
@@ -635,10 +634,8 @@ mod tests {
         );
 
         std::fs::write(temporary.path().join(path), "new staged content\n").unwrap();
-        let external = Repository::open(temporary.path()).unwrap();
-        let mut external_index = external.index().unwrap();
-        external_index.add_path(path).unwrap();
-        external_index.write().unwrap();
+        let external = TestRepo::open(temporary.path());
+        external.stage_path(path);
 
         let working = collect_worktree_changes_gix(
             &gix_repo,
@@ -672,54 +669,20 @@ mod tests {
         let (temporary, repo) = init_temp_repo();
         let gix_repo = open_gix(temporary.path()).unwrap();
         let original = super::current_head(&gix_repo).unwrap();
-        let tree = repo.head().unwrap().peel_to_tree().unwrap().id();
+        let tree = repo.head_tree_id().unwrap();
         commit_index(&repo, "New commit with unchanged tree");
-        assert_eq!(repo.head().unwrap().peel_to_tree().unwrap().id(), tree);
+        assert_eq!(repo.head_tree_id().unwrap(), tree);
         assert!(super::require_head(&gix_repo, original).is_err());
     }
 
     #[test]
     fn deleted_gitlink_is_identified_without_a_configured_module_name() {
         let temporary = TempDir::new().unwrap();
-        let repo = Repository::init(temporary.path()).unwrap();
-        let mut index = repo.index().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let signature = Signature::now("Test", "test@example.invalid").unwrap();
-        let root_id = repo
-            .commit(Some("HEAD"), &signature, &signature, "root", &tree, &[])
-            .unwrap();
-        let root = repo.find_commit(root_id).unwrap();
-        index
-            .add(&IndexEntry {
-                ctime: IndexTime::new(0, 0),
-                mtime: IndexTime::new(0, 0),
-                dev: 0,
-                ino: 0,
-                mode: 0o160000,
-                uid: 0,
-                gid: 0,
-                file_size: 0,
-                id: root_id,
-                flags: 0,
-                flags_extended: 0,
-                path: b"child".to_vec(),
-            })
-            .unwrap();
-        index.write().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        repo.commit(
-            Some("HEAD"),
-            &signature,
-            &signature,
-            "gitlink",
-            &tree,
-            &[&root],
-        )
-        .unwrap();
-        index.remove_path(Path::new("child")).unwrap();
-        index.write().unwrap();
+        let repo = TestRepo::init(temporary.path());
+        let root_id = repo.commit_index("root");
+        repo.stage_entry("child", Mode::COMMIT, root_id, 0);
+        repo.commit_index("gitlink");
+        repo.remove_from_index("child");
 
         let gix_repo = open_gix(temporary.path()).unwrap();
         let records = super::collect_changes(&gix_repo, &SubmoduleConfig::default(), 100).unwrap();

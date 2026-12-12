@@ -1,11 +1,11 @@
 use std::fs;
 
-use git2::Repository;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::bridge::{BridgeOptions, Request, changes::Snapshots, process, process_mutation};
 use crate::config::Config;
+use crate::git::test_fixture::TestRepo;
 
 fn options(config: &Config) -> BridgeOptions<'_> {
     BridgeOptions {
@@ -31,7 +31,7 @@ fn submodule_preflight_checks_default_and_included_paths_against_workspace() {
     let outside = temporary.path().join("outside");
     fs::create_dir_all(&parent).unwrap();
     fs::create_dir_all(&outside).unwrap();
-    Repository::init(&parent).unwrap();
+    TestRepo::init(&parent);
     std::os::unix::fs::symlink(&outside, parent.join("sub")).unwrap();
     let scope = super::Scope::new(vec![workspace]).unwrap();
     for modules in [
@@ -70,8 +70,8 @@ fn scoped_repository_identity_validation_detects_gitdir_replacement() {
     let outside = temporary.path().join("outside");
     fs::create_dir_all(&repo).unwrap();
     fs::create_dir_all(&outside).unwrap();
-    Repository::init(&repo).unwrap();
-    Repository::init(&outside).unwrap();
+    TestRepo::init(&repo);
+    TestRepo::init(&outside);
     let repo = repo.canonicalize().unwrap();
     let token = crate::bridge::changes::RepositoryIdentity::read(&repo)
         .unwrap()
@@ -111,7 +111,7 @@ fn scoped_repository_identity_validation_detects_gitdir_replacement() {
         "outside_workspace"
     );
     fs::rename(repo.join(".git"), temporary.path().join("old-gitdir")).unwrap();
-    Repository::init(&repo).unwrap();
+    TestRepo::init(&repo);
     assert_eq!(
         call(&mut scope, &mut snapshots, &repo, &token).unwrap(),
         json!({"valid":false})
@@ -124,7 +124,7 @@ fn captured_root_identity_blocks_replacement_before_worker_init_and_mutation() {
     let workspace = temporary.path().join("workspace");
     let repo_path = workspace.join("repo");
     fs::create_dir_all(&repo_path).unwrap();
-    Repository::init(&repo_path).unwrap();
+    TestRepo::init(&repo_path);
     fs::write(repo_path.join("file"), "original").unwrap();
     let config = Config::default();
     let options = options(&config);
@@ -166,7 +166,7 @@ fn captured_root_identity_blocks_replacement_before_worker_init_and_mutation() {
     let saved = temporary.path().join("saved-workspace");
     fs::rename(&workspace, &saved).unwrap();
     fs::create_dir_all(&repo_path).unwrap();
-    let replacement = Repository::init(&repo_path).unwrap();
+    let replacement = TestRepo::init(&repo_path);
     fs::write(repo_path.join("file"), "replacement").unwrap();
     let mut late_scope = None;
     let mut late_snapshots = Snapshots::default();
@@ -198,13 +198,7 @@ fn captured_root_identity_blocks_replacement_before_worker_init_and_mutation() {
     )
     .unwrap_err();
     assert_eq!(error.code, "outside_workspace");
-    assert!(
-        replacement
-            .index()
-            .unwrap()
-            .get_path(std::path::Path::new("file"), 0)
-            .is_none()
-    );
+    assert!(replacement.index_entry_oid("file", 0).is_none());
     drop(replacement);
 
     fs::rename(&workspace, temporary.path().join("replacement-workspace")).unwrap();
@@ -241,7 +235,7 @@ fn replaced_workspace_symlink_is_never_authorized() {
     let workspace = temporary.path().join("workspace");
     let repo = workspace.join("repo");
     fs::create_dir_all(&repo).unwrap();
-    Repository::init(&repo).unwrap();
+    TestRepo::init(&repo);
     let scope = super::Scope::new(vec![workspace.clone()]).unwrap();
     let token = scope.identities().unwrap()["roots"][0]["identity"]
         .as_str()
@@ -250,7 +244,7 @@ fn replaced_workspace_symlink_is_never_authorized() {
     fs::rename(&workspace, temporary.path().join("saved")).unwrap();
     let outside = temporary.path().join("outside");
     fs::create_dir_all(outside.join("repo")).unwrap();
-    Repository::init(outside.join("repo")).unwrap();
+    TestRepo::init(&outside.join("repo"));
     std::os::unix::fs::symlink(&outside, &workspace).unwrap();
     assert!(!scope.allows(&repo));
     assert_eq!(
@@ -273,8 +267,8 @@ fn source_symlink_retarget_does_not_authorize_original_root_or_replacement() {
     let source = temporary.path().join("workspace-link");
     fs::create_dir_all(original.join("repo")).unwrap();
     fs::create_dir_all(outside.join("repo")).unwrap();
-    let repo = Repository::init(original.join("repo")).unwrap();
-    Repository::init(outside.join("repo")).unwrap();
+    let repo = TestRepo::init(&original.join("repo"));
+    TestRepo::init(&outside.join("repo"));
     fs::write(original.join("repo/file"), "original").unwrap();
     symlink(&original, &source).unwrap();
     let config = Config::default();
@@ -317,12 +311,7 @@ fn source_symlink_retarget_does_not_authorize_original_root_or_replacement() {
         ),
     );
     assert_eq!(result.unwrap_err().code, "outside_workspace");
-    assert!(
-        repo.index()
-            .unwrap()
-            .get_path(std::path::Path::new("file"), 0)
-            .is_none()
-    );
+    assert!(repo.index_entry_oid("file", 0).is_none());
     let mut late_scope = None;
     let mut late_snapshots = Snapshots::default();
     let error = process(
@@ -356,7 +345,7 @@ fn duplicate_canonical_roots_keep_independent_authorized_sources() {
     let second = temporary.path().join("second");
     fs::create_dir_all(root.join("repo")).unwrap();
     fs::create_dir(&other).unwrap();
-    Repository::init(root.join("repo")).unwrap();
+    TestRepo::init(&root.join("repo"));
     symlink(&root, &first).unwrap();
     symlink(&root, &second).unwrap();
     let scope = super::Scope::new_with_identities(

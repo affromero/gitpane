@@ -435,16 +435,6 @@ branches = "all"         # Branch filter: "all", "local", "remote", or "none"
 label_max_len = 24       # Max length for branch/tag labels
 show_stats = true        # Show +N/-M diff stats per commit
 
-
-[git2]
-# libgit2 memory bounds (MiB). The library defaults (1 GiB pack window, 8 GiB
-# total mapped, 256 MiB object cache) suit 64-bit servers; on a workspace
-# containing multi-GiB packs they can push resident memory past 2 GiB.
-# 0 restores the libgit2 default for that knob.
-window_size_mib = 16
-window_mapped_limit_mib = 128
-cache_max_size_mib = 32
-
 [github]
 enabled = true           # Show the GitHub issues/PRs panel (via `gh`); opt-out, on by default
 
@@ -852,7 +842,7 @@ flowchart TD
         tui["Event loop<br/>(tui.rs)"]
         watcher["notify watcher<br/>(watcher.rs)"]
         app["Action dispatch<br/>(app/ handle_action)"]
-        git["git2 via spawn_blocking<br/>(status · graph · commit_files · fetch)"]
+        git["gix via spawn_blocking<br/>(status · graph · commit_files · fetch)"]
         session["session/<br/>launcher (tmux/terminal) · liveness"]
         subgraph comps["Components"]
             repolist["RepoList"]
@@ -879,7 +869,7 @@ flowchart TD
 ```
 
 - **[ratatui](https://github.com/ratatui/ratatui)** + **[crossterm](https://github.com/crossterm-rs/crossterm)**: TUI rendering with full mouse support.
-- **[git2](https://github.com/rust-lang/git2-rs)** (libgit2): Branch, status, ahead/behind, graph, commit diffs.
+- **[gix](https://github.com/GitoxideLabs/gitoxide)** (gitoxide): Branch, status, ahead/behind, graph, and commit diffs in pure Rust, with SHA-1 and SHA-256 repositories. Repositories that use reftable, a sparse index, or `core.fsmonitor` read status through the `git` CLI when it is installed and the repository is trusted.
 - **[notify](https://github.com/notify-rs/notify)**: Filesystem watching with configurable debounce.
 - **[tokio](https://github.com/tokio-rs/tokio)**: Async runtime. Git queries run in `spawn_blocking` to keep the UI responsive.
 

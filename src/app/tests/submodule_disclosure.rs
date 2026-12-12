@@ -20,7 +20,7 @@ fn rows(app: &mut App) -> String {
 async fn removing_and_adding_a_repo_resets_its_submodule_disclosures() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("repo");
-    git2::Repository::init(&path).unwrap();
+    crate::git::test_fixture::TestRepo::init(&path);
     let path = path.canonicalize().unwrap();
     let config = Config {
         root_dirs: vec![],

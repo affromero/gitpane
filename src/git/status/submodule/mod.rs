@@ -60,7 +60,7 @@ pub(crate) enum SubmoduleIgnore {
     All,
 }
 
-/// Crate-owned submodule status bitflags replacing `git2::SubmoduleStatus`.
+/// Crate-owned submodule working-directory status bitflags.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct SubmoduleStatusFlags(u32);
 

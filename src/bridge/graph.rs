@@ -156,7 +156,7 @@ pub(super) fn compare_revisions(
     let path = scope.repository(&input.repo)?;
     let identity = RepositoryIdentity::read(&path)?;
     let parse = |value: &str| {
-        if value.len() != 40 {
+        if !matches!(value.len(), 40 | 64) {
             return Err(BridgeError::new(
                 "invalid_request",
                 "Expected a full commit ID.",
@@ -414,7 +414,7 @@ mod tests {
     use super::{FilterRequest, query, revision};
     use crate::bridge::scope::Scope;
     use crate::config::GraphConfig;
-    use git2::{Repository, Signature, WorktreeAddOptions};
+    use crate::git::test_fixture::TestRepo;
     use std::collections::BTreeSet;
     use tempfile::TempDir;
 
@@ -424,21 +424,13 @@ mod tests {
         let workspace = temp.path().canonicalize().unwrap();
         let repo_path = workspace.join("repo");
         std::fs::create_dir(&repo_path).unwrap();
-        let repo = Repository::init(&repo_path).unwrap();
-        let tree_id = repo.index().unwrap().write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let signature = Signature::now("Test", "test@example.invalid").unwrap();
-        let oid = repo
-            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-            .unwrap();
-        let commit = repo.find_commit(oid).unwrap();
-        repo.branch("stale-wt", &commit, false).unwrap();
+        let repo = TestRepo::init(&repo_path);
+        let tree_id = repo.write_tree(&[]);
+        let oid = repo.commit_tree(Some("HEAD"), "initial", tree_id, &[]);
+        repo.create_branch("stale-wt", oid);
 
         let linked = workspace.join("stale-wt");
-        let mut opts = WorktreeAddOptions::new();
-        let wt_ref = repo.find_reference("refs/heads/stale-wt").unwrap();
-        opts.reference(Some(&wt_ref));
-        repo.worktree("stale-wt", &linked, Some(&opts)).unwrap();
+        repo.add_worktree("stale-wt", &linked, Some("refs/heads/stale-wt"));
         std::fs::remove_dir_all(&linked).unwrap();
 
         let scope = Scope::new(vec![workspace]).unwrap();

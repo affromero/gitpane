@@ -1,34 +1,37 @@
 use std::path::{Path, PathBuf};
 
-use git2::{Oid, Repository, Signature};
+use gix::objs::tree::EntryKind;
 use tempfile::TempDir;
 
 use super::{ContentRequest, content};
 use crate::bridge::{changes::RepositoryIdentity, scope::Scope};
+use crate::git::ObjectId;
+use crate::git::test_fixture::TestRepo;
 
-fn fixture(entries: &[(&str, &[u8], i32)]) -> (TempDir, PathBuf, Oid, Vec<Oid>) {
+fn fixture(entries: &[(&str, &[u8], i32)]) -> (TempDir, PathBuf, ObjectId, Vec<ObjectId>) {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
-    let repo = Repository::init(&root).unwrap();
-    let mut builder = repo.treebuilder(None).unwrap();
+    let repo = TestRepo::init(&root);
     let mut ids = Vec::new();
+    let mut tree_entries = Vec::with_capacity(entries.len());
     for (name, bytes, mode) in entries {
-        let oid = repo.blob(bytes).unwrap();
-        builder.insert(*name, oid, *mode).unwrap();
+        let oid = repo.write_blob(bytes);
+        let kind = match *mode {
+            0o100644 => EntryKind::Blob,
+            0o100755 => EntryKind::BlobExecutable,
+            0o120000 => EntryKind::Link,
+            0o160000 => EntryKind::Commit,
+            other => panic!("unexpected mode {other:#o}"),
+        };
+        tree_entries.push((*name, kind, oid));
         ids.push(oid);
     }
-    let tree = repo.find_tree(builder.write().unwrap()).unwrap();
-    let signature = Signature::now("Test", "test@example.invalid").unwrap();
-    let commit = repo
-        .commit(Some("HEAD"), &signature, &signature, "fixture", &tree, &[])
-        .unwrap();
-    drop(tree);
-    drop(builder);
-    drop(repo);
+    let tree_id = repo.write_tree(&tree_entries);
+    let commit = repo.commit_tree(Some("HEAD"), "fixture", tree_id, &[]);
     (directory, root, commit, ids)
 }
 
-fn request(repo: &Path, commit: Oid, path: &str, oid: Oid, mode: i32) -> ContentRequest {
+fn request(repo: &Path, commit: ObjectId, path: &str, oid: ObjectId, mode: i32) -> ContentRequest {
     ContentRequest {
         repo: repo.to_path_buf(),
         expected_repo_identity: RepositoryIdentity::read(repo)

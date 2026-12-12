@@ -1,16 +1,21 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
-use git2::{Oid, Repository};
+use gix::bstr::BString;
+use gix::objs::tree::EntryKind;
 use tempfile::TempDir;
+
+use crate::git::ObjectId;
+use crate::git::test_fixture::TestRepo;
 
 use super::test_support::{commit, files, stash, tree};
 use super::{StashContentKind, StashSource, list_stash_files, stash_file_content, stash_file_diff};
 
-fn repository() -> (TempDir, Repository) {
+fn repository() -> (TempDir, TestRepo) {
     let directory = TempDir::new().unwrap();
-    let repo = Repository::init(directory.path()).unwrap();
+    let repo = TestRepo::init(directory.path());
     (directory, repo)
 }
 
@@ -20,27 +25,26 @@ fn non_utf8_paths_do_not_hide_other_saved_files() {
     let (directory, repo) = repository();
     let empty = files(&repo, &[]);
     let base = commit(&repo, empty, &[], "base");
-    let blob = repo.blob(b"saved\n").unwrap();
-    let mut index = git2::Index::new().unwrap();
-    for name in [b"bad-\xff.txt".as_slice(), b"good.txt"] {
-        index
-            .add(&git2::IndexEntry {
-                ctime: git2::IndexTime::new(0, 0),
-                mtime: git2::IndexTime::new(0, 0),
-                dev: 0,
-                ino: 0,
-                mode: 0o100644,
-                uid: 0,
-                gid: 0,
-                file_size: 0,
-                id: blob,
-                flags: 0,
-                flags_extended: 0,
-                path: name.to_vec(),
-            })
-            .unwrap();
-    }
-    let saved = index.write_tree_to(&repo).unwrap();
+    let blob = repo.write_blob(b"saved\n");
+    let mut entries = vec![
+        gix::objs::tree::Entry {
+            mode: EntryKind::Blob.into(),
+            filename: BString::from(b"bad-\xff.txt".as_slice()),
+            oid: blob.to_gix(),
+        },
+        gix::objs::tree::Entry {
+            mode: EntryKind::Blob.into(),
+            filename: BString::from(b"good.txt".as_slice()),
+            oid: blob.to_gix(),
+        },
+    ];
+    entries.sort();
+    let saved = ObjectId::from(
+        repo.gix()
+            .write_object(&gix::objs::Tree { entries })
+            .unwrap()
+            .detach(),
+    );
     let oid = stash(&repo, base, empty, empty, Some(saved)).to_string();
     let list = list_stash_files(directory.path(), &oid).unwrap();
     assert_eq!(list.files.len(), 2);
@@ -277,7 +281,7 @@ fn binary_and_invalid_utf8_have_no_decoded_text_and_keep_binary_diff_semantics()
             .all(|file| file.is_binary)
     );
 
-    let unchanged = repo.blob(b"unchanged\0binary").unwrap();
+    let unchanged = repo.write_blob(b"unchanged\0binary");
     let base_tree = tree(
         &repo,
         &[
@@ -318,8 +322,8 @@ fn binary_and_invalid_utf8_have_no_decoded_text_and_keep_binary_diff_semantics()
 #[test]
 fn gitlinks_show_saved_object_pointers_without_opening_submodules() {
     let (directory, repo) = repository();
-    let old_oid = Oid::from_str(&"1".repeat(40)).unwrap();
-    let new_oid = Oid::from_str(&"2".repeat(40)).unwrap();
+    let old_oid = ObjectId::from_str(&"1".repeat(40)).unwrap();
+    let new_oid = ObjectId::from_str(&"2".repeat(40)).unwrap();
     let base_tree = tree(&repo, &[("module", old_oid, 0o160000)]);
     let base = commit(&repo, base_tree, &[], "base");
     let saved = tree(&repo, &[("module", new_oid, 0o160000)]);
@@ -343,9 +347,9 @@ fn gitlinks_show_saved_object_pointers_without_opening_submodules() {
 #[test]
 fn type_changes_symlinks_and_executable_modes_use_saved_entries() {
     let (directory, repo) = repository();
-    let text = repo.blob(b"saved text\n").unwrap();
-    let target = repo.blob(b"../../outside.txt").unwrap();
-    let pointer = Oid::from_str(&"3".repeat(40)).unwrap();
+    let text = repo.write_blob(b"saved text\n");
+    let target = repo.write_blob(b"../../outside.txt");
+    let pointer = ObjectId::from_str(&"3".repeat(40)).unwrap();
     let base_tree = tree(
         &repo,
         &[("mode.txt", text, 0o100644), ("changed", text, 0o100644)],
@@ -400,8 +404,7 @@ fn current_head_index_attributes_worktree_and_stash_numbering_cannot_change_snap
     let base = commit(&repo, base_tree, &[], "base");
     let saved = files(&repo, &[("saved.txt", b"immutable snapshot\n")]);
     let oid = stash(&repo, base, saved, saved, None);
-    repo.reference("refs/stash", oid, true, "original stash")
-        .unwrap();
+    repo.set_ref("refs/stash", oid);
     let expected = stash_file_content(
         directory.path(),
         &oid.to_string(),
@@ -413,20 +416,23 @@ fn current_head_index_attributes_worktree_and_stash_numbering_cannot_change_snap
 
     let later_tree = files(&repo, &[("saved.txt", b"later HEAD\n")]);
     let later = commit(&repo, later_tree, &[base], "later HEAD");
-    repo.reference("refs/heads/later", later, true, "advance HEAD")
-        .unwrap();
-    repo.set_head("refs/heads/later").unwrap();
+    repo.set_ref("refs/heads/later", later);
+    repo.set_head_symbolic("refs/heads/later");
     let other_stash = stash(&repo, later, later_tree, saved, None);
-    repo.reference("refs/stash", other_stash, true, "renumber original stash")
-        .unwrap();
+    repo.set_ref("refs/stash", other_stash);
     fs::write(
         directory.path().join("saved.txt"),
         b"current unrelated workspace\n",
     )
     .unwrap();
     fs::write(directory.path().join(".gitattributes"), b"* binary\n").unwrap();
-    fs::write(repo.path().join("info/attributes"), b"* binary\n").unwrap();
-    fs::write(repo.path().join("index"), b"deliberately unreadable index").unwrap();
+    fs::create_dir_all(repo.git_dir().join("info")).unwrap();
+    fs::write(repo.git_dir().join("info/attributes"), b"* binary\n").unwrap();
+    fs::write(
+        repo.git_dir().join("index"),
+        b"deliberately unreadable index",
+    )
+    .unwrap();
     let before = disk_snapshot(directory.path());
     assert_eq!(
         list_stash_files(directory.path(), &oid.to_string()).unwrap(),
@@ -457,7 +463,7 @@ fn invalid_short_nonstash_and_missing_objects_return_errors() {
         "g".repeat(40),
         "0".repeat(40),
         base.to_string(),
-        repo.blob(b"not a commit").unwrap().to_string(),
+        repo.write_blob(b"not a commit").to_string(),
     ] {
         assert!(list_stash_files(directory.path(), &oid).is_err(), "{oid}");
     }
@@ -466,7 +472,7 @@ fn invalid_short_nonstash_and_missing_objects_return_errors() {
     let index = commit(&repo, empty, &[base], "index");
     let oid = commit(&repo, empty, &[base, index, untracked], "stash");
     let id = untracked.to_string();
-    fs::remove_file(repo.path().join("objects").join(&id[..2]).join(&id[2..])).unwrap();
+    fs::remove_file(repo.git_dir().join("objects").join(&id[..2]).join(&id[2..])).unwrap();
     assert!(list_stash_files(directory.path(), &oid.to_string()).is_err());
 }
 
@@ -477,9 +483,8 @@ fn linked_worktree_uses_shared_objects_without_current_indexes_or_attributes() {
     let base = commit(&repo, base_tree, &[], "base");
     let saved = files(&repo, &[("nested/saved.txt", b"immutable snapshot\n")]);
     let oid = stash(&repo, base, saved, saved, None).to_string();
-    repo.reference("refs/heads/main", base, true, "base")
-        .unwrap();
-    repo.set_head("refs/heads/main").unwrap();
+    repo.set_ref("refs/heads/main", base);
+    repo.set_head_symbolic("refs/heads/main");
     let expected_files = list_stash_files(directory.path(), &oid).unwrap();
     let expected = stash_file_content(
         directory.path(),
@@ -491,16 +496,16 @@ fn linked_worktree_uses_shared_objects_without_current_indexes_or_attributes() {
 
     let linked_container = TempDir::new().unwrap();
     let linked_path = linked_container.path().join("linked");
-    let _worktree = repo.worktree("preview", &linked_path, None).unwrap();
-    let linked = Repository::open(&linked_path).unwrap();
+    let linked = repo.add_worktree("preview", &linked_path, None);
     assert!(linked_path.join(".git").is_file());
     assert_eq!(
-        linked.commondir().canonicalize().unwrap(),
-        repo.commondir().canonicalize().unwrap()
+        linked.common_dir().canonicalize().unwrap(),
+        repo.common_dir().canonicalize().unwrap()
     );
-    fs::write(repo.path().join("index"), b"corrupt main index").unwrap();
-    fs::write(linked.path().join("index"), b"corrupt linked index").unwrap();
-    fs::write(repo.path().join("info/attributes"), b"* binary\n").unwrap();
+    fs::write(repo.git_dir().join("index"), b"corrupt main index").unwrap();
+    fs::write(linked.git_dir().join("index"), b"corrupt linked index").unwrap();
+    fs::create_dir_all(repo.git_dir().join("info")).unwrap();
+    fs::write(repo.git_dir().join("info/attributes"), b"* binary\n").unwrap();
     fs::write(linked_path.join(".gitattributes"), b"* binary\n").unwrap();
     fs::write(linked_path.join("nested/.gitattributes"), b"* binary\n").unwrap();
     fs::write(
@@ -508,10 +513,7 @@ fn linked_worktree_uses_shared_objects_without_current_indexes_or_attributes() {
         b"unrelated checkout\n",
     )
     .unwrap();
-    repo.config()
-        .unwrap()
-        .set_bool("diff.noprefix", true)
-        .unwrap();
+    repo.set_config_bool("diff", None, "noprefix", true);
     let main_before = disk_snapshot(directory.path());
     let linked_before = disk_snapshot(&linked_path);
 

@@ -5,12 +5,9 @@ use tempfile::TempDir;
 
 #[test]
 fn test_ahead_count_when_no_upstream_with_remote_ref() {
-    // Local branch with no configured upstream but with a remote-tracking
-    // ref at commit A. After two new local commits B, C, ahead == 2.
     let (tmp, repo) = init_temp_repo();
-    let a = repo.head().unwrap().target().unwrap();
-    repo.reference("refs/remotes/origin/main", a, true, "test setup")
-        .unwrap();
+    let a = repo.head_oid().unwrap();
+    repo.set_ref("refs/remotes/origin/main", a);
     add_commit_on_head(&repo, "b.txt", "b");
     add_commit_on_head(&repo, "c.txt", "c");
 
@@ -21,9 +18,6 @@ fn test_ahead_count_when_no_upstream_with_remote_ref() {
 
 #[test]
 fn test_no_remotes_keeps_zero_ahead() {
-    // Repo with no remote-tracking refs at all. Two commits beyond the
-    // initial one should report ahead == 0 because "unpushed" needs a
-    // remote to mean anything.
     let (tmp, repo) = init_temp_repo();
     add_commit_on_head(&repo, "b.txt", "b");
     add_commit_on_head(&repo, "c.txt", "c");
@@ -43,80 +37,59 @@ fn test_stash_count_zero_when_no_stash() {
 
 #[test]
 fn test_stash_count_reflects_stash_save() {
-    let (tmp, mut repo) = init_temp_repo();
-    // Add a tracked file in an initial commit so stash has a baseline.
+    let (tmp, repo) = init_temp_repo();
     add_commit_on_head(&repo, "tracked.txt", "v1");
 
-    // Modify it and stash.
-    // Different lengths keep coarse filesystem timestamps from hiding
-    // fixture edits in libgit2's stat cache.
     fs::write(tmp.path().join("tracked.txt"), "first stash contents").unwrap();
-    let sig = git2::Signature::now("Test", "test@test.com").unwrap();
-    let first = repo.stash_save2(&sig, None, None).unwrap();
+    let first = repo.save_stash("first", false);
 
     let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
     assert_eq!(status.stash_count(), 1);
     assert!(!status.stashes[0].oid.is_empty());
 
-    // Stash again.
     fs::write(
         tmp.path().join("tracked.txt"),
         "second stash contents are longer",
     )
     .unwrap();
-    let second = repo.stash_save2(&sig, None, None).unwrap();
+    let second = repo.save_stash("second", false);
 
-    let stashed_content = |oid| {
-        let blob = repo
-            .find_commit(oid)
+    let gix_repo = crate::git::open_gix(tmp.path()).unwrap();
+    let stashed_content = |oid: crate::git::ObjectId| {
+        let entry = gix_repo
+            .find_commit(oid.to_gix())
             .unwrap()
             .tree()
             .unwrap()
-            .get_path(Path::new("tracked.txt"))
+            .lookup_entry_by_path("tracked.txt")
             .unwrap()
-            .id();
-        repo.find_blob(blob).unwrap().content().to_vec()
+            .unwrap();
+        gix_repo
+            .find_blob(entry.id().detach())
+            .unwrap()
+            .data
+            .clone()
     };
     assert_eq!(stashed_content(first), b"first stash contents");
     assert_eq!(stashed_content(second), b"second stash contents are longer");
 
     let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
     assert_eq!(status.stash_count(), 2);
-    // Indices increase with insertion order so older stash is at higher index in libgit2.
     assert!(status.stashes.iter().any(|s| s.index == 0));
     assert!(status.stashes.iter().any(|s| s.index == 1));
 }
 
 #[test]
 fn test_ahead_count_when_head_shares_only_root_with_unrelated_remote() {
-    // HEAD chain: A -> B -> C. Remote tip: D (a sibling of B, off A).
-    // The merge-base of HEAD and the remote tip is A. Walking C and
-    // hiding D hides D and A; C and B remain. Expect ahead == 2.
     let (tmp, repo) = init_temp_repo();
-    let a = repo.head().unwrap().target().unwrap();
+    let a = repo.head_oid().unwrap();
 
-    // Build an unrelated sibling commit D off A on a detached state.
-    let a_commit = repo.find_commit(a).unwrap();
-    let sig = git2::Signature::now("Test", "test@test.com").unwrap();
-    let workdir = repo.workdir().unwrap().to_path_buf();
-    fs::write(workdir.join("d.txt"), "d").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("d.txt")).unwrap();
-    let d_tree_id = index.write_tree().unwrap();
-    let d_tree = repo.find_tree(d_tree_id).unwrap();
-    let d = repo
-        .commit(None, &sig, &sig, "D", &d_tree, &[&a_commit])
-        .unwrap();
-    // Reset the index so the next HEAD commits don't carry d.txt.
-    index.remove_path(Path::new("d.txt")).unwrap();
-    index.write().unwrap();
-    fs::remove_file(workdir.join("d.txt")).unwrap();
+    let d_blob = repo.write_blob(b"d");
+    let d_tree = repo.write_tree(&[("d.txt", gix::objs::tree::EntryKind::Blob, d_blob)]);
+    let d = repo.commit_tree(None, "D", d_tree, &[a]);
 
-    // Publish D as a remote tip.
-    repo.reference("refs/remotes/origin/other", d, true, "test setup")
-        .unwrap();
+    repo.set_ref("refs/remotes/origin/other", d);
 
-    // Advance HEAD with B and C off A.
     add_commit_on_head(&repo, "b.txt", "b");
     add_commit_on_head(&repo, "c.txt", "c");
 
@@ -127,26 +100,17 @@ fn test_ahead_count_when_head_shares_only_root_with_unrelated_remote() {
 
 #[test]
 fn fingerprint_changes_when_other_branch_moves() {
-    // Reproduces the worktree case: a commit lands on a branch that is not
-    // the checked-out HEAD. The root HEAD stays put, but the graph renders
-    // that branch, so its fingerprint must change to drive a reload.
     let (_tmp, repo) = init_temp_repo();
-    let base = repo.head().unwrap().peel_to_commit().unwrap();
-    repo.branch("feature", &base, false).unwrap();
+    let base = repo.head_oid().unwrap();
+    let base_tree = repo.head_tree_id().unwrap();
+    repo.create_branch("feature", base);
 
     let gix_repo = crate::git::open_gix(_tmp.path()).unwrap();
     let before = graph_refs_fingerprint(&gix_repo);
-    let head_before = repo.head().unwrap().target();
+    let head_before = repo.head_oid();
 
-    // New commit on `feature` only — HEAD (master/main) is never updated,
-    // exactly as a commit made inside a linked worktree would behave.
-    let sig = git2::Signature::now("Test", "test@test.com").unwrap();
-    let tree = repo.find_tree(base.tree_id()).unwrap();
-    let moved = repo
-        .commit(None, &sig, &sig, "on feature", &tree, &[&base])
-        .unwrap();
-    repo.reference("refs/heads/feature", moved, true, "move feature")
-        .unwrap();
+    let moved = repo.commit_tree(None, "on feature", base_tree, &[base]);
+    repo.set_ref("refs/heads/feature", moved);
 
     let after = graph_refs_fingerprint(&gix_repo);
 
@@ -155,7 +119,7 @@ fn fingerprint_changes_when_other_branch_moves() {
         "a moved local branch must change the local refs fingerprint"
     );
     assert_eq!(
-        repo.head().unwrap().target(),
+        repo.head_oid(),
         head_before,
         "the checked-out HEAD must be untouched by the other-branch commit"
     );
@@ -163,14 +127,12 @@ fn fingerprint_changes_when_other_branch_moves() {
 
 #[test]
 fn fingerprint_changes_when_branch_added_at_existing_commit() {
-    // A new branch at an already-rendered commit changes the labels the
-    // graph draws even though no new OID appears, so names must be hashed.
     let (_tmp, repo) = init_temp_repo();
-    let base = repo.head().unwrap().peel_to_commit().unwrap();
+    let base = repo.head_oid().unwrap();
 
     let gix_repo = crate::git::open_gix(_tmp.path()).unwrap();
     let before = graph_refs_fingerprint(&gix_repo);
-    repo.branch("feature", &base, false).unwrap();
+    repo.create_branch("feature", base);
     let after = graph_refs_fingerprint(&gix_repo);
 
     assert_ne!(before.local, after.local);
@@ -178,15 +140,12 @@ fn fingerprint_changes_when_branch_added_at_existing_commit() {
 
 #[test]
 fn fingerprint_buckets_remote_separately_from_local() {
-    // A remote-only move must not perturb the local bucket, so the local
-    // filter can ignore fetches.
     let (_tmp, repo) = init_temp_repo();
-    let base = repo.head().unwrap().peel_to_commit().unwrap();
+    let base = repo.head_oid().unwrap();
 
     let gix_repo = crate::git::open_gix(_tmp.path()).unwrap();
     let before = graph_refs_fingerprint(&gix_repo);
-    repo.reference("refs/remotes/origin/feature", base.id(), true, "remote tip")
-        .unwrap();
+    repo.set_ref("refs/remotes/origin/feature", base);
     let after = graph_refs_fingerprint(&gix_repo);
 
     assert_eq!(
@@ -201,10 +160,6 @@ fn query_status_detects_commit_in_linked_worktree() {
     if !crate::git::git_test_available() {
         return;
     }
-    // End-to-end through the public entry point with a real linked worktree:
-    // a commit made inside the worktree (on its own branch) must change the
-    // root's `refs` fingerprint while leaving the root's checked-out HEAD
-    // untouched — exactly the case the graph reload gate previously missed.
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("root");
     let wt = tmp.path().join("wt-feature");
@@ -223,7 +178,6 @@ fn query_status_detects_commit_in_linked_worktree() {
 
     assert!(git(&["init", "-q"], &root), "git init failed");
     assert!(git(&["commit", "-q", "--allow-empty", "-m", "init"], &root));
-    // Linked worktree checked out on its own branch (shares root refs/heads).
     assert!(git(
         &[
             "worktree",
@@ -238,7 +192,6 @@ fn query_status_detects_commit_in_linked_worktree() {
 
     let before = query_status(&root, &SubmoduleConfig::default()).unwrap();
 
-    // Commit inside the worktree only — the root's HEAD never moves.
     assert!(git(
         &["commit", "-q", "--allow-empty", "-m", "in worktree"],
         &wt,

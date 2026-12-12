@@ -1,54 +1,35 @@
 use super::*;
 use crate::git::ObjectId as Oid;
-use git2::{Repository, Signature};
+use crate::git::test_fixture::TestRepo;
 use std::str::FromStr;
 use tempfile::TempDir;
 
-pub(super) fn create_commit(
-    repo: &Repository,
-    message: &str,
-    parents: &[&git2::Commit],
-) -> git2::Oid {
+pub(super) fn create_commit(repo: &TestRepo, message: &str, parents: &[Oid]) -> Oid {
     create_commit_as(repo, message, "Test", parents)
 }
 
-fn create_commit_as(
-    repo: &Repository,
-    message: &str,
-    author: &str,
-    parents: &[&git2::Commit],
-) -> git2::Oid {
-    let sig = Signature::now(author, "test@test.com").unwrap();
-    let tree_id = repo.index().unwrap().write_tree().unwrap();
-    let tree = repo.find_tree(tree_id).unwrap();
-    repo.commit(Some("HEAD"), &sig, &sig, message, &tree, parents)
-        .unwrap()
+fn create_commit_as(repo: &TestRepo, message: &str, author: &str, parents: &[Oid]) -> Oid {
+    let tree_id = repo.write_tree_from_index();
+    let sig = (author, "test@test.com", 1_700_000_000, 0);
+    repo.commit_with_time(Some("HEAD"), sig, sig, message, tree_id, parents)
 }
 
 /// Create a commit object without updating any ref, so two divergent children
 /// of the same parent can be built without first-parent/HEAD fast-forward
 /// conflicts. The caller points refs at the returned oid explicitly.
-pub(super) fn create_commit_no_ref(
-    repo: &Repository,
-    message: &str,
-    parents: &[&git2::Commit],
-) -> git2::Oid {
-    let sig = Signature::now("Test", "test@test.com").unwrap();
-    let tree_id = repo.index().unwrap().write_tree().unwrap();
-    let tree = repo.find_tree(tree_id).unwrap();
-    repo.commit(None, &sig, &sig, message, &tree, parents)
-        .unwrap()
+pub(super) fn create_commit_no_ref(repo: &TestRepo, message: &str, parents: &[Oid]) -> Oid {
+    let tree_id = repo.write_tree_from_index();
+    repo.commit_tree(None, message, tree_id, parents)
 }
 
 #[test]
 fn branch_filter_walks_from_the_selected_branch() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let root_oid = create_commit(&repo, "root", &[]);
-    let root = repo.find_commit(root_oid).unwrap();
-    repo.branch("feature", &root, false).unwrap();
-    create_commit(&repo, "main-only", &[&root]);
+    repo.create_branch("feature", root_oid);
+    create_commit(&repo, "main-only", &[root_oid]);
 
     let options = GraphOptions {
         filters: GraphFilters {
@@ -69,12 +50,11 @@ fn branch_filter_walks_from_the_selected_branch() {
 #[test]
 fn branch_catalog_includes_refs_outside_the_active_walk() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let root_oid = create_commit(&repo, "root", &[]);
-    let root = repo.find_commit(root_oid).unwrap();
-    repo.branch("feature", &root, false).unwrap();
-    create_commit(&repo, "main-only", &[&root]);
+    repo.create_branch("feature", root_oid);
+    create_commit(&repo, "main-only", &[root_oid]);
 
     let names = GraphBuilder::branch_names(tmp.path(), &crate::config::BranchFilter::All).unwrap();
 
@@ -84,13 +64,12 @@ fn branch_catalog_includes_refs_outside_the_active_walk() {
 #[test]
 fn branch_filter_hides_unselected_labels_at_a_shared_tip() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let root_oid = create_commit(&repo, "root", &[]);
-    let root = repo.find_commit(root_oid).unwrap();
-    repo.branch("feature", &root, false).unwrap();
+    repo.create_branch("feature", root_oid);
 
-    let head_name = repo.head().unwrap().shorthand().unwrap().to_string();
+    let head_name = repo.head_branch().unwrap();
     let options = GraphOptions {
         filters: GraphFilters {
             branches: Some([head_name].into_iter().collect()),
@@ -119,12 +98,10 @@ fn branch_filter_hides_unselected_labels_at_a_shared_tip() {
 #[test]
 fn empty_branch_selection_hides_history_even_when_tags_are_enabled() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let root_oid = create_commit(&repo, "root", &[]);
-    let root = repo.find_commit(root_oid).unwrap();
-    repo.tag_lightweight("v1.0.0", root.as_object(), false)
-        .unwrap();
+    repo.set_ref("refs/tags/v1.0.0", root_oid);
 
     let options = GraphOptions {
         filters: GraphFilters {
@@ -146,11 +123,10 @@ fn empty_branch_selection_hides_history_even_when_tags_are_enabled() {
 #[test]
 fn author_filter_only_returns_selected_authors() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let root_oid = create_commit_as(&repo, "keep", "Alice", &[]);
-    let root = repo.find_commit(root_oid).unwrap();
-    create_commit_as(&repo, "skip", "Bob", &[&root]);
+    create_commit_as(&repo, "skip", "Bob", &[root_oid]);
 
     let options = GraphOptions {
         filters: GraphFilters {
@@ -169,17 +145,15 @@ fn author_filter_only_returns_selected_authors() {
 #[test]
 fn test_linear_history_single_lane() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let oid1 = create_commit(&repo, "first", &[]);
-    let c1 = repo.find_commit(oid1).unwrap();
-    let _oid2 = create_commit(&repo, "second", &[&c1]);
+    let _oid2 = create_commit(&repo, "second", &[oid1]);
 
     let builder = GraphBuilder::new();
     let rows = builder.build(tmp.path(), &GraphOptions::default()).unwrap();
 
     assert_eq!(rows.len(), 2);
-    // All commits should be in column 0
     for row in &rows {
         assert_eq!(row.commit_col, 0);
     }
@@ -187,24 +161,13 @@ fn test_linear_history_single_lane() {
 
 fn diamond_history() -> (TempDir, [Oid; 4]) {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
     let root_oid = create_commit(&repo, "root", &[]);
-    let root = repo.find_commit(root_oid).unwrap();
-    let left_oid = create_commit_no_ref(&repo, "left", &[&root]);
-    let right_oid = create_commit_no_ref(&repo, "right", &[&root]);
-    let left = repo.find_commit(left_oid).unwrap();
-    let right = repo.find_commit(right_oid).unwrap();
-    let merge = create_commit_no_ref(&repo, "merge", &[&left, &right]);
-    repo.set_head_detached(merge).unwrap();
-    (
-        tmp,
-        [
-            merge.into(),
-            left_oid.into(),
-            right_oid.into(),
-            root_oid.into(),
-        ],
-    )
+    let left_oid = create_commit_no_ref(&repo, "left", &[root_oid]);
+    let right_oid = create_commit_no_ref(&repo, "right", &[root_oid]);
+    let merge = create_commit_no_ref(&repo, "merge", &[left_oid, right_oid]);
+    repo.set_head_detached(merge);
+    (tmp, [merge, left_oid, right_oid, root_oid])
 }
 
 #[test]
@@ -228,7 +191,7 @@ fn test_merge_creates_two_lanes() {
 #[test]
 fn test_root_commit_closes_lane() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let _oid1 = create_commit(&repo, "only", &[]);
 
@@ -254,13 +217,11 @@ fn test_multiple_branches_assign_different_columns() {
 #[test]
 fn test_graph_rows_carry_labels() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let oid1 = create_commit(&repo, "first", &[]);
-    let c1 = repo.find_commit(oid1).unwrap();
-    let _oid2 = create_commit(&repo, "second", &[&c1]);
+    let _oid2 = create_commit(&repo, "second", &[oid1]);
 
-    // HEAD is on the default branch — tip commit should have a label
     let builder = GraphBuilder::new();
     let rows = builder.build(tmp.path(), &GraphOptions::default()).unwrap();
 
@@ -274,7 +235,7 @@ fn test_graph_rows_carry_labels() {
 #[test]
 fn test_head_marked() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let _oid1 = create_commit(&repo, "init", &[]);
 
@@ -288,29 +249,13 @@ fn test_head_marked() {
 #[test]
 fn test_merge_is_merge_true() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let oid1 = create_commit(&repo, "root", &[]);
-    let c1 = repo.find_commit(oid1).unwrap();
-
-    let sig = Signature::now("Test", "test@test.com").unwrap();
-    let tree_id = repo.index().unwrap().write_tree().unwrap();
-    let tree = repo.find_tree(tree_id).unwrap();
-
-    let oid2 = repo
-        .commit(None, &sig, &sig, "branch-a", &tree, &[&c1])
-        .unwrap();
-    let c2 = repo.find_commit(oid2).unwrap();
-
-    let oid3 = repo
-        .commit(None, &sig, &sig, "branch-b", &tree, &[&c1])
-        .unwrap();
-    let c3 = repo.find_commit(oid3).unwrap();
-
-    let merge_oid = repo
-        .commit(None, &sig, &sig, "merge", &tree, &[&c2, &c3])
-        .unwrap();
-    repo.set_head_detached(merge_oid).unwrap();
+    let oid2 = create_commit_no_ref(&repo, "branch-a", &[oid1]);
+    let oid3 = create_commit_no_ref(&repo, "branch-b", &[oid1]);
+    let merge_oid = create_commit_no_ref(&repo, "merge", &[oid2, oid3]);
+    repo.set_head_detached(merge_oid);
 
     let builder = GraphBuilder::new();
     let rows = builder.build(tmp.path(), &GraphOptions::default()).unwrap();
@@ -387,7 +332,7 @@ fn test_merge_right_horizontal_fill() {
     let oid_b = Oid::from_str("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
     let oid_target = Oid::from_str("cccccccccccccccccccccccccccccccccccccccc").unwrap();
 
-    // Commit at col 0, first parent already in col 2 → MergeRight
+    // Commit at col 0, first parent already in col 2 -> MergeRight
     builder.active_lanes = vec![Some(oid_commit), Some(oid_b), Some(oid_target)];
 
     let (col, lanes, spans) = builder.process_commit(oid_commit, &[oid_target]);
@@ -416,18 +361,15 @@ fn test_first_parent_simplifies_graph() {
 #[test]
 fn test_tag_labels_appear_on_tagged_commit() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let oid = create_commit(&repo, "tagged commit", &[]);
-
-    // Create a lightweight tag
-    let obj = repo.find_object(oid, None).unwrap();
-    repo.tag_lightweight("v1.0.0", &obj, false).unwrap();
+    repo.set_ref("refs/tags/v1.0.0", oid);
 
     let builder = GraphBuilder::new();
     let rows = builder.build(tmp.path(), &GraphOptions::default()).unwrap();
 
-    let tagged_row = rows.iter().find(|r| r.oid == Oid::from(oid)).unwrap();
+    let tagged_row = rows.iter().find(|r| r.oid == oid).unwrap();
     let tag_labels: Vec<_> = tagged_row.labels.iter().filter(|l| l.is_tag).collect();
     assert_eq!(tag_labels.len(), 1);
     assert_eq!(tag_labels[0].name, "v1.0.0");
@@ -435,49 +377,29 @@ fn test_tag_labels_appear_on_tagged_commit() {
 
 #[test]
 fn test_stash_label_visible_when_parent_unreachable_from_head() {
-    // Regression: orphaned stashes (parent commit unreachable from any
-    // branch/HEAD after the user resets or deletes the branch) still
-    // need to render. The revwalk is seeded from `ref_map.keys()`,
-    // which `merge_stash_labels` extends with each stash's parent oid,
-    // so the parent commit row gets walked even when HEAD has moved on.
     use std::fs;
     let tmp = TempDir::new().unwrap();
-    let mut repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
-    // Commit A — root.
     let oid_a = create_commit(&repo, "A", &[]);
 
-    // Commit B — child of A, becomes HEAD.
     let file = tmp.path().join("b.txt");
     fs::write(&file, "b").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(std::path::Path::new("b.txt")).unwrap();
-    index.write().unwrap();
-    let oid_b = {
-        let c_a = repo.find_commit(oid_a).unwrap();
-        create_commit(&repo, "B", &[&c_a])
-    };
+    repo.stage_path(std::path::Path::new("b.txt"));
+    let oid_b = create_commit(&repo, "B", &[oid_a]);
 
-    // Stash a working-tree change while HEAD is at B → stash parent = B.
     fs::write(&file, "uncommitted").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(std::path::Path::new("b.txt")).unwrap();
-    index.write().unwrap();
-    let stasher = Signature::now("Test", "test@test.com").unwrap();
-    repo.stash_save2(&stasher, Some("orphan-stash"), None)
-        .unwrap();
+    repo.stage_path(std::path::Path::new("b.txt"));
+    repo.save_stash("orphan-stash", false);
 
-    // Move HEAD back to A — B is now unreachable from HEAD/branches.
-    let obj_a = repo.find_object(oid_a, None).unwrap();
-    repo.reset(&obj_a, git2::ResetType::Hard, None).unwrap();
+    repo.reset_hard(oid_a);
 
     let builder = GraphBuilder::new();
     let rows = builder.build(tmp.path(), &GraphOptions::default()).unwrap();
 
-    // B's row must still appear, carrying the stash label.
     let b_row = rows
         .iter()
-        .find(|r| r.oid == Oid::from(oid_b))
+        .find(|r| r.oid == oid_b)
         .expect("orphaned stash parent commit should still be walked");
     let stash_labels: Vec<_> = b_row.labels.iter().filter(|l| l.is_stash).collect();
     assert_eq!(stash_labels.len(), 1);
@@ -488,28 +410,22 @@ fn test_stash_label_visible_when_parent_unreachable_from_head() {
 fn test_stash_label_attaches_to_parent_commit() {
     use std::fs;
     let tmp = TempDir::new().unwrap();
-    let mut repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
-    // Initial commit so we have a HEAD to stash from.
     let initial_oid = create_commit(&repo, "init", &[]);
 
-    // Modify the working tree so there's something to stash.
     let file = tmp.path().join("scratch.txt");
     fs::write(&file, "uncommitted change").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(std::path::Path::new("scratch.txt")).unwrap();
-    index.write().unwrap();
+    repo.stage_path(std::path::Path::new("scratch.txt"));
 
-    let stasher = Signature::now("Test", "test@test.com").unwrap();
-    repo.stash_save2(&stasher, Some("first stash"), None)
-        .unwrap();
+    repo.save_stash("first stash", false);
 
     let builder = GraphBuilder::new();
     let rows = builder.build(tmp.path(), &GraphOptions::default()).unwrap();
 
     let parent_row = rows
         .iter()
-        .find(|r| r.oid == Oid::from(initial_oid))
+        .find(|r| r.oid == initial_oid)
         .expect("initial commit row");
     let stash_labels: Vec<_> = parent_row.labels.iter().filter(|l| l.is_stash).collect();
     assert_eq!(stash_labels.len(), 1, "expected one stash label");
@@ -519,18 +435,15 @@ fn test_stash_label_attaches_to_parent_commit() {
 #[test]
 fn test_tags_sort_after_branches() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let oid = create_commit(&repo, "init", &[]);
-
-    let obj = repo.find_object(oid, None).unwrap();
-    repo.tag_lightweight("v0.1", &obj, false).unwrap();
+    repo.set_ref("refs/tags/v0.1", oid);
 
     let builder = GraphBuilder::new();
     let rows = builder.build(tmp.path(), &GraphOptions::default()).unwrap();
 
     let row = &rows[0];
-    // HEAD branch label should come before tag
     assert!(row.labels.len() >= 2);
     let branch_idx = row.labels.iter().position(|l| !l.is_tag).unwrap();
     let tag_idx = row.labels.iter().position(|l| l.is_tag).unwrap();
@@ -543,7 +456,7 @@ fn test_tags_sort_after_branches() {
 #[test]
 fn test_filter_none_yields_no_labels() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let _oid1 = create_commit(&repo, "init", &[]);
 
@@ -565,21 +478,15 @@ fn test_filter_none_yields_no_labels() {
 #[test]
 fn merged_catalog_collapses_tracked_upstream_into_local_name() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let root_oid = create_commit(&repo, "root", &[]);
-    let root = repo.find_commit(root_oid).unwrap();
-    repo.branch("main", &root, false).unwrap();
+    repo.create_branch("main", root_oid);
 
-    // A commit only on the remote-tracking ref (ahead of local `main`).
-    let remote_oid = create_commit(&repo, "remote-new", &[&root]);
-    repo.reference("refs/remotes/origin/main", remote_oid, true, "test setup")
-        .unwrap();
-    repo.remote("origin", "https://example.com/repo.git")
-        .unwrap();
-
-    let mut main_branch = repo.find_branch("main", git2::BranchType::Local).unwrap();
-    main_branch.set_upstream(Some("origin/main")).unwrap();
+    let remote_oid = create_commit_no_ref(&repo, "remote-new", &[root_oid]);
+    repo.set_ref("refs/remotes/origin/main", remote_oid);
+    repo.add_remote("origin", "https://example.com/repo.git");
+    repo.set_branch_upstream("main", "origin", "refs/heads/main");
 
     let names = GraphBuilder::branch_names(tmp.path(), &crate::config::BranchFilter::All).unwrap();
     assert!(names.iter().any(|n| n == "main"), "got: {names:?}");
@@ -592,26 +499,15 @@ fn merged_catalog_collapses_tracked_upstream_into_local_name() {
 #[test]
 fn selecting_merged_branch_walks_from_both_local_and_upstream_tips() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let root_oid = create_commit(&repo, "root", &[]);
-    let root = repo.find_commit(root_oid).unwrap();
-    repo.branch("main", &root, false).unwrap();
-
-    // `main` and `origin/main` diverge off `root`: each gets its own commit.
-    // Neither commit is reachable from the other tip, so each appears only if
-    // its own tip is used as a walk root.
-    let local_oid = create_commit_no_ref(&repo, "local-new", &[&root]);
-    repo.reference("refs/heads/main", local_oid, true, "test setup")
-        .unwrap();
-    let remote_oid = create_commit_no_ref(&repo, "remote-new", &[&root]);
-    repo.reference("refs/remotes/origin/main", remote_oid, true, "test setup")
-        .unwrap();
-    repo.remote("origin", "https://example.com/repo.git")
-        .unwrap();
-
-    let mut main_branch = repo.find_branch("main", git2::BranchType::Local).unwrap();
-    main_branch.set_upstream(Some("origin/main")).unwrap();
+    let local_oid = create_commit_no_ref(&repo, "local-new", &[root_oid]);
+    repo.set_ref("refs/heads/main", local_oid);
+    let remote_oid = create_commit_no_ref(&repo, "remote-new", &[root_oid]);
+    repo.set_ref("refs/remotes/origin/main", remote_oid);
+    repo.add_remote("origin", "https://example.com/repo.git");
+    repo.set_branch_upstream("main", "origin", "refs/heads/main");
 
     let options = GraphOptions {
         filters: GraphFilters {
@@ -637,22 +533,16 @@ fn selecting_merged_branch_walks_from_both_local_and_upstream_tips() {
 #[test]
 fn remote_filter_keeps_an_upstream_branch_distinct() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let root_oid = create_commit(&repo, "root", &[]);
-    let root = repo.find_commit(root_oid).unwrap();
-    repo.branch("main", &root, false).unwrap();
+    repo.create_branch("main", root_oid);
 
-    let remote_oid = create_commit(&repo, "remote-new", &[&root]);
-    repo.reference("refs/remotes/origin/main", remote_oid, true, "test setup")
-        .unwrap();
-    repo.remote("origin", "https://example.com/repo.git")
-        .unwrap();
-    let mut main_branch = repo.find_branch("main", git2::BranchType::Local).unwrap();
-    main_branch.set_upstream(Some("origin/main")).unwrap();
+    let remote_oid = create_commit_no_ref(&repo, "remote-new", &[root_oid]);
+    repo.set_ref("refs/remotes/origin/main", remote_oid);
+    repo.add_remote("origin", "https://example.com/repo.git");
+    repo.set_branch_upstream("main", "origin", "refs/heads/main");
 
-    // In Remote-only mode the catalog must show the remote branch under its own
-    // name; the merge applies only when both sides are visible (All).
     let names =
         GraphBuilder::branch_names(tmp.path(), &crate::config::BranchFilter::Remote).unwrap();
     assert!(
@@ -668,26 +558,17 @@ fn remote_filter_keeps_an_upstream_branch_distinct() {
 #[test]
 fn untracked_remote_branch_stays_distinct_from_any_local() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let root_oid = create_commit(&repo, "root", &[]);
-    let root = repo.find_commit(root_oid).unwrap();
-    repo.branch("main", &root, false).unwrap();
+    repo.create_branch("main", root_oid);
 
-    // `main` tracks `origin/main`; `origin/other` is tracked by nobody. The
-    // tracked pair must collapse to one entry, the untracked remote must stay
-    // distinct — and no invented collapsed entry may appear.
-    let tracked_oid = create_commit_no_ref(&repo, "tracked-tip", &[&root]);
-    repo.reference("refs/remotes/origin/main", tracked_oid, true, "test setup")
-        .unwrap();
-    let other_oid = create_commit_no_ref(&repo, "other-remote-tip", &[&root]);
-    repo.reference("refs/remotes/origin/other", other_oid, true, "test setup")
-        .unwrap();
-    repo.remote("origin", "https://example.com/repo.git")
-        .unwrap();
-
-    let mut main_branch = repo.find_branch("main", git2::BranchType::Local).unwrap();
-    main_branch.set_upstream(Some("origin/main")).unwrap();
+    let tracked_oid = create_commit_no_ref(&repo, "tracked-tip", &[root_oid]);
+    repo.set_ref("refs/remotes/origin/main", tracked_oid);
+    let other_oid = create_commit_no_ref(&repo, "other-remote-tip", &[root_oid]);
+    repo.set_ref("refs/remotes/origin/other", other_oid);
+    repo.add_remote("origin", "https://example.com/repo.git");
+    repo.set_branch_upstream("main", "origin", "refs/heads/main");
 
     let names = GraphBuilder::branch_names(tmp.path(), &crate::config::BranchFilter::All).unwrap();
     assert!(
@@ -704,24 +585,16 @@ fn untracked_remote_branch_stays_distinct_from_any_local() {
 #[test]
 fn merged_selection_respects_disabled_remote_refs() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let root_oid = create_commit(&repo, "root", &[]);
-    let root = repo.find_commit(root_oid).unwrap();
-    repo.branch("main", &root, false).unwrap();
+    let local_oid = create_commit_no_ref(&repo, "local-new", &[root_oid]);
+    repo.set_ref("refs/heads/main", local_oid);
+    let remote_oid = create_commit_no_ref(&repo, "remote-new", &[root_oid]);
+    repo.set_ref("refs/remotes/origin/main", remote_oid);
+    repo.add_remote("origin", "https://example.com/repo.git");
+    repo.set_branch_upstream("main", "origin", "refs/heads/main");
 
-    let local_oid = create_commit_no_ref(&repo, "local-new", &[&root]);
-    repo.reference("refs/heads/main", local_oid, true, "test setup")
-        .unwrap();
-    let remote_oid = create_commit_no_ref(&repo, "remote-new", &[&root]);
-    repo.reference("refs/remotes/origin/main", remote_oid, true, "test setup")
-        .unwrap();
-    repo.remote("origin", "https://example.com/repo.git")
-        .unwrap();
-    let mut main_branch = repo.find_branch("main", git2::BranchType::Local).unwrap();
-    main_branch.set_upstream(Some("origin/main")).unwrap();
-
-    // Turn off remote refs: the merged selection must drop the upstream tip.
     let refs = GraphRefFilters {
         remote: false,
         ..GraphRefFilters::default()
@@ -749,25 +622,17 @@ fn merged_selection_respects_disabled_remote_refs() {
 #[test]
 fn ambiguous_shared_upstream_keeps_remote_distinct() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
 
     let root_oid = create_commit(&repo, "root", &[]);
-    let root = repo.find_commit(root_oid).unwrap();
-    repo.branch("main", &root, false).unwrap();
-    repo.branch("dev", &root, false).unwrap();
+    repo.create_branch("main", root_oid);
+    repo.create_branch("dev", root_oid);
 
-    let remote_oid = create_commit(&repo, "remote-tip", &[&root]);
-    repo.reference("refs/remotes/origin/main", remote_oid, true, "test setup")
-        .unwrap();
-    repo.remote("origin", "https://example.com/repo.git")
-        .unwrap();
-
-    // Both `main` and `dev` track the SAME upstream `origin/main`. The collapse
-    // is ambiguous, so the remote must stay its own distinct catalog entry.
-    let mut main_branch = repo.find_branch("main", git2::BranchType::Local).unwrap();
-    main_branch.set_upstream(Some("origin/main")).unwrap();
-    let mut dev_branch = repo.find_branch("dev", git2::BranchType::Local).unwrap();
-    dev_branch.set_upstream(Some("origin/main")).unwrap();
+    let remote_oid = create_commit_no_ref(&repo, "remote-tip", &[root_oid]);
+    repo.set_ref("refs/remotes/origin/main", remote_oid);
+    repo.add_remote("origin", "https://example.com/repo.git");
+    repo.set_branch_upstream("main", "origin", "refs/heads/main");
+    repo.set_branch_upstream("dev", "origin", "refs/heads/main");
 
     let names = GraphBuilder::branch_names(tmp.path(), &crate::config::BranchFilter::All).unwrap();
     assert!(
@@ -798,10 +663,9 @@ fn additional_parent_in_existing_lane_emits_horizontal_connector() {
 #[test]
 fn nested_slash_tags_resolve_via_tag_glob() {
     let tmp = TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
     let root = create_commit(&repo, "root", &[]);
-    repo.reference("refs/tags/releases/v1.0", root, true, "nested tag")
-        .unwrap();
+    repo.set_ref("refs/tags/releases/v1.0", root);
 
     let rows = GraphBuilder::new()
         .build(tmp.path(), &GraphOptions::default())
@@ -821,16 +685,12 @@ fn revision_scoped_handles_placeholder_head_on_repo_and_linked_worktree() {
     let tmp = TempDir::new().unwrap();
     let main_dir = tmp.path().join("main");
     let wt_dir = tmp.path().join("wt");
-    let repo = Repository::init(&main_dir).unwrap();
+    let repo = TestRepo::init(&main_dir);
     let root_oid = create_commit(&repo, "root", &[]);
-    let root = repo.find_commit(root_oid).unwrap();
-    repo.branch("wt", &root, false).unwrap();
-    let mut add_opts = git2::WorktreeAddOptions::new();
-    let wt_ref = repo.find_reference("refs/heads/wt").unwrap();
-    add_opts.reference(Some(&wt_ref));
-    repo.worktree("wt", &wt_dir, Some(&add_opts)).unwrap();
+    repo.create_branch("wt", root_oid);
+    repo.add_worktree("wt", &wt_dir, Some("refs/heads/wt"));
 
-    let wt_head = repo.commondir().join("worktrees").join("wt").join("HEAD");
+    let wt_head = repo.common_dir().join("worktrees").join("wt").join("HEAD");
     std::fs::write(&wt_head, "ref: refs/heads/.invalid\n").unwrap();
 
     let main_rev_placeholder =

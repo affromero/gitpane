@@ -58,7 +58,7 @@ pub(in crate::bridge) fn files(scope: &Scope, request: FilesRequest) -> Result<V
     if !valid_oid(&request.oid) {
         return Err(BridgeError::new(
             "invalid_request",
-            "A full 40-character stash object ID is required.",
+            "A full stash object ID is required.",
         ));
     }
     let repo = scope.repository(&request.repo)?;

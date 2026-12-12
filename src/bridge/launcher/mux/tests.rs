@@ -7,6 +7,7 @@ use std::process::Command;
 use super::{ChoicesRequest, ExecuteRequest, choices, execute};
 use crate::bridge::launcher::{actions, load};
 use crate::bridge::scope::Scope;
+use crate::git::test_fixture::TestRepo;
 
 const CHILD: &str = "GITPANE_LAUNCHER_TEST_CHILD";
 
@@ -57,7 +58,7 @@ fn fixture() -> (std::path::PathBuf, Scope) {
     let root = std::path::PathBuf::from(std::env::var_os("GITPANE_LAUNCHER_TEST_ROOT").unwrap());
     let repo = root.join("repo $(touch unsafe)");
     fs::create_dir(&repo).unwrap();
-    git2::Repository::init(&repo).unwrap();
+    TestRepo::init(&repo);
     let scope = Scope::new(vec![repo.clone()]).unwrap();
     (repo, scope)
 }
@@ -135,31 +136,13 @@ fn tmux_alias_launch_is_pinned_and_rejects_changed_target_or_config() {
         "[review]\ncommand = 'printf %s {base} {path}'\nplacement = 'split-window -h -t agents'\n",
     )
     .unwrap();
-    let repository = git2::Repository::open(&repo).unwrap();
-    let tree_id = repository.treebuilder(None).unwrap().write().unwrap();
-    let tree = repository.find_tree(tree_id).unwrap();
-    let signature = git2::Signature::now("Gitpane Test", "test@example.invalid").unwrap();
-    let commit = repository
-        .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-        .unwrap();
+    let repository = TestRepo::open(&repo);
+    let tree_id = repository.write_tree(&[]);
+    let commit = repository.commit_tree(Some("HEAD"), "initial", tree_id, &[]);
     for branch in ["main", "topic"] {
-        repository
-            .reference(
-                &format!("refs/remotes/origin/{branch}"),
-                commit,
-                true,
-                "test",
-            )
-            .unwrap();
+        repository.set_ref(&format!("refs/remotes/origin/{branch}"), commit);
     }
-    repository
-        .reference_symbolic(
-            "refs/remotes/origin/HEAD",
-            "refs/remotes/origin/main",
-            true,
-            "test",
-        )
-        .unwrap();
+    repository.set_symbolic_ref("refs/remotes/origin/HEAD", "refs/remotes/origin/main");
     let action = actions(&load().unwrap()).remove(1);
     let selection = choices(
         &scope,
@@ -192,14 +175,7 @@ fn tmux_alias_launch_is_pinned_and_rejects_changed_target_or_config() {
             .contains("origin/main")
     );
     fs::remove_file(root.join("launched")).unwrap();
-    repository
-        .reference_symbolic(
-            "refs/remotes/origin/HEAD",
-            "refs/remotes/origin/topic",
-            true,
-            "test",
-        )
-        .unwrap();
+    repository.set_symbolic_ref("refs/remotes/origin/HEAD", "refs/remotes/origin/topic");
     assert_eq!(
         execute(&scope, review_request()).unwrap_err().code,
         "stale_launcher"

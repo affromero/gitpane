@@ -365,7 +365,7 @@ fn collect_worktree_branches(
             Err(error) if strict => return Err(error.into()),
             Err(_) => continue,
         };
-        // Skip unborn or placeholder HEADs (no commit target yet), matching git2.
+        // Skip unborn or placeholder HEADs (no commit target yet), matching `git log --all`.
         let Some(branch_bytes) = head.target_oid().and_then(|_| head.symbolic_target_bytes())
         else {
             continue;

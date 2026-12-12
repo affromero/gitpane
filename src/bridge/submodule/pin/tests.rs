@@ -1,6 +1,6 @@
 use super::*;
 use crate::bridge::submodule::tests::{commit_file, fixture};
-use git2::Repository;
+use crate::git::test_fixture::TestRepo;
 use std::fs;
 
 fn link(scope: &Scope, parent: &Path, path: &str) -> Link {
@@ -23,10 +23,7 @@ fn request(root: &Path, chain: Vec<Link>) -> Request {
 fn discovery_checks_registration_and_identity_without_requiring_child_head() {
     let (_temp, parent, child, scope) = fixture();
     let expected = link(&scope, &parent, "child");
-    Repository::open(&child)
-        .unwrap()
-        .set_head("refs/heads/unborn")
-        .unwrap();
+    TestRepo::open(&child).set_head_symbolic("refs/heads/unborn");
     let input = || DiscoverRequest {
         repo: parent.clone(),
         path: "child".into(),
@@ -89,17 +86,8 @@ fn copy_directory(source: &Path, destination: &Path) {
 #[test]
 fn durable_nested_pin_survives_commits_and_working_changes() {
     let (temp, parent, child, scope) = fixture();
-    let child_repo = Repository::open(&child).unwrap();
-    let mut module = child_repo
-        .submodule(
-            temp.path().join("source").to_str().unwrap(),
-            Path::new("nested"),
-            true,
-        )
-        .unwrap();
-    module.clone(None).unwrap();
-    module.add_finalize().unwrap();
-    drop(module);
+    let child_repo = TestRepo::open(&child);
+    child_repo.add_submodule(&temp.path().join("source"), "nested");
     let links = vec![
         link(&scope, &parent, "child"),
         link(&scope, &child, "nested"),
@@ -116,7 +104,7 @@ fn durable_nested_pin_survives_commits_and_working_changes() {
     );
     commit_file(&child_repo, "new", "new commit");
     fs::write(child.join("nested/base"), "modified").unwrap();
-    let nested_repo = Repository::open(child.join("nested")).unwrap();
+    let nested_repo = TestRepo::open(&child.join("nested"));
     commit_file(&nested_repo, "next", "nested commit");
     assert_eq!(validate(&scope, input).unwrap(), json!({"repos": expected}));
     fs::write(child.join("nested/base"), "work in progress").unwrap();
@@ -136,9 +124,9 @@ fn durable_nested_pin_survives_commits_and_working_changes() {
 fn pin_rejects_repointed_gitdir_even_when_head_is_unchanged() {
     let (_temp, parent, child, scope) = fixture();
     let input = request(&parent, vec![link(&scope, &parent, "child")]);
-    let repo = Repository::open(&child).unwrap();
-    let head = repo.head().unwrap().target().unwrap();
-    let original = repo.path().canonicalize().unwrap();
+    let repo = TestRepo::open(&child);
+    let head = repo.head_oid().unwrap();
+    let original = repo.git_dir().canonicalize().unwrap();
     drop(repo);
     let replacement = original.parent().unwrap().join("replacement-pin");
     copy_directory(&original, &replacement);
@@ -147,10 +135,7 @@ fn pin_rejects_repointed_gitdir_even_when_head_is_unchanged() {
         format!("gitdir: {}\n", replacement.display()),
     )
     .unwrap();
-    assert_eq!(
-        Repository::open(&child).unwrap().head().unwrap().target(),
-        Some(head)
-    );
+    assert_eq!(TestRepo::open(&child).head_oid(), Some(head));
     assert_eq!(validate(&scope, input).unwrap_err().code, "stale_target");
 }
 
@@ -211,15 +196,12 @@ fn removed_registration_invalidates_pin_even_if_gitlink_and_child_remain() {
 fn configured_submodule_requires_a_head_or_index_gitlink() {
     let (_temp, parent, child, scope) = fixture();
     let input = request(&parent, vec![link(&scope, &parent, "child")]);
-    let repo = Repository::open(&parent).unwrap();
-    let mut index = repo.index().unwrap();
-    index.remove_path(Path::new("child")).unwrap();
-    index.write().unwrap();
+    let repo = TestRepo::open(&parent);
+    repo.remove_from_index("child");
     assert!(
         validate(&scope, input.clone()).is_ok(),
         "HEAD still contains the gitlink"
     );
-    drop(index);
     commit_file(&repo, "parent", "gitlink removed");
     assert!(child.join(".git").exists());
     assert!(parent.join(".gitmodules").exists());

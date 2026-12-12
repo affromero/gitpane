@@ -536,21 +536,12 @@ pub(super) fn plan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use git2::{Repository, Signature};
+    use crate::git::test_fixture::TestRepo;
 
-    fn fixture() -> (tempfile::TempDir, Repository) {
+    fn fixture() -> (tempfile::TempDir, TestRepo) {
         let dir = tempfile::tempdir().unwrap();
-        let repo = Repository::init(dir.path()).unwrap();
-        fs::write(dir.path().join("file"), b"original").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("file")).unwrap();
-        index.write().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let signature = Signature::now("Test", "test@example.com").unwrap();
-        repo.commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-            .unwrap();
-        drop(tree);
+        let repo = TestRepo::init(dir.path());
+        repo.commit_file("file", b"original", "initial");
         (dir, repo)
     }
 
@@ -599,15 +590,11 @@ mod tests {
         fs::write(&path, b"changed2").unwrap();
         let second = identity(dir.path(), "file", FileOperation::Discard);
         assert_ne!(first, second);
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("file")).unwrap();
-        index.write().unwrap();
+        repo.stage_path(Path::new("file"));
         fs::write(&path, b"changed3").unwrap();
         let staged = identity(dir.path(), "file", FileOperation::Discard);
-        let mut entry = index.get_path(Path::new("file"), 0).unwrap();
-        entry.id = repo.blob(b"different staged content").unwrap();
-        index.add(&entry).unwrap();
-        index.write().unwrap();
+        let blob_id = repo.write_blob(b"different staged content");
+        repo.stage_entry("file", gix::index::entry::Mode::FILE, blob_id, 0);
         assert_ne!(staged, identity(dir.path(), "file", FileOperation::Discard));
     }
 
@@ -616,18 +603,9 @@ mod tests {
         let (dir, repo) = fixture();
         fs::write(dir.path().join("file"), b"dirty").unwrap();
         let before = identity(dir.path(), "file", FileOperation::Discard);
-        let head = repo.head().unwrap().peel_to_commit().unwrap();
-        let tree = head.tree().unwrap();
-        let signature = Signature::now("Test", "test@example.com").unwrap();
-        repo.commit(
-            Some("HEAD"),
-            &signature,
-            &signature,
-            "another",
-            &tree,
-            &[&head],
-        )
-        .unwrap();
+        let head = repo.head_oid().unwrap();
+        let tree = repo.head_tree_id().unwrap();
+        repo.commit_tree(Some("HEAD"), "another", tree, &[head]);
         assert_ne!(before, identity(dir.path(), "file", FileOperation::Discard));
     }
 
@@ -724,17 +702,15 @@ mod tests {
     #[test]
     fn placeholder_head_produces_distinct_file_identity_token() {
         let dir = tempfile::TempDir::new().unwrap();
-        let repo = git2::Repository::init(dir.path()).unwrap();
+        let repo = TestRepo::init(dir.path());
         fs::write(dir.path().join("file"), "staged\n").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("file")).unwrap();
-        index.write().unwrap();
+        repo.stage_path(Path::new("file"));
 
-        fs::write(repo.path().join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+        repo.set_head_symbolic("refs/heads/.invalid");
         let placeholder = identity(dir.path(), "file", FileOperation::Discard);
         assert!(!placeholder.is_empty());
 
-        fs::write(repo.path().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        repo.set_head_symbolic("refs/heads/main");
         let unborn_main = identity(dir.path(), "file", FileOperation::Discard);
         assert_ne!(placeholder, unborn_main);
     }

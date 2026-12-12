@@ -347,7 +347,7 @@ fn failed_git_queries_report_stderr_instead_of_empty_content() {
         return;
     }
     let tmp = tempfile::TempDir::new().unwrap();
-    git2::Repository::init(tmp.path()).unwrap();
+    crate::git::test_fixture::TestRepo::init(tmp.path());
     let output = super::git_command(tmp.path())
         .args(["log", "missing-reference"])
         .output();

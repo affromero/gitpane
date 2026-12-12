@@ -199,7 +199,7 @@ fn changed_tree_files(
                 } if !source_entry_mode.is_tree() && !entry_mode.is_tree() => {
                     if source_entry_mode.is_commit() || entry_mode.is_commit() {
                         // Keep moved gitlinks as canonical deleted + added entries,
-                        // matching libgit2/Git submodule pointer diff semantics.
+                        // matching Git submodule pointer diff semantics.
                         raw_changes.push(RawChange {
                             status: "D",
                             path: source_location.to_owned(),
@@ -455,42 +455,50 @@ pub(crate) fn commit_file_diff(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use git2::{Oid, Repository, Signature};
-    use std::fs;
+    use crate::git::test_fixture::TestRepo;
+    use gix::objs::tree::EntryKind;
     use tempfile::TempDir;
 
-    fn committed_tree(repo: &Repository, parent: Option<Oid>, entries: &[(&str, Oid, i32)]) -> Oid {
-        let mut builder = repo.treebuilder(None).unwrap();
-        for (path, oid, mode) in entries {
-            builder.insert(path, *oid, *mode).unwrap();
+    fn entry_kind(mode: i32) -> EntryKind {
+        match mode {
+            0o100644 => EntryKind::Blob,
+            0o100755 => EntryKind::BlobExecutable,
+            0o120000 => EntryKind::Link,
+            0o160000 => EntryKind::Commit,
+            0o040000 => EntryKind::Tree,
+            other => panic!("unexpected mode {other:#o}"),
         }
-        let tree = repo.find_tree(builder.write().unwrap()).unwrap();
-        let signature = Signature::now("Test", "test@example.invalid").unwrap();
-        let parent = parent.map(|oid| repo.find_commit(oid).unwrap());
-        let parents: Vec<_> = parent.iter().collect();
-        repo.commit(None, &signature, &signature, "fixture", &tree, &parents)
-            .unwrap()
     }
 
-    fn single_detailed(repo: &Repository, oid: Oid) -> CommitFile {
+    fn committed_tree(
+        repo: &TestRepo,
+        parent: Option<ObjectId>,
+        entries: &[(&str, ObjectId, i32)],
+    ) -> ObjectId {
+        let converted: Vec<_> = entries
+            .iter()
+            .map(|(path, oid, mode)| (*path, entry_kind(*mode), *oid))
+            .collect();
+        let tree_id = repo.write_tree(&converted);
+        let parents: Vec<_> = parent.into_iter().collect();
+        repo.commit_tree(None, "fixture", tree_id, &parents)
+    }
+
+    fn single_detailed(repo: &TestRepo, oid: ObjectId) -> CommitFile {
         let (_, _, mut files) =
-            list_commit_files_detailed(repo.workdir().unwrap(), &oid.to_string()).unwrap();
+            list_commit_files_detailed(repo.workdir(), &oid.to_string()).unwrap();
         assert_eq!(files.len(), 1);
         files.remove(0)
     }
 
-    fn assert_side(side: &Option<GitlinkSide>, kind: &str, oid: Oid, mode: i32) {
+    fn assert_side(side: &Option<GitlinkSide>, kind: &str, oid: ObjectId, mode: i32) {
         let side = side.as_ref().unwrap();
-        assert_eq!(
-            (side.kind, side.oid, side.mode),
-            (kind, ObjectId::from(oid), mode)
-        );
+        assert_eq!((side.kind, side.oid, side.mode), (kind, oid, mode));
     }
 
     #[test]
     fn gitlink_root_add_modify_and_delete_use_commit_tree_pointers() {
         let (_temp, repo, first) = create_repo_with_file("base", "content");
-        let first = Oid::from_str(&first).unwrap();
         let second = committed_tree(&repo, Some(first), &[]);
         let root = committed_tree(&repo, None, &[("child", first, 0o160000)]);
         let root_file = single_detailed(&repo, root);
@@ -518,11 +526,9 @@ mod tests {
     #[test]
     fn moved_gitlink_reports_canonical_deleted_and_added_entries() {
         let (_temp, repo, pointer) = create_repo_with_file("base", "content");
-        let pointer = Oid::from_str(&pointer).unwrap();
         let before = committed_tree(&repo, None, &[("old", pointer, 0o160000)]);
         let after = committed_tree(&repo, Some(before), &[("new", pointer, 0o160000)]);
-        let (_, _, files) =
-            list_commit_files_detailed(repo.workdir().unwrap(), &after.to_string()).unwrap();
+        let (_, _, files) = list_commit_files_detailed(repo.workdir(), &after.to_string()).unwrap();
         assert_eq!(files.len(), 2);
         let old = files.iter().find(|file| file.path == "old").unwrap();
         let new = files.iter().find(|file| file.path == "new").unwrap();
@@ -539,8 +545,7 @@ mod tests {
     #[test]
     fn gitlink_type_changes_keep_the_real_file_side() {
         let (_temp, repo, pointer) = create_repo_with_file("base", "content");
-        let pointer = Oid::from_str(&pointer).unwrap();
-        let blob = repo.blob(b"regular content\n").unwrap();
+        let blob = repo.write_blob(b"regular content\n");
         let file = committed_tree(&repo, None, &[("child", blob, 0o100644)]);
         let link = committed_tree(&repo, Some(file), &[("child", pointer, 0o160000)]);
         let changed = single_detailed(&repo, link);
@@ -557,9 +562,8 @@ mod tests {
     #[test]
     fn revision_files_pair_gitlinks_with_file_and_symlink_type_changes() {
         let (_temp, repo, pointer) = create_repo_with_file("base", "content");
-        let pointer = Oid::from_str(&pointer).unwrap();
-        let file = repo.blob(b"regular content\n").unwrap();
-        let symlink = repo.blob(b"target").unwrap();
+        let file = repo.write_blob(b"regular content\n");
+        let symlink = repo.write_blob(b"target");
         let link = committed_tree(&repo, None, &[("child", pointer, 0o160000)]);
         let regular = committed_tree(&repo, Some(link), &[("child", file, 0o100644)]);
         let symlink_commit = committed_tree(&repo, Some(link), &[("child", symlink, 0o120000)]);
@@ -591,12 +595,7 @@ mod tests {
                 0o160000,
             ),
         ] {
-            let files = list_revision_files(
-                repo.workdir().unwrap(),
-                Some(ObjectId::from(base)),
-                Some(ObjectId::from(head)),
-            )
-            .unwrap();
+            let files = list_revision_files(repo.workdir(), Some(base), Some(head)).unwrap();
             assert_eq!(files.len(), 1);
             assert_eq!(
                 (files[0].path.as_str(), files[0].status.as_str()),
@@ -611,15 +610,11 @@ mod tests {
     #[test]
     fn gitlink_replaced_by_directory_reports_tree_mode() {
         let (_temp, repo, pointer) = create_repo_with_file("base", "content");
-        let pointer = Oid::from_str(&pointer).unwrap();
-        let blob = repo.blob(b"content").unwrap();
-        let mut builder = repo.treebuilder(None).unwrap();
-        builder.insert("file", blob, 0o100644).unwrap();
-        let tree = builder.write().unwrap();
+        let blob = repo.write_blob(b"content");
+        let tree = repo.write_tree(&[("file", EntryKind::Blob, blob)]);
         let before = committed_tree(&repo, None, &[("child", pointer, 0o160000)]);
         let after = committed_tree(&repo, Some(before), &[("child", tree, 0o040000)]);
-        let (_, _, files) =
-            list_commit_files_detailed(repo.workdir().unwrap(), &after.to_string()).unwrap();
+        let (_, _, files) = list_commit_files_detailed(repo.workdir(), &after.to_string()).unwrap();
         let file = files.into_iter().find(|file| file.path == "child").unwrap();
         let delta = file.gitlink.unwrap();
         assert_side(&delta.old, "gitlink", pointer, 0o160000);
@@ -633,43 +628,17 @@ mod tests {
         assert!(list_commit_files_detailed(temp.path(), &"1".repeat(40)).is_err());
     }
 
-    fn create_repo_with_file(file_name: &str, content: &str) -> (TempDir, Repository, String) {
+    fn create_repo_with_file(file_name: &str, content: &str) -> (TempDir, TestRepo, ObjectId) {
         let tmp = TempDir::new().unwrap();
-        let repo = Repository::init(tmp.path()).unwrap();
-
-        fs::write(tmp.path().join(file_name), content).unwrap();
-        let oid = {
-            let mut index = repo.index().unwrap();
-            index.add_path(Path::new(file_name)).unwrap();
-            index.write().unwrap();
-            let tree_id = index.write_tree().unwrap();
-            let tree = repo.find_tree(tree_id).unwrap();
-            let sig = Signature::now("Test", "test@test.com").unwrap();
-            repo.commit(Some("HEAD"), &sig, &sig, "Add file", &tree, &[])
-                .unwrap()
-        };
-
-        (tmp, repo, oid.to_string())
+        let repo = TestRepo::init(tmp.path());
+        let oid = repo.commit_file(file_name, content, "Add file");
+        (tmp, repo, oid)
     }
 
     #[test]
     fn test_list_commit_files_on_known_commit() {
-        let (tmp, repo, first_oid) = create_repo_with_file("hello.txt", "hello");
-
-        // Second commit with a modification
-        fs::write(tmp.path().join("hello.txt"), "world").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("hello.txt")).unwrap();
-        index.write().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let sig = Signature::now("Test", "test@test.com").unwrap();
-        let parent = repo
-            .find_commit(git2::Oid::from_str(&first_oid).unwrap())
-            .unwrap();
-        let oid2 = repo
-            .commit(Some("HEAD"), &sig, &sig, "Modify file", &tree, &[&parent])
-            .unwrap();
+        let (tmp, repo, _first_oid) = create_repo_with_file("hello.txt", "hello");
+        let oid2 = repo.commit_file("hello.txt", "world", "Modify file");
 
         let (message, files) = list_commit_files(tmp.path(), &oid2.to_string()).unwrap();
         assert_eq!(message, "Modify file");
@@ -682,7 +651,7 @@ mod tests {
     fn test_root_commit_lists_files() {
         let (tmp, _repo, oid) = create_repo_with_file("root.txt", "content");
 
-        let (message, files) = list_commit_files(tmp.path(), &oid).unwrap();
+        let (message, files) = list_commit_files(tmp.path(), &oid.to_string()).unwrap();
         assert_eq!(message, "Add file");
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].0, "A");

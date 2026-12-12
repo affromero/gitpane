@@ -13,7 +13,7 @@ use gix::status::plumbing::index_as_worktree_with_renames::Entry as WtRenameEntr
 
 use super::{GixHead, cmp_path_bytes, normalize_repo_path_bytes, read_head_gix};
 
-/// Crate-owned file status bitflags replacing `git2::Status`.
+/// Crate-owned per-file index and worktree status bitflags.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct FileStatusFlags(u32);
 

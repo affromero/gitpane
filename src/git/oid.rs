@@ -70,17 +70,6 @@ impl ObjectId {
             Self::Sha256(bytes) => gix::ObjectId::Sha256(bytes),
         }
     }
-
-    /// Convert a SHA-1 [`ObjectId`] into a `git2::Oid` for transitional libgit2 calls.
-    pub(crate) fn to_git2(self) -> Result<git2::Oid, ObjectIdError> {
-        match self {
-            Self::Sha1(bytes) => git2::Oid::from_bytes(&bytes)
-                .map_err(|_| ObjectIdError::new("failed to build git2::Oid from SHA-1 bytes")),
-            Self::Sha256(_) => Err(ObjectIdError::new(
-                "SHA-256 object IDs are not supported by libgit2",
-            )),
-        }
-    }
 }
 
 impl From<gix::ObjectId> for ObjectId {
@@ -96,22 +85,6 @@ impl From<gix::ObjectId> for ObjectId {
 impl From<ObjectId> for gix::ObjectId {
     fn from(oid: ObjectId) -> Self {
         oid.to_gix()
-    }
-}
-
-impl From<git2::Oid> for ObjectId {
-    fn from(oid: git2::Oid) -> Self {
-        let mut bytes = [0u8; 20];
-        bytes.copy_from_slice(oid.as_bytes());
-        Self::Sha1(bytes)
-    }
-}
-
-impl TryFrom<ObjectId> for git2::Oid {
-    type Error = ObjectIdError;
-
-    fn try_from(oid: ObjectId) -> Result<Self, Self::Error> {
-        oid.to_git2()
     }
 }
 
@@ -208,7 +181,7 @@ mod tests {
     }
 
     #[test]
-    fn from_bytes_validates_lengths_and_round_trips_git2_oid() {
+    fn from_bytes_validates_lengths_and_round_trips_gix_oid() {
         assert!(ObjectId::from_bytes(&[0u8; 19]).is_err());
         assert!(ObjectId::from_bytes(&[0u8; 21]).is_err());
         assert!(ObjectId::from_bytes(&[0u8; 31]).is_err());
@@ -216,13 +189,7 @@ mod tests {
 
         let bytes = [0xab; 20];
         let oid = ObjectId::from_bytes(&bytes).unwrap();
-        let g2 = oid.to_git2().unwrap();
-        assert_eq!(g2.as_bytes(), &bytes);
-        assert_eq!(ObjectId::from(g2), oid);
-
         let sha256 = ObjectId::from_bytes(&[0xcd; 32]).unwrap();
-        assert!(sha256.to_git2().is_err());
-        assert!(git2::Oid::try_from(sha256).is_err());
 
         let gix_sha1 = oid.to_gix();
         assert_eq!(ObjectId::from(gix_sha1), oid);
@@ -235,15 +202,12 @@ mod tests {
     }
 
     #[test]
-    fn ordering_matches_git2_oid_for_sha1() {
-        let a_g2 = git2::Oid::from_str("0000000000000000000000000000000000000001").unwrap();
-        let b_g2 = git2::Oid::from_str("0000000000000000000000000000000000000002").unwrap();
-        let c_g2 = git2::Oid::from_str("ff00000000000000000000000000000000000000").unwrap();
-        let a = ObjectId::from(a_g2);
-        let b = ObjectId::from(b_g2);
-        let c = ObjectId::from(c_g2);
-        assert_eq!(a.cmp(&b), a_g2.cmp(&b_g2));
-        assert_eq!(b.cmp(&c), b_g2.cmp(&c_g2));
-        assert_eq!(a.cmp(&c), a_g2.cmp(&c_g2));
+    fn ordering_is_lexicographic_on_digest_bytes() {
+        let a = ObjectId::from_str("0000000000000000000000000000000000000001").unwrap();
+        let b = ObjectId::from_str("0000000000000000000000000000000000000002").unwrap();
+        let c = ObjectId::from_str("ff00000000000000000000000000000000000000").unwrap();
+        assert!(a < b);
+        assert!(b < c);
+        assert!(a < c);
     }
 }

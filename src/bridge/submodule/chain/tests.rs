@@ -1,11 +1,12 @@
 use std::fs;
 use std::path::Path;
 
-use git2::Repository;
+use gix::index::entry::Mode;
 use serde_json::json;
 
 use super::*;
 use crate::bridge::submodule::tests::{commit_file, fixture};
+use crate::git::test_fixture::TestRepo;
 
 fn make_link(scope: &Scope, repo: &Path, path: &str) -> Link {
     let inspect = InspectRequest {
@@ -37,14 +38,9 @@ fn make_link(scope: &Scope, repo: &Path, path: &str) -> Link {
 
 fn nested() -> (tempfile::TempDir, Scope, Vec<Link>) {
     let (temporary, parent, child, scope) = fixture();
-    let child_repo = Repository::open(&child).unwrap();
+    let child_repo = TestRepo::open(&child);
     let source = temporary.path().join("source");
-    let mut module = child_repo
-        .submodule(source.to_str().unwrap(), Path::new("nested"), true)
-        .unwrap();
-    module.clone(None).unwrap();
-    module.add_finalize().unwrap();
-    drop(module);
+    child_repo.add_submodule(&source, "nested");
     commit_file(&child_repo, "base", "base");
     fs::write(child.join("nested/base"), "dirty nested file").unwrap();
     scope.validate_submodules(&parent).unwrap();
@@ -87,13 +83,13 @@ fn validates_nested_chain_and_detects_each_changed_record_and_pointer() {
         changed[index].parent_identity = "0".repeat(64);
         assert_eq!(check(&scope, changed).unwrap(), json!({"valid": false}));
     }
-    let leaf = Repository::open(&links[1].child_repo).unwrap();
+    let leaf = TestRepo::open(&links[1].child_repo);
     commit_file(&leaf, "later", "new commit");
     assert_eq!(check(&scope, links).unwrap(), json!({"valid": false}));
 
     let (_temp, scope, links) = nested();
-    let child = Repository::open(&links[0].child_repo).unwrap();
-    let leaf = Repository::open(&links[1].child_repo).unwrap();
+    let child = TestRepo::open(&links[0].child_repo);
+    let leaf = TestRepo::open(&links[1].child_repo);
     commit_file(&child, "new-child-file", "new child commit");
     commit_file(&leaf, "new-leaf-file", "new leaf commit");
     assert_eq!(check(&scope, links).unwrap(), json!({"valid": false}));
@@ -176,8 +172,8 @@ fn copy_directory(source: &Path, destination: &Path) {
 #[test]
 fn rejects_repointed_gitdir_even_when_the_visible_state_is_identical() {
     let (_temp, scope, links) = nested();
-    let repo = Repository::open(&links[0].child_repo).unwrap();
-    let original = repo.path().canonicalize().unwrap();
+    let repo = TestRepo::open(&links[0].child_repo);
+    let original = repo.git_dir().canonicalize().unwrap();
     drop(repo);
     let replacement = original.parent().unwrap().join("replacement-child");
     copy_directory(&original, &replacement);
@@ -186,15 +182,9 @@ fn rejects_repointed_gitdir_even_when_the_visible_state_is_identical() {
         format!("gitdir: {}\n", replacement.display()),
     )
     .unwrap();
-    let replacement_repo = Repository::open(&links[0].child_repo).unwrap();
+    let replacement_repo = TestRepo::open(&links[0].child_repo);
     assert_eq!(
-        replacement_repo
-            .head()
-            .unwrap()
-            .peel_to_commit()
-            .unwrap()
-            .id()
-            .to_string(),
+        replacement_repo.head_oid().unwrap().to_string(),
         links[0].child_head_oid
     );
     let record = changes::current_record(
@@ -211,13 +201,9 @@ fn rejects_repointed_gitdir_even_when_the_visible_state_is_identical() {
 #[test]
 fn rejects_current_gitlink_file_type_change() {
     let (_temp, scope, links) = nested();
-    let repo = Repository::open(&links[0].repo).unwrap();
-    let mut index = repo.index().unwrap();
-    let mut entry = index.get_path(Path::new("child"), 0).unwrap();
-    entry.mode = 0o100644;
-    entry.id = repo.blob(b"replacement").unwrap();
-    index.add(&entry).unwrap();
-    index.write().unwrap();
+    let repo = TestRepo::open(&links[0].repo);
+    let replacement = repo.write_blob(b"replacement");
+    repo.stage_entry("child", Mode::FILE, replacement, 0);
     let mut changed = links[0].clone();
     changed.group = Group::Index;
     changed.record = changes::current_record(

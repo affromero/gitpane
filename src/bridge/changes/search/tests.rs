@@ -1,13 +1,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use git2::Repository;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::bridge::changes::{Begin, PageRequest, Snapshots};
 use crate::bridge::scope::Scope;
 use crate::config::SubmoduleConfig;
+use crate::git::test_fixture::TestRepo;
 
 use super::SearchRequest;
 
@@ -15,7 +15,7 @@ fn fixture() -> (TempDir, PathBuf, Scope, Snapshots, String) {
     let temporary = TempDir::new().unwrap();
     let repo = temporary.path().join("repo");
     fs::create_dir(&repo).unwrap();
-    Repository::init(&repo).unwrap();
+    TestRepo::init(&repo);
     for number in 0..260 {
         let suffix = if [0, 128, 259].contains(&number) {
             "-ÉCHO"
@@ -138,7 +138,7 @@ fn rejects_invalid_queries_positions_and_stale_or_other_repositories() {
     assert_eq!(error.code, "invalid_request");
     let other = temporary.path().join("other");
     fs::create_dir(&other).unwrap();
-    Repository::init(&other).unwrap();
+    TestRepo::init(&other);
     let error = store
         .search(
             &scope,
@@ -163,7 +163,7 @@ fn rejects_invalid_queries_positions_and_stale_or_other_repositories() {
     let replacement_snapshot = replacement["snapshot"].as_str().unwrap();
     fs::rename(&repo, temporary.path().join("original")).unwrap();
     fs::create_dir(&repo).unwrap();
-    Repository::init(&repo).unwrap();
+    TestRepo::init(&repo);
     let error = store
         .search(
             &scope,

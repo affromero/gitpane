@@ -1,35 +1,28 @@
 use std::io::Cursor;
 use std::path::Path;
 
-use git2::{Repository, Signature};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::serve;
 use crate::config::{GraphConfig, SubmoduleConfig, WorktreeConfig};
+use crate::git::head::status_file_gix;
+use crate::git::open_gix;
+use crate::git::test_fixture::TestRepo;
 
 mod placeholder_head;
 mod prune;
 mod self_removal;
 
-fn repo_with_files(path: &Path) -> Repository {
+fn repo_with_files(path: &Path) -> TestRepo {
     std::fs::create_dir_all(path).unwrap();
-    let repo = Repository::init(path).unwrap();
-    repo.config()
-        .unwrap()
-        .set_bool("core.autocrlf", false)
-        .unwrap();
-    let mut index = repo.index().unwrap();
+    let repo = TestRepo::init(path);
+    repo.set_config_bool("core", None, "autocrlf", false);
     for name in ["file.txt", "sentinel.txt"] {
         std::fs::write(path.join(name), "original\n").unwrap();
-        index.add_path(Path::new(name)).unwrap();
+        repo.stage_path(Path::new(name));
     }
-    index.write().unwrap();
-    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-    let signature = Signature::now("Test", "test@example.invalid").unwrap();
-    repo.commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-        .unwrap();
-    drop(tree);
+    repo.commit_index("initial");
     repo
 }
 
@@ -163,21 +156,8 @@ fn symlink_diff_reads_link_text_without_following_targets() {
     let result = read_symlink(&repo_path, &repo_path, "link");
     assert_eq!(result["result"]["target"], outside.to_str().unwrap());
 
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("link")).unwrap();
-    index.write().unwrap();
-    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-    let parent = repo.head().unwrap().peel_to_commit().unwrap();
-    let signature = Signature::now("Test", "test@example.invalid").unwrap();
-    repo.commit(
-        Some("HEAD"),
-        &signature,
-        &signature,
-        "link",
-        &tree,
-        &[&parent],
-    )
-    .unwrap();
+    repo.stage_path(Path::new("link"));
+    repo.commit_index("link");
     std::fs::remove_file(repo_path.join("link")).unwrap();
     symlink("missing-target", repo_path.join("link")).unwrap();
     let result = read_symlink(&repo_path, &repo_path, "link");
@@ -282,7 +262,7 @@ fn stages_unstages_and_discards_selected_file_only() {
     }
     let temporary = TempDir::new().unwrap();
     let repo_path = temporary.path().join("repo");
-    let repo = repo_with_files(&repo_path);
+    let _repo = repo_with_files(&repo_path);
     std::fs::write(repo_path.join("file.txt"), "changed\n").unwrap();
     std::fs::write(repo_path.join("sentinel.txt"), "sentinel changed\n").unwrap();
     let action = |operation| {
@@ -294,19 +274,18 @@ fn stages_unstages_and_discards_selected_file_only() {
     };
     assert_eq!(action("stage")["result"], json!({}));
     assert!(
-        repo.status_file(Path::new("file.txt"))
+        status_file_gix(&open_gix(&repo_path).unwrap(), Path::new("file.txt"))
             .unwrap()
             .is_index_modified()
     );
     assert!(
-        !repo
-            .status_file(Path::new("sentinel.txt"))
+        !status_file_gix(&open_gix(&repo_path).unwrap(), Path::new("sentinel.txt"))
             .unwrap()
             .is_index_modified()
     );
     assert_eq!(action("unstage")["result"], json!({}));
     assert!(
-        repo.status_file(Path::new("file.txt"))
+        status_file_gix(&open_gix(&repo_path).unwrap(), Path::new("file.txt"))
             .unwrap()
             .is_wt_modified()
     );
@@ -329,14 +308,18 @@ fn literal_untracked_filename_is_staged_and_deleted_without_touching_neighbors()
     }
     let temporary = TempDir::new().unwrap();
     let repo_path = temporary.path().join("repo");
-    let repo = repo_with_files(&repo_path);
+    let _repo = repo_with_files(&repo_path);
     std::fs::write(repo_path.join("*.txt"), "selected").unwrap();
     let params = |operation| json!({"repo": repo_path, "path": "*.txt", "operation": operation});
     assert_eq!(
         mutation(temporary.path(), "file_action", params("stage"))["result"],
         json!({})
     );
-    assert!(repo.status_file(Path::new("*.txt")).unwrap().is_index_new());
+    assert!(
+        status_file_gix(&open_gix(&repo_path).unwrap(), Path::new("*.txt"))
+            .unwrap()
+            .is_index_new()
+    );
     assert_eq!(
         mutation(temporary.path(), "file_action", params("unstage"))["result"],
         json!({})
@@ -453,15 +436,15 @@ fn worktree_removal_preview_revalidates_identity_and_respects_git_safety_checks(
         "invalid_request"
     );
 
-    let target_repo = Repository::open(&worktree).unwrap();
-    let old_head = target_repo.head().unwrap().target().unwrap();
-    let gitdir = target_repo.path().canonicalize().unwrap();
+    let target_repo = TestRepo::open(&worktree);
+    let old_head = target_repo.head_oid().unwrap();
+    let gitdir = target_repo.git_dir().canonicalize().unwrap();
     drop(target_repo);
     let backup = temporary.path().join("old-worktree-gitdir");
     std::fs::rename(&gitdir, &backup).unwrap();
     copy_directory(&backup, &gitdir);
-    let replacement = Repository::open(&worktree).unwrap();
-    assert_eq!(replacement.head().unwrap().target().unwrap(), old_head);
+    let replacement = TestRepo::open(&worktree);
+    assert_eq!(replacement.head_oid().unwrap(), old_head);
     drop(replacement);
     assert_eq!(
         mutation(&workspace, "worktree_remove", params())["error"]["code"],
@@ -525,7 +508,7 @@ fn worktree_removal_rejects_replaced_anchor_git_metadata() {
     let workspace = temporary.path().join("workspace");
     let repo_path = workspace.join("repo");
     let repo = repo_with_files(&repo_path);
-    let head = repo.head().unwrap().target().unwrap();
+    let head = repo.head_oid().unwrap();
     drop(repo);
     let worktree = workspace.join("worktree");
     let result = mutation(
@@ -541,15 +524,7 @@ fn worktree_removal_rejects_replaced_anchor_git_metadata() {
     let backup = temporary.path().join("old-anchor-gitdir");
     std::fs::rename(&gitdir, &backup).unwrap();
     copy_directory(&backup, &gitdir);
-    assert_eq!(
-        Repository::open(&repo_path)
-            .unwrap()
-            .head()
-            .unwrap()
-            .target()
-            .unwrap(),
-        head
-    );
+    assert_eq!(TestRepo::open(&repo_path).head_oid().unwrap(), head);
     let result = mutation(
         &workspace,
         "worktree_remove",
@@ -605,7 +580,7 @@ fn file_actions_operate_on_external_and_dangling_symlink_entries() {
     }
     let temporary = TempDir::new().unwrap();
     let repo_path = temporary.path().join("repo");
-    let repo = repo_with_files(&repo_path);
+    let _repo = repo_with_files(&repo_path);
     let outside = temporary.path().join("outside");
     std::fs::write(&outside, "preserve").unwrap();
     let dangling = temporary.path().join("missing");
@@ -616,7 +591,11 @@ fn file_actions_operate_on_external_and_dangling_symlink_entries() {
             mutation(temporary.path(), "file_action", params("stage"))["result"],
             json!({})
         );
-        assert!(repo.status_file(Path::new(name)).unwrap().is_index_new());
+        assert!(
+            status_file_gix(&open_gix(&repo_path).unwrap(), Path::new(name))
+                .unwrap()
+                .is_index_new()
+        );
         assert_eq!(
             mutation(temporary.path(), "file_action", params("unstage"))["result"],
             json!({})
@@ -755,24 +734,8 @@ fn staged_rename_cannot_discard_a_recreated_original_after_preview() {
     assert!(repo_path.join("renamed.txt").exists());
 }
 
-fn commit_file(repo: &Repository, name: &str, contents: &str, message: &str) {
-    std::fs::write(repo.workdir().unwrap().join(name), contents).unwrap();
-    let mut index = repo.index().unwrap();
-    index.read(true).unwrap();
-    index.add_path(Path::new(name)).unwrap();
-    index.write().unwrap();
-    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-    let parent = repo.head().unwrap().peel_to_commit().unwrap();
-    let signature = Signature::now("Test", "test@example.invalid").unwrap();
-    repo.commit(
-        Some("HEAD"),
-        &signature,
-        &signature,
-        message,
-        &tree,
-        &[&parent],
-    )
-    .unwrap();
+fn commit_file(repo: &TestRepo, name: &str, contents: &str, message: &str) {
+    repo.reopen().commit_file(name, contents, message);
 }
 
 #[cfg(unix)]
@@ -801,11 +764,8 @@ fn worktree_creation_disables_configured_submodule_recursion() {
         String::from_utf8_lossy(&added.stderr)
     );
     commit_file(&repo, "extra.txt", "tracked\n", "add submodule");
-    repo.config()
-        .unwrap()
-        .set_bool("submodule.recurse", true)
-        .unwrap();
-    let hook = repo.path().join("hooks/post-checkout");
+    repo.set_config_bool("submodule", None, "recurse", true);
+    let hook = repo.git_dir().join("hooks/post-checkout");
     std::fs::write(
         &hook,
         "#!/bin/sh\ngit config --bool submodule.recurse > \"$PWD/recurse-value\"\n",
@@ -840,49 +800,30 @@ fn repo_sync_pushes_pulls_and_rebases_using_configured_remote() {
     let workspace = temporary.path().join("workspace");
     let repo_path = workspace.join("repo");
     let repo = repo_with_files(&repo_path);
-    let branch = repo.head().unwrap().shorthand().unwrap().to_owned();
+    let branch = repo.head_branch().unwrap();
     let remote_path = temporary.path().join("remote.git");
-    let remote = Repository::init_bare(&remote_path).unwrap();
-    repo.remote("gerrit", remote_path.to_str().unwrap())
-        .unwrap();
+    let remote = TestRepo::init_bare(&remote_path);
+    repo.add_remote("gerrit", remote_path.to_str().unwrap());
     let sync = |operation| {
         mutation(
             &workspace,
             "repo_sync",
-            json!({"repo": repo_path, "operation": operation, "expected_branch": branch, "expected_head": repo.head().unwrap().target().unwrap().to_string()}),
+            json!({"repo": repo_path, "operation": operation, "expected_branch": branch, "expected_head": TestRepo::open(&repo_path).head_oid().unwrap().to_string()}),
         )
     };
     assert_eq!(sync("push")["result"], json!({}));
     let refname = format!("refs/heads/{branch}");
-    assert_eq!(
-        remote.find_reference(&refname).unwrap().target(),
-        repo.head().unwrap().target()
-    );
-    remote.set_head(&refname).unwrap();
-    {
-        let mut config = repo.config().unwrap();
-        config
-            .set_str(&format!("branch.{branch}.remote"), "gerrit")
-            .unwrap();
-        config
-            .set_str(&format!("branch.{branch}.merge"), &refname)
-            .unwrap();
-        config.set_str("user.name", "Test").unwrap();
-        config
-            .set_str("user.email", "test@example.invalid")
-            .unwrap();
-        config.set_bool("submodule.recurse", true).unwrap();
-        config.set_bool("fetch.recurseSubmodules", true).unwrap();
-        config
-            .set_str("push.recurseSubmodules", "on-demand")
-            .unwrap();
-    }
+    assert_eq!(remote.reopen().ref_oid(&refname), repo.head_oid());
+    remote.set_head_symbolic(&refname);
+    repo.set_branch_upstream(&branch, "gerrit", &refname);
+    repo.set_config("user", None, "name", "Test");
+    repo.set_config("user", None, "email", "test@example.invalid");
+    repo.set_config_bool("submodule", None, "recurse", true);
+    repo.set_config_bool("fetch", None, "recurseSubmodules", true);
+    repo.set_config("push", None, "recurseSubmodules", "on-demand");
     let peer_path = temporary.path().join("peer");
-    let peer = Repository::clone(remote_path.to_str().unwrap(), &peer_path).unwrap();
-    peer.config()
-        .unwrap()
-        .set_bool("core.autocrlf", false)
-        .unwrap();
+    let peer = TestRepo::clone_local(&remote_path, &peer_path);
+    peer.set_config_bool("core", None, "autocrlf", false);
     let push_peer = || {
         let output = crate::git::process::git_command(&peer_path)
             .args(["push", "origin", &format!("HEAD:{refname}")])
@@ -914,14 +855,12 @@ fn repo_sync_pushes_pulls_and_rebases_using_configured_remote() {
         std::fs::read_to_string(repo_path.join("other.txt")).unwrap(),
         "other\n"
     );
+    let gix_repo = open_gix(&repo_path).unwrap();
+    let head_commit = gix_repo.head_commit().unwrap();
+    let message = head_commit.message().unwrap();
     assert_eq!(
-        repo.head()
-            .unwrap()
-            .peel_to_commit()
-            .unwrap()
-            .summary()
-            .unwrap(),
-        Some("local change")
+        std::str::from_utf8(message.summary().as_ref()).unwrap(),
+        "local change"
     );
 }
 
@@ -936,7 +875,7 @@ fn repo_sync_rejects_outside_scope_and_unknown_actions() {
     let repo = repo_with_files(&repo_path);
     let outside = temporary.path().join("outside");
     let outside_repo = repo_with_files(&outside);
-    let original = outside_repo.head().unwrap().target();
+    let original = outside_repo.head_oid();
     let denied = mutation(
         &workspace,
         "repo_sync",
@@ -946,10 +885,10 @@ fn repo_sync_rejects_outside_scope_and_unknown_actions() {
     let invalid = mutation(
         &workspace,
         "repo_sync",
-        json!({"repo": repo_path, "operation": "pull_force", "expected_branch": repo.head().unwrap().shorthand().unwrap(), "expected_head": repo.head().unwrap().target().unwrap().to_string()}),
+        json!({"repo": repo_path, "operation": "pull_force", "expected_branch": repo.head_branch().unwrap(), "expected_head": repo.head_oid().unwrap().to_string()}),
     );
     assert_eq!(invalid["error"]["code"], "invalid_request");
-    assert_eq!(outside_repo.head().unwrap().target(), original);
+    assert_eq!(outside_repo.reopen().head_oid(), original);
 }
 
 #[test]
@@ -960,11 +899,11 @@ fn repo_sync_rejects_changed_branch_or_commit_before_running_git() {
     let temporary = TempDir::new().unwrap();
     let repo_path = temporary.path().join("repo");
     let repo = repo_with_files(&repo_path);
-    let initial = repo.head().unwrap().peel_to_commit().unwrap();
-    let initial_oid = initial.id().to_string();
-    let original_branch = repo.head().unwrap().shorthand().unwrap().to_owned();
-    repo.branch("other", &initial, false).unwrap();
-    repo.set_head("refs/heads/other").unwrap();
+    let initial = repo.head_oid().unwrap();
+    let initial_oid = initial.to_string();
+    let original_branch = repo.head_branch().unwrap();
+    repo.create_branch("other", initial);
+    repo.set_head_symbolic("refs/heads/other");
     let stale = || {
         mutation(
             temporary.path(),
@@ -973,12 +912,11 @@ fn repo_sync_rejects_changed_branch_or_commit_before_running_git() {
         )
     };
     assert_eq!(stale()["error"]["code"], "stale_target");
-    repo.set_head(&format!("refs/heads/{original_branch}"))
-        .unwrap();
+    repo.set_head_symbolic(&format!("refs/heads/{original_branch}"));
     commit_file(&repo, "new.txt", "new", "new commit");
     assert_eq!(stale()["error"]["code"], "stale_target");
-    let current = repo.head().unwrap().target().unwrap();
-    repo.set_head_detached(current).unwrap();
+    let current = repo.head_oid().unwrap();
+    repo.set_head_detached(current);
     let detached_stale = mutation(
         temporary.path(),
         "repo_sync",

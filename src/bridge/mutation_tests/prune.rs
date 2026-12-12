@@ -1,6 +1,5 @@
 use super::{mutation, repo_with_files};
 use crate::bridge::changes::RepositoryIdentity;
-use git2::Repository;
 use serde_json::json;
 use std::path::Path;
 use tempfile::TempDir;
@@ -161,14 +160,15 @@ fn worktree_prune_removes_only_target_missing_registration_including_submodules(
     );
     assert_eq!(pruned["result"], json!({}));
 
-    let opened = Repository::open(&sub_repo).unwrap();
+    let opened = crate::git::open_gix(&sub_repo).unwrap();
     let names: Vec<String> = opened
         .worktrees()
         .unwrap()
-        .iter()
-        .flatten()
-        .flatten()
-        .map(str::to_owned)
+        .into_iter()
+        .map(|worktree| {
+            let id = worktree.id().unwrap();
+            std::str::from_utf8(id.as_ref()).unwrap().to_owned()
+        })
         .collect();
     assert!(!names.iter().any(|name| name.contains("stale-one")));
     assert!(names.iter().any(|name| name.contains("stale-two")));

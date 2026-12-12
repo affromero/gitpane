@@ -3,7 +3,7 @@ mod diagnostic_tests;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use git2::{Repository, Signature};
+use gix::index::entry::Mode;
 use serde_json::Value;
 use serde_json::json;
 use tempfile::TempDir;
@@ -11,14 +11,15 @@ use tempfile::TempDir;
 use crate::bridge::scope::Scope;
 use crate::config::SubmoduleConfig;
 use crate::config::{GraphConfig, WorktreeConfig};
+use crate::git::test_fixture::TestRepo;
 
 use super::{Begin, FindRequest, PageRequest, Release, Snapshots};
 
-fn setup() -> (TempDir, PathBuf, Repository) {
+fn setup() -> (TempDir, PathBuf, TestRepo) {
     let temporary = TempDir::new().unwrap();
     let path = temporary.path().join("repo");
     fs::create_dir(&path).unwrap();
-    let repo = Repository::init(&path).unwrap();
+    let repo = TestRepo::init(&path);
     for (name, value) in [
         ("mixed.txt", "initial\n"),
         ("old.txt", "rename content\n"),
@@ -27,17 +28,8 @@ fn setup() -> (TempDir, PathBuf, Repository) {
     ] {
         fs::write(path.join(name), value).unwrap();
     }
-    let mut index = repo.index().unwrap();
-    for name in ["mixed.txt", "old.txt", "delete.txt", ".gitignore"] {
-        index.add_path(Path::new(name)).unwrap();
-    }
-    index.write().unwrap();
-    let tree_id = index.write_tree().unwrap();
-    let tree = repo.find_tree(tree_id).unwrap();
-    let signature = Signature::now("Test", "test@example.invalid").unwrap();
-    repo.commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-        .unwrap();
-    drop(tree);
+    repo.stage_paths(&["mixed.txt", "old.txt", "delete.txt", ".gitignore"]);
+    repo.commit_index("initial");
     (temporary, path.canonicalize().unwrap(), repo)
 }
 
@@ -78,11 +70,9 @@ fn reports_independent_index_worktree_rename_and_recursive_untracked_files() {
     let (temporary, path, repo) = setup();
     fs::write(path.join("mixed.txt"), "staged\n").unwrap();
     fs::rename(path.join("old.txt"), path.join("new.txt")).unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("mixed.txt")).unwrap();
-    index.remove_path(Path::new("old.txt")).unwrap();
-    index.add_path(Path::new("new.txt")).unwrap();
-    index.write().unwrap();
+    repo.stage_path(Path::new("mixed.txt"));
+    repo.remove_from_index("old.txt");
+    repo.stage_path(Path::new("new.txt"));
     fs::write(path.join("mixed.txt"), "unstaged\n").unwrap();
     fs::remove_file(path.join("delete.txt")).unwrap();
     fs::create_dir_all(path.join("nested/deeper")).unwrap();
@@ -119,7 +109,7 @@ fn untracked_embedded_repository_is_a_directory_record_without_hiding_files() {
     let (temporary, path, _repo) = setup();
     let nested = path.join("nested-repo");
     fs::create_dir(&nested).unwrap();
-    Repository::init(&nested).unwrap();
+    TestRepo::init(&nested);
     fs::write(nested.join("nested.txt"), "nested\n").unwrap();
     fs::write(path.join("visible.txt"), "visible\n").unwrap();
     let scope = Scope::new(vec![temporary.path().to_owned()]).unwrap();
@@ -164,42 +154,29 @@ fn unstaged_move_keeps_deletion_and_untracked_file_as_separate_actions() {
 #[test]
 fn conflict_records_preserve_the_available_index_stages() {
     let (temporary, path, repo) = setup();
-    let mut index = repo.index().unwrap();
-    let template = index.get_path(Path::new("mixed.txt"), 0).unwrap();
+    let head_oid = repo.head_oid().unwrap();
     for (name, stages) in [
-        ("deleted.txt", &[1][..]),
-        ("ours.txt", &[2][..]),
-        ("theirs.txt", &[3][..]),
-        ("deleted-by-ours.txt", &[1, 3][..]),
-        ("deleted-by-theirs.txt", &[1, 2][..]),
-        ("both.txt", &[2, 3][..]),
-        ("modified.txt", &[1, 2, 3][..]),
-        ("gitlink.txt", &[2][..]),
+        ("deleted.txt", &[1u8][..]),
+        ("ours.txt", &[2u8][..]),
+        ("theirs.txt", &[3u8][..]),
+        ("deleted-by-ours.txt", &[1u8, 3u8][..]),
+        ("deleted-by-theirs.txt", &[1u8, 2u8][..]),
+        ("both.txt", &[2u8, 3u8][..]),
+        ("modified.txt", &[1u8, 2u8, 3u8][..]),
+        ("gitlink.txt", &[2u8][..]),
     ] {
-        for stage in stages {
-            let mut entry = git2::IndexEntry {
-                ctime: template.ctime,
-                mtime: template.mtime,
-                dev: template.dev,
-                ino: template.ino,
-                mode: template.mode,
-                uid: template.uid,
-                gid: template.gid,
-                file_size: template.file_size,
-                id: template.id,
-                flags: (template.flags & !(3 << 12)) | (stage << 12),
-                flags_extended: template.flags_extended,
-                path: name.as_bytes().to_vec(),
+        for &stage in stages {
+            let (mode, oid) = if name == "gitlink.txt" {
+                (Mode::COMMIT, head_oid)
+            } else {
+                (
+                    Mode::FILE,
+                    repo.write_blob(format!("stage {stage}").as_bytes()),
+                )
             };
-            entry.id = repo.blob(format!("stage {stage}").as_bytes()).unwrap();
-            if name == "gitlink.txt" {
-                entry.mode = 0o160000;
-                entry.id = repo.head().unwrap().target().unwrap();
-            }
-            index.add(&entry).unwrap();
+            repo.stage_entry(name, mode, oid, stage);
         }
     }
-    index.write().unwrap();
     let scope = Scope::new(vec![temporary.path().to_owned()]).unwrap();
     let mut store = Snapshots::default();
     let result = begin(&mut store, &scope, &path);
@@ -293,22 +270,8 @@ fn submodule_pointer_changes_are_marked_as_submodules() {
     assert_eq!(item(records, "child", "index")["is_submodule"], true);
 }
 
-fn commit_index(repo: &Repository, message: &str) {
-    let mut index = repo.index().unwrap();
-    index.read(true).unwrap();
-    let tree_id = index.write_tree().unwrap();
-    let tree = repo.find_tree(tree_id).unwrap();
-    let parent = repo.head().unwrap().peel_to_commit().unwrap();
-    let signature = Signature::now("Test", "test@example.invalid").unwrap();
-    repo.commit(
-        Some("HEAD"),
-        &signature,
-        &signature,
-        message,
-        &tree,
-        &[&parent],
-    )
-    .unwrap();
+fn commit_index(repo: &TestRepo, message: &str) {
+    repo.commit_index(message);
 }
 
 #[test]
@@ -319,45 +282,13 @@ fn removed_gitmodules_does_not_make_deleted_gitlink_an_ordinary_file() {
         "[submodule \"child\"]\n\tpath = child\n\turl = ../child\n",
     )
     .unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new(".gitmodules")).unwrap();
-    let template = index.get_path(Path::new("mixed.txt"), 0).unwrap();
-    let head = repo.head().unwrap().peel_to_commit().unwrap();
-    let child = git2::IndexEntry {
-        ctime: template.ctime,
-        mtime: template.mtime,
-        dev: template.dev,
-        ino: template.ino,
-        mode: 0o160000,
-        uid: template.uid,
-        gid: template.gid,
-        file_size: 0,
-        id: head.id(),
-        flags: template.flags,
-        flags_extended: 0,
-        path: b"child".to_vec(),
-    };
-    index.add(&child).unwrap();
-    index.write().unwrap();
-    let tree_id = index.write_tree().unwrap();
-    let tree = repo.find_tree(tree_id).unwrap();
-    let signature = Signature::now("Test", "test@example.invalid").unwrap();
-    repo.commit(
-        Some("HEAD"),
-        &signature,
-        &signature,
-        "add gitlink",
-        &tree,
-        &[&head],
-    )
-    .unwrap();
-    drop(tree);
+    repo.stage_path(Path::new(".gitmodules"));
+    let head = repo.head_oid().unwrap();
+    repo.stage_entry("child", Mode::COMMIT, head, 0);
+    repo.commit_index("add gitlink");
     fs::remove_file(path.join(".gitmodules")).unwrap();
-    index.remove_path(Path::new(".gitmodules")).unwrap();
-    index.remove_path(Path::new("child")).unwrap();
-    index.write().unwrap();
-    drop(index);
-    drop(head);
+    repo.remove_from_index(".gitmodules");
+    repo.remove_from_index("child");
     drop(repo);
     let scope = Scope::new(vec![temporary.path().to_owned()]).unwrap();
     let mut store = Snapshots::default();
@@ -376,7 +307,7 @@ fn pages_are_revisitable_revision_is_stable_and_snapshots_are_scoped() {
     }
     let other = temporary.path().join("other");
     fs::create_dir(&other).unwrap();
-    Repository::init(&other).unwrap();
+    TestRepo::init(&other);
     let scope = Scope::new(vec![temporary.path().to_owned()]).unwrap();
     let mut store = Snapshots::default();
     let first = begin(&mut store, &scope, &path);
@@ -492,7 +423,7 @@ fn many_repositories_remain_pageable_until_their_snapshots_are_replaced_or_close
     for index in 0..130 {
         let repo = root.join(format!("repo-{index:03}"));
         fs::create_dir(&repo).unwrap();
-        Repository::init(&repo).unwrap();
+        TestRepo::init(&repo);
         fs::write(repo.join("change.txt"), format!("change {index}")).unwrap();
         let result = begin(&mut store, &scope, &repo);
         assert_eq!(result["changes"][0]["path"], "change.txt");
@@ -543,9 +474,7 @@ fn many_repositories_remain_pageable_until_their_snapshots_are_replaced_or_close
 fn find_returns_the_selected_change_across_pages_and_rejects_stale_scope() {
     let (_temporary, path, repo) = setup();
     fs::write(path.join("mixed.txt"), "staged\n").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("mixed.txt")).unwrap();
-    index.write().unwrap();
+    repo.stage_path(Path::new("mixed.txt"));
     fs::write(path.join("mixed.txt"), "working\n").unwrap();
     for index in 0..150 {
         fs::write(path.join(format!("untracked-{index:03}.txt")), "new\n").unwrap();
@@ -638,7 +567,7 @@ fn replacing_a_repository_or_removing_it_from_scope_invalidates_pages() {
     drop(repo);
     fs::rename(&path, temporary.path().join("old")).unwrap();
     fs::create_dir(&path).unwrap();
-    Repository::init(&path).unwrap();
+    TestRepo::init(&path);
     assert_eq!(
         store
             .page(
@@ -765,7 +694,7 @@ fn full_cache_preserves_the_previous_snapshot_until_capacity_is_released() {
     let (temporary, first, _repo) = setup();
     let second = temporary.path().join("second");
     fs::create_dir(&second).unwrap();
-    Repository::init(&second).unwrap();
+    TestRepo::init(&second);
     let second = second.canonicalize().unwrap();
     let scope = Scope::new(vec![temporary.path().to_owned()]).unwrap();
     let mut store = Snapshots::default();

@@ -27,7 +27,7 @@ pub(crate) fn remove_arguments(path: &Path) -> Vec<String> {
 }
 
 /// Remove a single verified worktree admin directory (`<common_dir>/worktrees/<name>`)
-/// without invoking libgit2 or pruning sibling worktree registrations.
+/// without running `git worktree prune` or pruning sibling worktree registrations.
 ///
 /// Rejects path traversal, separators, symlinks/junctions at `worktrees` or
 /// `worktrees/<name>`, and locked worktrees (including dangling `locked` symlinks).

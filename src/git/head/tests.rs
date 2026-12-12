@@ -1,8 +1,12 @@
 use std::fs;
 use std::path::Path;
+use std::str::FromStr;
 
-use git2::{IndexEntry, IndexTime, Oid, Repository};
+use gix::index::entry::Mode;
 use tempfile::TempDir;
+
+use crate::git::ObjectId;
+use crate::git::test_fixture::TestRepo;
 
 use super::{
     FileStatusFlags, GixHead, INVALID_HEAD_PLACEHOLDER, StatusFileError, WorktreeScanOptions,
@@ -10,14 +14,14 @@ use super::{
     read_head_gix, status_file_gix,
 };
 
-fn init_repo() -> (TempDir, Repository) {
+fn init_repo() -> (TempDir, TestRepo) {
     let dir = TempDir::new().unwrap();
-    let repo = Repository::init(dir.path()).unwrap();
+    let repo = TestRepo::init(dir.path());
     (dir, repo)
 }
 
-fn write_head(repo: &Repository, content: &str) {
-    fs::write(repo.path().join("HEAD"), content).unwrap();
+fn write_head(repo: &TestRepo, content: &str) {
+    fs::write(repo.git_dir().join("HEAD"), content).unwrap();
 }
 
 #[test]
@@ -50,23 +54,8 @@ fn placeholder_head_is_treated_as_unborn_while_other_invalid_specs_fail() {
 fn unborn_paired_status_excludes_pure_gitlinks_but_keeps_typechange() {
     let (dir, repo) = init_repo();
     let root = dir.path();
-    let mut index = repo.index().unwrap();
-    let gitlink = IndexEntry {
-        ctime: IndexTime::new(0, 0),
-        mtime: IndexTime::new(0, 0),
-        dev: 0,
-        ino: 0,
-        mode: 0o160000,
-        uid: 0,
-        gid: 0,
-        file_size: 0,
-        id: Oid::from_str("1111111111111111111111111111111111111111").unwrap(),
-        flags: 0,
-        flags_extended: 0,
-        path: b"sub".to_vec(),
-    };
-    index.add(&gitlink).unwrap();
-    index.write().unwrap();
+    let gitlink_oid = ObjectId::from_str("1111111111111111111111111111111111111111").unwrap();
+    repo.stage_entry("sub", Mode::COMMIT, gitlink_oid, 0);
     write_head(&repo, "ref: refs/heads/.invalid\n");
 
     let collect = |exclude_submodules: bool| {
@@ -125,10 +114,7 @@ fn unborn_paired_status_excludes_pure_gitlinks_but_keeps_typechange() {
     // including when core.filemode is false (Windows default).
     fs::write(root.join("sub"), "regular file\n").unwrap();
     for filemode in [true, false] {
-        repo.config()
-            .unwrap()
-            .set_bool("core.filemode", filemode)
-            .unwrap();
+        repo.set_config_bool("core", None, "filemode", filemode);
         let typechanged = collect(true);
         assert_eq!(typechanged.len(), 1);
         assert_eq!(typechanged[0].0, b"sub");
@@ -155,16 +141,12 @@ fn status_file_gix_matches_unborn_placeholder_and_error_contracts() {
     fs::create_dir_all(root.join("docs")).unwrap();
     fs::write(root.join("docs/file[1].txt"), "glob\n").unwrap();
 
-    let mut index = repo.index().unwrap();
-    for path in [
+    repo.stage_paths(&[
         "staged.txt",
         "staged_mod.txt",
         "staged_del.txt",
         "docs/file[1].txt",
-    ] {
-        index.add_path(Path::new(path)).unwrap();
-    }
-    index.write().unwrap();
+    ]);
     fs::write(root.join("staged_mod.txt"), "s2\n").unwrap();
     fs::remove_file(root.join("staged_del.txt")).unwrap();
 
@@ -214,10 +196,8 @@ fn status_file_gix_matches_unborn_placeholder_and_error_contracts() {
         status_file_gix(&gix_repo, Path::new("later.txt")).unwrap(),
         FileStatusFlags::WT_NEW
     );
-    let second = Repository::open(root).unwrap();
-    let mut second_index = second.index().unwrap();
-    second_index.add_path(Path::new("later.txt")).unwrap();
-    second_index.write().unwrap();
+    let second = TestRepo::open(root);
+    second.stage_path(Path::new("later.txt"));
     assert_eq!(
         status_file_gix(&gix_repo, Path::new("later.txt")).unwrap(),
         FileStatusFlags::INDEX_NEW

@@ -1,46 +1,57 @@
 use std::fs;
 use std::io::Cursor;
 use std::path::Path;
+use std::str::FromStr;
 
-use git2::{Oid, Repository};
+use gix::objs::tree::EntryKind;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::bridge::changes::RepositoryIdentity;
 use crate::config::{GraphConfig, SubmoduleConfig, WorktreeConfig};
-use crate::git::stash::test_support::{commit, files, stash, tree};
+use crate::git::ObjectId;
+use crate::git::test_fixture::TestRepo;
 
-fn fixture() -> (TempDir, Repository, String) {
+fn stash_commit(
+    repo: &TestRepo,
+    base: ObjectId,
+    index_tree: ObjectId,
+    saved_tree: ObjectId,
+    untracked_tree: Option<ObjectId>,
+) -> ObjectId {
+    let index = repo.commit_tree(None, "index snapshot", index_tree, &[base]);
+    let mut parents = vec![base, index];
+    if let Some(tree) = untracked_tree {
+        parents.push(repo.commit_tree(None, "saved untracked and ignored", tree, &[]));
+    }
+    repo.commit_tree(None, "On main: saved snapshot", saved_tree, &parents)
+}
+
+fn fixture() -> (TempDir, TestRepo, String) {
     let directory = TempDir::new().unwrap();
-    let repo = Repository::init(directory.path()).unwrap();
-    let original = repo.blob(b"renamed contents\n").unwrap();
-    let deleted = repo.blob(b"deleted contents\n").unwrap();
-    let old_binary = repo.blob(b"old\0bytes").unwrap();
-    let new_binary = repo.blob(b"new\0bytes").unwrap();
-    let pointer = |digit: &str| Oid::from_str(&digit.repeat(40)).unwrap();
-    let base_tree = tree(
-        &repo,
-        &[
-            ("old name.txt", original, 0o100644),
-            ("deleted.txt", deleted, 0o100644),
-            ("binary.dat", old_binary, 0o100644),
-            ("module", pointer("1"), 0o160000),
-        ],
-    );
-    let base = commit(&repo, base_tree, &[], "base");
-    repo.reference("refs/heads/main", base, true, "base")
-        .unwrap();
-    repo.set_head("refs/heads/main").unwrap();
-    let saved = tree(
-        &repo,
-        &[
-            ("new name.txt", original, 0o100644),
-            ("binary.dat", new_binary, 0o100644),
-            ("module", pointer("2"), 0o160000),
-        ],
-    );
-    let untracked = files(&repo, &[("nested/saved.txt", b"saved untracked\n")]);
-    let oid = stash(&repo, base, saved, saved, Some(untracked)).to_string();
+    let repo = TestRepo::init(directory.path());
+    let original = repo.write_blob(b"renamed contents\n");
+    let deleted = repo.write_blob(b"deleted contents\n");
+    let old_binary = repo.write_blob(b"old\0bytes");
+    let new_binary = repo.write_blob(b"new\0bytes");
+    let pointer = |digit: &str| ObjectId::from_str(&digit.repeat(40)).unwrap();
+    let base_tree = repo.write_tree(&[
+        ("old name.txt", EntryKind::Blob, original),
+        ("deleted.txt", EntryKind::Blob, deleted),
+        ("binary.dat", EntryKind::Blob, old_binary),
+        ("module", EntryKind::Commit, pointer("1")),
+    ]);
+    let base = repo.commit_tree(None, "base", base_tree, &[]);
+    repo.set_ref("refs/heads/main", base);
+    repo.set_head_symbolic("refs/heads/main");
+    let saved = repo.write_tree(&[
+        ("new name.txt", EntryKind::Blob, original),
+        ("binary.dat", EntryKind::Blob, new_binary),
+        ("module", EntryKind::Commit, pointer("2")),
+    ]);
+    let untracked_blob = repo.write_blob(b"saved untracked\n");
+    let untracked = repo.write_tree(&[("nested/saved.txt", EntryKind::Blob, untracked_blob)]);
+    let oid = stash_commit(&repo, base, saved, saved, Some(untracked)).to_string();
     (directory, repo, oid)
 }
 
@@ -236,18 +247,18 @@ fn route_reads_saved_objects_even_with_unrelated_worktree_and_corrupt_index() {
     let expected = exchange(root, &requests);
     fs::write(root.join("new name.txt"), b"current worktree\n").unwrap();
     fs::write(root.join(".gitattributes"), b"* binary\n").unwrap();
-    fs::write(repo.path().join("index"), b"invalid current index").unwrap();
-    let head = fs::read(repo.path().join("HEAD")).unwrap();
+    fs::write(repo.git_dir().join("index"), b"invalid current index").unwrap();
+    let head = fs::read(repo.git_dir().join("HEAD")).unwrap();
     assert_eq!(exchange(root, &requests), expected);
     assert_eq!(
         fs::read(root.join("new name.txt")).unwrap(),
         b"current worktree\n"
     );
     assert_eq!(
-        fs::read(repo.path().join("index")).unwrap(),
+        fs::read(repo.git_dir().join("index")).unwrap(),
         b"invalid current index"
     );
-    assert_eq!(fs::read(repo.path().join("HEAD")).unwrap(), head);
+    assert_eq!(fs::read(repo.git_dir().join("HEAD")).unwrap(), head);
 }
 
 #[cfg(unix)]
@@ -255,12 +266,13 @@ fn route_reads_saved_objects_even_with_unrelated_worktree_and_corrupt_index() {
 fn bridge_keeps_pathspec_magic_and_newlines_literal() {
     let directory = TempDir::new().unwrap();
     let root = directory.path();
-    let repo = Repository::init(root).unwrap();
-    let empty = files(&repo, &[]);
-    let base = commit(&repo, empty, &[], "base");
+    let repo = TestRepo::init(root);
+    let empty = repo.write_tree(&[]);
+    let base = repo.commit_tree(None, "base", empty, &[]);
     let name = ":(glob)file[*]\n'\\.txt";
-    let saved = files(&repo, &[(name, b"literal path contents\n")]);
-    let oid = stash(&repo, base, empty, empty, Some(saved)).to_string();
+    let saved_blob = repo.write_blob(b"literal path contents\n");
+    let saved = repo.write_tree(&[(name, EntryKind::Blob, saved_blob)]);
+    let oid = stash_commit(&repo, base, empty, empty, Some(saved)).to_string();
     let replies = exchange(
         root,
         &[

@@ -94,7 +94,7 @@ struct StashDelta {
 
 fn full_oid(value: &str) -> Result<ObjectId> {
     if !crate::hash::is_oid_hex(value) {
-        bail!("A full 40-character stash object ID is required.");
+        bail!("A full stash object ID is required.");
     }
     ObjectId::from_str(value).map_err(|error| eyre!("{error}"))
 }

@@ -2,17 +2,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use git2::Repository;
 use serde_json::Value;
 
 use super::{Begin, EXPIRY, MAX_CACHE_BYTES, PageRequest, Release, Snapshots, table_size};
 use crate::bridge::scope::Scope;
 use crate::config::SubmoduleConfig;
+use crate::git::test_fixture::TestRepo;
 
 fn repo(root: &Path, index: usize) -> PathBuf {
     let path = root.join(format!("repo-{index:03}"));
     fs::create_dir(&path).unwrap();
-    Repository::init(&path).unwrap();
+    TestRepo::init(&path);
     path.canonicalize().unwrap()
 }
 

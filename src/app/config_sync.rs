@@ -21,6 +21,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::test_fixture::TestRepo;
 
     fn setup() -> (tempfile::TempDir, App, App) {
         let dir = tempfile::tempdir().unwrap();
@@ -39,7 +40,7 @@ mod tests {
     async fn another_pane_receives_additions_and_removals_on_tick() {
         let (dir, mut first, mut second) = setup();
         let path = dir.path().join("repo");
-        git2::Repository::init(&path).unwrap();
+        TestRepo::init(&path);
         let path = path.canonicalize().unwrap();
         first
             .handle_repo_admin(Action::AddRepo(path.clone()))
@@ -59,7 +60,7 @@ mod tests {
     async fn removal_of_discovered_repo_propagates_on_focus() {
         let (dir, mut first, mut second) = setup();
         let path = dir.path().join("repo");
-        git2::Repository::init(&path).unwrap();
+        TestRepo::init(&path);
         let path = path.canonicalize().unwrap();
         for app in [&mut first, &mut second] {
             app.config.root_dirs = vec![dir.path().to_path_buf()];
@@ -77,7 +78,7 @@ mod tests {
     async fn sleeping_pane_refreshes_shared_membership_on_wake() {
         let (dir, mut first, mut second) = setup();
         let path = dir.path().join("repo");
-        git2::Repository::init(&path).unwrap();
+        TestRepo::init(&path);
         second
             .handle_event(Event::Power(PowerState::DeepSleep))
             .unwrap();
@@ -96,8 +97,8 @@ mod tests {
         let (dir, mut first, mut second) = setup();
         let a = dir.path().join("a");
         let b = dir.path().join("b");
-        git2::Repository::init(&a).unwrap();
-        git2::Repository::init(&b).unwrap();
+        TestRepo::init(&a);
+        TestRepo::init(&b);
         first.handle_repo_admin(Action::AddRepo(a.clone())).unwrap();
         second
             .handle_repo_admin(Action::AddRepo(b.clone()))
@@ -123,7 +124,7 @@ mod tests {
     async fn malformed_shared_config_blocks_add_and_surfaces_error() {
         let (dir, mut first, _) = setup();
         let path = dir.path().join("repo");
-        git2::Repository::init(&path).unwrap();
+        TestRepo::init(&path);
         std::fs::write(dir.path().join("config.toml"), "bad = [").unwrap();
         first.handle_repo_admin(Action::AddRepo(path)).unwrap();
         assert!(first.repo_list.repos.is_empty());
@@ -148,8 +149,8 @@ mod tests {
             }
             let a = dir.path().join("a");
             let b = dir.path().join("b");
-            git2::Repository::init(&a).unwrap();
-            git2::Repository::init(&b).unwrap();
+            TestRepo::init(&a);
+            TestRepo::init(&b);
             first.handle_repo_admin(Action::AddRepo(a.clone())).unwrap();
             second.handle_event(Event::Tick).unwrap();
             second.handle_event(Event::FocusGained).unwrap();
@@ -169,8 +170,8 @@ mod tests {
         let (dir, mut first, mut second) = setup();
         let b = dir.path().join("b");
         let a = dir.path().join("a");
-        git2::Repository::init(&a).unwrap();
-        git2::Repository::init(&b).unwrap();
+        TestRepo::init(&a);
+        TestRepo::init(&b);
         first.handle_repo_admin(Action::AddRepo(b.clone())).unwrap();
         second.handle_event(Event::FocusGained).unwrap();
         second.repo_list.select_repo_row(0);

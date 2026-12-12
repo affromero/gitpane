@@ -15,7 +15,7 @@ pub(crate) struct RepoWatcher {
 }
 
 /// The worktree owns its HEAD/index; refs and packed-refs belong to every
-/// tracked worktree sharing the common directory. Resolve through git2 so
+/// tracked worktree sharing the common directory. Resolve through gix so
 /// gitdir pointer files, symlinks, and bare repositories use the same routing.
 #[derive(Debug)]
 struct RepoMetadata {
@@ -162,7 +162,7 @@ fn is_excluded_or_noisy_git(changed_path: &Path, exclude_set: &HashSet<String>) 
     }
 
     // Allow key .git/ files that change on commit/pull/checkout, but skip
-    // noisy internals that cause feedback loops with git2.
+    // noisy internals that cause feedback loops with in-process Git reads.
     if changed_path.components().any(|c| c.as_os_str() == ".git") {
         let name = changed_path
             .file_name()

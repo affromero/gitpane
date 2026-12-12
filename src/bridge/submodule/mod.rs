@@ -442,20 +442,13 @@ pub(super) fn inspect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use git2::{Repository, Signature};
-    use std::path::Path;
+    use gix::index::entry::Mode;
 
-    pub(super) fn commit_file(repo: &Repository, name: &str, text: &str) -> git2::Oid {
-        std::fs::write(repo.workdir().unwrap().join(name), text).unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new(name)).unwrap();
-        index.write().unwrap();
-        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-        let sig = Signature::now("Test", "test@example.invalid").unwrap();
-        let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
-        let parents: Vec<_> = parent.iter().collect();
-        repo.commit(Some("HEAD"), &sig, &sig, "test", &tree, &parents)
-            .unwrap()
+    use crate::git::ObjectId;
+    use crate::git::test_fixture::TestRepo;
+
+    pub(super) fn commit_file(repo: &TestRepo, name: &str, text: &str) -> ObjectId {
+        repo.commit_file(name, text, "test")
     }
 
     pub(super) fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, Scope) {
@@ -465,16 +458,11 @@ mod tests {
         let source_path = temporary.path().join("source");
         std::fs::create_dir_all(&parent_path).unwrap();
         std::fs::create_dir_all(&source_path).unwrap();
-        let source = Repository::init(&source_path).unwrap();
+        let source = TestRepo::init(&source_path);
         commit_file(&source, "base", "base");
-        let parent = Repository::init(&parent_path).unwrap();
+        let parent = TestRepo::init(&parent_path);
         commit_file(&parent, "parent", "parent");
-        let mut sub = parent
-            .submodule(source_path.to_str().unwrap(), Path::new("child"), true)
-            .unwrap();
-        sub.clone(None).unwrap();
-        sub.add_finalize().unwrap();
-        drop(sub);
+        parent.add_submodule(&source_path, "child");
         commit_file(&parent, "parent", "parent");
         let scope = Scope::new(vec![workspace]).unwrap();
         (
@@ -511,13 +499,11 @@ mod tests {
     #[test]
     fn index_and_worktree_select_distinct_gitlink_comparisons() {
         let (_temp, parent, child, scope) = fixture();
-        let parent_repo = Repository::open(&parent).unwrap();
-        let child_repo = Repository::open(&child).unwrap();
-        let first = child_repo.head().unwrap().peel_to_commit().unwrap().id();
+        let parent_repo = TestRepo::open(&parent);
+        let child_repo = TestRepo::open(&child);
+        let first = child_repo.head_oid().unwrap();
         let staged = commit_file(&child_repo, "staged.txt", "staged");
-        let mut sub = parent_repo.find_submodule("child").unwrap();
-        sub.reload(true).unwrap();
-        sub.add_to_index(true).unwrap();
+        parent_repo.stage_submodule_pointer("child");
         let working = commit_file(&child_repo, "working.txt", "working");
 
         let index = request_group(&parent, "child", &scope, Group::Index).unwrap();
@@ -565,8 +551,7 @@ mod tests {
             ])
         );
 
-        sub.reload(true).unwrap();
-        sub.add_to_index(true).unwrap();
+        parent_repo.stage_submodule_pointer("child");
         let refreshed_index = request_group(&parent, "child", &scope, Group::Index).unwrap();
         assert_ne!(index["head_oid"], refreshed_index["head_oid"]);
         let refreshed_worktree = request_group(&parent, "child", &scope, Group::Working).unwrap();
@@ -586,10 +571,8 @@ mod tests {
     #[test]
     fn staged_addition_and_deletion_compare_against_empty_trees() {
         let (_temp, parent, _child, scope) = fixture();
-        let parent_repo = Repository::open(&parent).unwrap();
-        let mut index = parent_repo.index().unwrap();
-        index.remove_path(Path::new("child")).unwrap();
-        index.write().unwrap();
+        let parent_repo = TestRepo::open(&parent);
+        parent_repo.remove_from_index("child");
         let deleted = request_group(&parent, "child", &scope, Group::Index).unwrap();
         assert!(deleted["base_oid"].is_string());
         assert!(deleted["head_oid"].is_null());
@@ -610,9 +593,7 @@ mod tests {
         );
 
         commit_file(&parent_repo, "parent", "parent");
-        let mut sub = parent_repo.find_submodule("child").unwrap();
-        sub.reload(true).unwrap();
-        sub.add_to_index(true).unwrap();
+        parent_repo.stage_submodule_pointer("child");
         let added = request_group(&parent, "child", &scope, Group::Index).unwrap();
         assert!(added["base_oid"].is_null());
         assert!(added["head_oid"].is_string());
@@ -627,12 +608,10 @@ mod tests {
     #[test]
     fn staged_gitlink_and_registration_removal_keeps_initialized_child_inspectable() {
         let (_temp, parent, child, scope) = fixture();
-        let repository = Repository::open(&parent).unwrap();
-        let mut index = repository.index().unwrap();
-        index.remove_path(Path::new("child")).unwrap();
+        let repository = TestRepo::open(&parent);
+        repository.remove_from_index("child");
         std::fs::write(parent.join(".gitmodules"), "").unwrap();
-        index.add_path(Path::new(".gitmodules")).unwrap();
-        index.write().unwrap();
+        repository.stage_path(Path::new(".gitmodules"));
         assert!(child.join(".git").exists());
         let deleted = request_group(&parent, "child", &scope, Group::Index).unwrap();
         assert!(deleted["base_oid"].is_string());
@@ -652,11 +631,7 @@ mod tests {
         use std::os::unix::fs::symlink;
         let (temp, parent, child, scope) = fixture();
         let moved = temp.path().join("workspace/moved-child");
-        let gitdir = Repository::open(&child)
-            .unwrap()
-            .path()
-            .canonicalize()
-            .unwrap();
+        let gitdir = TestRepo::open(&child).git_dir().canonicalize().unwrap();
         std::fs::rename(&child, &moved).unwrap();
         std::fs::write(
             moved.join(".git"),
@@ -674,14 +649,10 @@ mod tests {
     #[test]
     fn staged_type_changes_report_an_actionable_error_in_both_directions() {
         let (_temp, parent, _child, scope) = fixture();
-        let parent_repo = Repository::open(&parent).unwrap();
-        let mut index = parent_repo.index().unwrap();
-        let mut entry = index.get_path(Path::new("child"), 0).unwrap();
-        let gitlink_oid = entry.id;
-        entry.mode = 0o100644;
-        entry.id = parent_repo.blob(b"replacement file").unwrap();
-        index.add(&entry).unwrap();
-        index.write().unwrap();
+        let parent_repo = TestRepo::open(&parent);
+        let gitlink_oid = parent_repo.index_entry_oid("child", 0).unwrap();
+        let replacement = parent_repo.write_blob(b"replacement file");
+        parent_repo.stage_entry("child", Mode::FILE, replacement, 0);
         for group in [Group::Index, Group::Working, Group::Attention] {
             let error = request_group(&parent, "child", &scope, group).unwrap_err();
             assert_eq!(error.code, "invalid_request");
@@ -690,10 +661,7 @@ mod tests {
         }
 
         commit_file(&parent_repo, "parent", "parent");
-        entry.mode = 0o160000;
-        entry.id = gitlink_oid;
-        index.add(&entry).unwrap();
-        index.write().unwrap();
+        parent_repo.stage_entry("child", Mode::COMMIT, gitlink_oid, 0);
         let error = request_group(&parent, "child", &scope, Group::Index).unwrap_err();
         assert_eq!(error.code, "invalid_request");
         assert!(error.message.contains("type changes cannot be inspected"));
@@ -702,13 +670,10 @@ mod tests {
     #[test]
     fn conflicted_gitlink_is_not_misrepresented_as_a_deletion() {
         let (_temp, parent, _child, scope) = fixture();
-        let parent_repo = Repository::open(&parent).unwrap();
-        let mut index = parent_repo.index().unwrap();
-        let mut ancestor = index.get_path(Path::new("child"), 0).unwrap();
-        ancestor.flags = (ancestor.flags & !(3 << 12)) | (1 << 12);
-        index.remove_path(Path::new("child")).unwrap();
-        index.add(&ancestor).unwrap();
-        index.write().unwrap();
+        let parent_repo = TestRepo::open(&parent);
+        let ancestor = parent_repo.index_entry_oid("child", 0).unwrap();
+        parent_repo.remove_from_index("child");
+        parent_repo.stage_entry("child", Mode::COMMIT, ancestor, 1);
         let error = request_group(&parent, "child", &scope, Group::Merge).unwrap_err();
         assert_eq!(error.code, "invalid_request");
         assert!(error.message.contains("Conflicted submodule"));
@@ -729,12 +694,15 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let repo = Repository::open(&parent).unwrap();
-        let index = repo.index().unwrap();
-        assert!(index.get_path(Path::new("child"), 0).is_none());
+        let repo = TestRepo::open(&parent);
+        assert!(repo.index_entry_oid("child", 0).is_none());
+        let index = crate::git::open_index_or_empty(repo.gix()).unwrap();
         assert_eq!(
-            index.get_path(Path::new("renamed"), 0).unwrap().mode,
-            0o160000
+            index
+                .entry_by_path_and_stage("renamed".into(), gix::index::entry::Stage::Unconflicted)
+                .unwrap()
+                .mode,
+            Mode::COMMIT
         );
         let error = inspect(
             &scope,
@@ -780,8 +748,8 @@ mod tests {
     #[test]
     fn inspect_returns_scoped_dirty_status_and_pointer_changes() {
         let (_temp, parent, child, scope) = fixture();
-        let child_repo = Repository::open(&child).unwrap();
-        let base = child_repo.head().unwrap().peel_to_commit().unwrap().id();
+        let child_repo = TestRepo::open(&child);
+        let base = child_repo.head_oid().unwrap();
         let head = commit_file(&child_repo, "committed", "new");
         std::fs::write(child.join("base"), "dirty").unwrap();
         let result = request(&parent, "child", &scope).unwrap();

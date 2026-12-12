@@ -1,5 +1,8 @@
 use super::*;
-use git2::Repository;
+use crate::git::head::status_file_gix;
+use crate::git::test_fixture::TestRepo;
+use gix::bstr::ByteSlice;
+use gix::index::entry::Mode;
 
 fn git(path: &Path, args: &[&str]) {
     let out = crate::git::process::git_command(path)
@@ -13,25 +16,15 @@ fn git(path: &Path, args: &[&str]) {
     );
 }
 
-fn fixture(names: &[&str]) -> (tempfile::TempDir, Repository) {
+fn fixture(names: &[&str]) -> (tempfile::TempDir, TestRepo) {
     let tmp = tempfile::TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
-    repo.config()
-        .unwrap()
-        .set_bool("core.autocrlf", false)
-        .unwrap();
-    let mut index = repo.index().unwrap();
+    let repo = TestRepo::init(tmp.path());
+    repo.set_config_bool("core", None, "autocrlf", false);
     for name in names {
         std::fs::write(tmp.path().join(name), format!("original {name}\n")).unwrap();
-        index.add_path(Path::new(name)).unwrap();
+        repo.stage_path(Path::new(name));
     }
-    index.write().unwrap();
-    let tree_id = index.write_tree().unwrap();
-    let tree = repo.find_tree(tree_id).unwrap();
-    let sig = git2::Signature::now("Test", "test@example.com").unwrap();
-    repo.commit(Some("HEAD"), &sig, &sig, "initial", &tree, &[])
-        .unwrap();
-    drop(tree);
+    repo.commit_index("initial");
     (tmp, repo)
 }
 
@@ -49,20 +42,22 @@ fn apply(path: &Path, name: &str, operation: FileOperation) {
     );
 }
 
-fn add_conflict(repo: &Repository, path: &Path) {
-    let mut index = repo.index().unwrap();
-    let mut entry = index.get_path(path, 0).unwrap();
-    index.remove_path(path).unwrap();
+fn add_conflict(repo: &TestRepo, path: &Path) {
+    let path_str = path.to_str().unwrap();
+    repo.remove_from_index(path_str);
     for (stage, content) in [
-        (1, b"base version\n".as_slice()),
+        (1u8, b"base version\n".as_slice()),
         (2, b"current version\n".as_slice()),
         (3, b"incoming version\n".as_slice()),
     ] {
-        entry.flags = (entry.flags & !0x3000) | (stage << 12);
-        entry.id = repo.blob(content).unwrap();
-        index.add(&entry).unwrap();
+        let oid = repo.write_blob(content);
+        repo.stage_entry(path_str, Mode::FILE, oid, stage);
     }
-    index.write().unwrap();
+}
+
+fn status_of(root: &Path, rel: &str) -> crate::git::head::FileStatusFlags {
+    let repo = crate::git::open_gix(root).unwrap();
+    status_file_gix(&repo, Path::new(rel)).unwrap()
 }
 
 #[test]
@@ -79,9 +74,11 @@ fn conflict_diff_labels_index_sides_even_when_the_working_file_is_missing() {
     assert!(preview.contains("\n-current version\n"), "{preview}");
     assert!(preview.contains("\n+incoming version\n"), "{preview}");
 
-    let mut index = repo.index().unwrap();
-    index.remove(path, 2).unwrap();
-    index.write().unwrap();
+    let mut index = crate::git::open_index_or_empty(repo.gix()).unwrap();
+    index.remove_entries(|_, p, entry| p.as_bytes() == b"conflict.txt" && entry.stage_raw() == 2);
+    index
+        .write(gix::index::write::Options::default(), Default::default())
+        .unwrap();
     let preview = diff(tmp.path(), path).unwrap();
     assert!(preview.contains("Ours (Current): deleted"), "{preview}");
     assert!(preview.contains("\n+incoming version\n"), "{preview}");
@@ -100,16 +97,16 @@ fn configured_merge_tool_resolves_only_the_selected_conflict() {
     add_conflict(&repo, selected);
     add_conflict(&repo, other);
     add_conflict(&repo, pattern);
-    let mut config = repo.config().unwrap();
-    config.set_str("merge.tool", "fixture").unwrap();
-    config
-        .set_str("mergetool.fixture.cmd", "cat \"$REMOTE\" > \"$MERGED\"")
-        .unwrap();
-    config
-        .set_bool("mergetool.fixture.trustExitCode", true)
-        .unwrap();
-    config.set_bool("mergetool.prompt", false).unwrap();
-    config.set_bool("mergetool.keepBackup", false).unwrap();
+    repo.set_config("merge", None, "tool", "fixture");
+    repo.set_config(
+        "mergetool",
+        Some("fixture"),
+        "cmd",
+        "cat \"$REMOTE\" > \"$MERGED\"",
+    );
+    repo.set_config_bool("mergetool", Some("fixture"), "trustExitCode", true);
+    repo.set_config_bool("mergetool", None, "prompt", false);
+    repo.set_config_bool("mergetool", None, "keepBackup", false);
 
     assert!(merge_tool(tmp.path(), pattern).is_err());
     let output = merge_tool(tmp.path(), selected).unwrap().output().unwrap();
@@ -123,10 +120,10 @@ fn configured_merge_tool_resolves_only_the_selected_conflict() {
         std::fs::read_to_string(tmp.path().join(selected)).unwrap(),
         "incoming version\n"
     );
-    let fresh = Repository::open(tmp.path()).unwrap().index().unwrap();
-    assert!(fresh.get_path(selected, 0).is_some());
-    assert!(fresh.get_path(other, 2).is_some());
-    assert!(fresh.get_path(pattern, 2).is_some());
+    let fresh = TestRepo::open(tmp.path());
+    assert!(fresh.index_entry_oid("with spaces.txt", 0).is_some());
+    assert!(fresh.index_entry_oid("other.txt", 2).is_some());
+    assert!(fresh.index_entry_oid("*.txt", 2).is_some());
     assert!(merge_tool(tmp.path(), selected).is_err());
 }
 
@@ -137,35 +134,17 @@ fn selected_pattern_filename_does_not_change_other_files_or_index_entries() {
         return;
     }
     for selected in ["*.txt", ":(glob)*.txt", "[ab].txt"] {
-        let (tmp, repo) = fixture(&[selected, "a.txt"]);
+        let (tmp, _repo) = fixture(&[selected, "a.txt"]);
         for name in [selected, "a.txt"] {
             std::fs::write(tmp.path().join(name), format!("changed {name}\n")).unwrap();
         }
         apply(tmp.path(), selected, FileOperation::Stage);
-        assert!(
-            repo.status_file(Path::new(selected))
-                .unwrap()
-                .is_index_modified()
-        );
-        assert!(
-            !repo
-                .status_file(Path::new("a.txt"))
-                .unwrap()
-                .is_index_modified()
-        );
+        assert!(status_of(tmp.path(), selected).is_index_modified());
+        assert!(!status_of(tmp.path(), "a.txt").is_index_modified());
         git(tmp.path(), &["add", "-A"]);
         apply(tmp.path(), selected, FileOperation::Unstage);
-        assert!(
-            !repo
-                .status_file(Path::new(selected))
-                .unwrap()
-                .is_index_modified()
-        );
-        assert!(
-            repo.status_file(Path::new("a.txt"))
-                .unwrap()
-                .is_index_modified()
-        );
+        assert!(!status_of(tmp.path(), selected).is_index_modified());
+        assert!(status_of(tmp.path(), "a.txt").is_index_modified());
         apply(tmp.path(), selected, FileOperation::Discard);
         assert_eq!(
             std::fs::read_to_string(tmp.path().join(selected)).unwrap(),
@@ -175,11 +154,7 @@ fn selected_pattern_filename_does_not_change_other_files_or_index_entries() {
             std::fs::read_to_string(tmp.path().join("a.txt")).unwrap(),
             "changed a.txt\n"
         );
-        assert!(
-            repo.status_file(Path::new("a.txt"))
-                .unwrap()
-                .is_index_modified()
-        );
+        assert!(status_of(tmp.path(), "a.txt").is_index_modified());
     }
 }
 
@@ -208,34 +183,30 @@ fn rename_actions_update_both_paths_and_preserve_other_staged_changes() {
         FileOperation::Unstage,
         FileOperation::Discard,
     ] {
-        let (tmp, repo) = fixture(&["old", "other"]);
+        let (tmp, _repo) = fixture(&["old", "other"]);
         git(tmp.path(), &["mv", "old", "new"]);
         std::fs::write(tmp.path().join("new"), "edited after rename\n").unwrap();
         std::fs::write(tmp.path().join("other"), "unrelated staged\n").unwrap();
         git(tmp.path(), &["add", "other"]);
         apply(tmp.path(), "new", operation);
-        let index = repo.index().unwrap();
-        assert!(
-            repo.status_file(Path::new("other"))
-                .unwrap()
-                .is_index_modified()
-        );
+        let fresh = TestRepo::open(tmp.path());
+        assert!(status_of(tmp.path(), "other").is_index_modified());
         match operation {
             FileOperation::Stage => {
-                assert!(index.get_path(Path::new("old"), 0).is_none());
-                assert!(!repo.status_file(Path::new("new")).unwrap().is_wt_modified());
+                assert!(fresh.index_entry_oid("old", 0).is_none());
+                assert!(!status_of(tmp.path(), "new").is_wt_modified());
             }
             FileOperation::Unstage => {
-                assert!(index.get_path(Path::new("old"), 0).is_some());
-                assert!(index.get_path(Path::new("new"), 0).is_none());
+                assert!(fresh.index_entry_oid("old", 0).is_some());
+                assert!(fresh.index_entry_oid("new", 0).is_none());
                 assert_eq!(
                     std::fs::read_to_string(tmp.path().join("new")).unwrap(),
                     "edited after rename\n"
                 );
             }
             FileOperation::Discard => {
-                assert!(index.get_path(Path::new("old"), 0).is_some());
-                assert!(index.get_path(Path::new("new"), 0).is_none());
+                assert!(fresh.index_entry_oid("old", 0).is_some());
+                assert!(fresh.index_entry_oid("new", 0).is_none());
                 assert!(!tmp.path().join("new").exists());
                 assert_eq!(
                     std::fs::read_to_string(tmp.path().join("old")).unwrap(),
@@ -260,7 +231,7 @@ fn selected_diff_excludes_other_pattern_matches_in_worktree_and_commit() {
     let text = diff(tmp.path(), Path::new("*.txt")).unwrap();
     assert!(text.contains("SELECTED"));
     assert!(!text.contains("UNRELATED"));
-    let head = repo.head().unwrap().target().unwrap().to_string();
+    let head = repo.head_oid().unwrap().to_string();
     let text = crate::git::commit_files::commit_file_diff(tmp.path(), &head, "*.txt").unwrap();
     assert!(text.contains("original *.txt"));
     assert!(!text.contains("original other.txt"));
@@ -284,13 +255,13 @@ fn untracked_directory_diff_includes_nested_files_and_preserves_index() {
     std::fs::write(tmp.path().join("new/first"), "FIRST CONTENT\n").unwrap();
     std::fs::write(tmp.path().join("new/nested/second"), "NESTED CONTENT\n").unwrap();
     std::fs::write(tmp.path().join("unrelated"), "EXCLUDED CONTENT\n").unwrap();
-    let index_before = std::fs::read(repo.path().join("index")).unwrap();
+    let index_before = std::fs::read(repo.git_dir().join("index")).unwrap();
     let text = diff(tmp.path(), Path::new("new/")).unwrap();
     assert!(text.contains("FIRST CONTENT"));
     assert!(text.contains("NESTED CONTENT"));
     assert!(!text.contains("EXCLUDED CONTENT"));
     assert_eq!(
-        std::fs::read(repo.path().join("index")).unwrap(),
+        std::fs::read(repo.git_dir().join("index")).unwrap(),
         index_before
     );
 }
@@ -326,9 +297,7 @@ fn tracked_diff_includes_staged_and_unstaged_content_only_for_selected_file() {
     }
     let (tmp, repo) = fixture(&["selected", "other"]);
     std::fs::write(tmp.path().join("selected"), "STAGED CONTENT\n").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("selected")).unwrap();
-    index.write().unwrap();
+    repo.stage_path(Path::new("selected"));
     std::fs::write(
         tmp.path().join("selected"),
         "STAGED CONTENT\nUNSTAGED CONTENT\n",
@@ -347,26 +316,18 @@ fn discarding_staged_addition_before_first_commit_preserves_other_changes() {
         return;
     }
     let tmp = tempfile::TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
     for name in ["selected", "other"] {
         std::fs::write(tmp.path().join(name), format!("{name} content\n")).unwrap();
     }
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("selected")).unwrap();
-    index.add_path(Path::new("other")).unwrap();
-    index.write().unwrap();
+    repo.stage_paths(&["selected", "other"]);
     std::fs::write(tmp.path().join("untracked"), "untracked content\n").unwrap();
     std::fs::write(tmp.path().join("selected"), "edited staged addition\n").unwrap();
     apply(tmp.path(), "selected", FileOperation::Discard);
-    let repo = Repository::open(tmp.path()).unwrap();
+    let fresh = TestRepo::open(tmp.path());
     assert!(!tmp.path().join("selected").exists());
-    assert!(
-        repo.index()
-            .unwrap()
-            .get_path(Path::new("selected"), 0)
-            .is_none()
-    );
-    assert!(repo.status_file(Path::new("other")).unwrap().is_index_new());
+    assert!(fresh.index_entry_oid("selected", 0).is_none());
+    assert!(status_of(tmp.path(), "other").is_index_new());
     assert_eq!(
         std::fs::read_to_string(tmp.path().join("other")).unwrap(),
         "other content\n"
@@ -380,19 +341,17 @@ fn discarding_staged_addition_before_first_commit_preserves_other_changes() {
 #[test]
 fn unborn_discard_refuses_untracked_paths_and_directories() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
     std::fs::create_dir(tmp.path().join("directory")).unwrap();
     std::fs::write(tmp.path().join("directory/staged"), "staged content").unwrap();
     std::fs::write(tmp.path().join("untracked"), "untracked content").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("directory/staged")).unwrap();
-    index.write().unwrap();
-    let index_before = std::fs::read(repo.path().join("index")).unwrap();
+    repo.stage_path(Path::new("directory/staged"));
+    let index_before = std::fs::read(repo.git_dir().join("index")).unwrap();
     for selected in ["untracked", "directory/"] {
         assert!(arguments(tmp.path(), Path::new(selected), FileOperation::Discard).is_err());
     }
     assert_eq!(
-        std::fs::read(repo.path().join("index")).unwrap(),
+        std::fs::read(repo.git_dir().join("index")).unwrap(),
         index_before
     );
     assert_eq!(
@@ -410,13 +369,13 @@ fn staging_rename_does_not_stage_a_recreated_source_file() {
     if !crate::git::git_test_available() {
         return;
     }
-    let (tmp, repo) = fixture(&["old"]);
+    let (tmp, _repo) = fixture(&["old"]);
     git(tmp.path(), &["mv", "old", "new"]);
     std::fs::write(tmp.path().join("old"), "unrelated replacement").unwrap();
     std::fs::write(tmp.path().join("new"), "updated destination").unwrap();
     apply(tmp.path(), "new", FileOperation::Stage);
-    assert!(repo.status_file(Path::new("old")).unwrap().is_wt_new());
-    assert!(!repo.status_file(Path::new("new")).unwrap().is_wt_modified());
+    assert!(status_of(tmp.path(), "old").is_wt_new());
+    assert!(!status_of(tmp.path(), "new").is_wt_modified());
 }
 
 #[test]
@@ -427,7 +386,7 @@ fn discarding_rename_refuses_to_overwrite_a_recreated_source() {
     let (tmp, repo) = fixture(&["old"]);
     git(tmp.path(), &["mv", "old", "new"]);
     std::fs::write(tmp.path().join("old"), "unrelated replacement").unwrap();
-    let index_before = std::fs::read(repo.path().join("index")).unwrap();
+    let index_before = std::fs::read(repo.git_dir().join("index")).unwrap();
     let error = arguments(tmp.path(), Path::new("new"), FileOperation::Discard).unwrap_err();
     assert!(error.to_string().contains("old"));
     assert_eq!(
@@ -439,7 +398,7 @@ fn discarding_rename_refuses_to_overwrite_a_recreated_source() {
         "original old\n"
     );
     assert_eq!(
-        std::fs::read(repo.path().join("index")).unwrap(),
+        std::fs::read(repo.git_dir().join("index")).unwrap(),
         index_before
     );
 }
@@ -453,7 +412,7 @@ fn discarding_rename_preserves_a_recreated_dangling_symlink() {
     let (tmp, repo) = fixture(&["old"]);
     git(tmp.path(), &["mv", "old", "new"]);
     std::os::unix::fs::symlink("missing-target", tmp.path().join("old")).unwrap();
-    let index_before = std::fs::read(repo.path().join("index")).unwrap();
+    let index_before = std::fs::read(repo.git_dir().join("index")).unwrap();
     assert!(arguments(tmp.path(), Path::new("new"), FileOperation::Discard).is_err());
     assert_eq!(
         std::fs::read_link(tmp.path().join("old")).unwrap(),
@@ -461,7 +420,7 @@ fn discarding_rename_preserves_a_recreated_dangling_symlink() {
     );
     assert!(tmp.path().join("new").exists());
     assert_eq!(
-        std::fs::read(repo.path().join("index")).unwrap(),
+        std::fs::read(repo.git_dir().join("index")).unwrap(),
         index_before
     );
 }
@@ -472,13 +431,11 @@ fn file_ops_treat_placeholder_head_like_unborn_branch() {
         return;
     }
     let tmp = tempfile::TempDir::new().unwrap();
-    let repo = git2::Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
     std::fs::write(tmp.path().join("added.txt"), "staged content\n").unwrap();
     std::fs::write(tmp.path().join("untracked.txt"), "untracked content\n").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("added.txt")).unwrap();
-    index.write().unwrap();
-    std::fs::write(repo.path().join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+    repo.stage_path(Path::new("added.txt"));
+    std::fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
 
     assert_eq!(
         arguments(tmp.path(), Path::new("added.txt"), FileOperation::Discard).unwrap(),

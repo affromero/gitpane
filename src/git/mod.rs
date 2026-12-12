@@ -14,6 +14,8 @@ pub(crate) mod repo_sort;
 pub(crate) mod scanner;
 pub(crate) mod stash;
 pub(crate) mod status;
+#[cfg(test)]
+pub(crate) mod test_fixture;
 pub(crate) mod worktree_ops;
 
 pub(crate) use oid::ObjectId;
@@ -42,7 +44,7 @@ pub(crate) fn describe_spawn_error(e: &io::Error) -> String {
 /// Whether the `git` executable is available on PATH. Probed once (via
 /// `git --version`) and cached for the process lifetime.
 ///
-/// gitpane reads all repo state through libgit2, so a missing binary does not
+/// gitpane reads repo state in-process through gix, so a missing binary does not
 /// stop it from running; it only disables the CLI-backed actions (fetch,
 /// pull, submodule operations, and diffs).
 pub(crate) fn git_available() -> bool {
@@ -229,8 +231,8 @@ mod tests {
             return;
         }
         let directory = tempfile::tempdir().unwrap();
-        let repo = git2::Repository::init(directory.path()).unwrap();
-        repo.index().unwrap().write().unwrap();
+        let repo = crate::git::test_fixture::TestRepo::init(directory.path());
+        repo.clear_index();
         std::fs::write(directory.path().join("sentinel"), "preserve this checkout").unwrap();
         let snapshot = || {
             walkdir::WalkDir::new(directory.path())
@@ -269,11 +271,11 @@ mod tests {
             .arg("--exact")
             .args(tests)
             .current_dir(directory.path())
-            .env("GIT_DIR", repo.path())
+            .env("GIT_DIR", repo.git_dir())
             .env("GIT_WORK_TREE", directory.path())
-            .env("GIT_INDEX_FILE", repo.path().join("index"))
-            .env("GIT_COMMON_DIR", repo.path())
-            .env("GIT_OBJECT_DIRECTORY", repo.path().join("objects"))
+            .env("GIT_INDEX_FILE", repo.git_dir().join("index"))
+            .env("GIT_COMMON_DIR", repo.git_dir())
+            .env("GIT_OBJECT_DIRECTORY", repo.git_dir().join("objects"))
             .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
             .env_remove("GIT_PREFIX")
             .env_remove("GIT_NAMESPACE")
@@ -309,14 +311,13 @@ mod tests {
         assert_eq!(describe_spawn_error(&err), "permission denied");
     }
 
-    /// A git2-native temp repo with the given remotes configured — no `git`
-    /// binary involved, so these tests never skip.
-    fn repo_with_remotes(remotes: &[&str]) -> (tempfile::TempDir, git2::Repository) {
+    /// A pure-Rust temp repo with the given remotes configured (no `git` binary
+    /// involved, so these tests never skip).
+    fn repo_with_remotes(remotes: &[&str]) -> (tempfile::TempDir, test_fixture::TestRepo) {
         let tmp = tempfile::TempDir::new().unwrap();
-        let repo = git2::Repository::init(tmp.path()).unwrap();
+        let repo = test_fixture::TestRepo::init(tmp.path());
         for (i, name) in remotes.iter().enumerate() {
-            repo.remote(name, &format!("https://example.com/repo{i}.git"))
-                .unwrap();
+            repo.add_remote(name, &format!("https://example.com/repo{i}.git"));
         }
         (tmp, repo)
     }
@@ -338,41 +339,15 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let local_path = tmp.path().join("local");
         let remote_path = tmp.path().join("remote");
-        let repo = git2::Repository::init(&local_path).unwrap();
-        let remote = git2::Repository::init_bare(&remote_path).unwrap();
-        repo.set_head("refs/heads/main").unwrap();
-        repo.config()
-            .unwrap()
-            .set_str("push.default", "current")
-            .unwrap();
+        let repo = test_fixture::TestRepo::init(&local_path);
+        let remote = test_fixture::TestRepo::init_bare(&remote_path);
+        repo.set_head_symbolic("refs/heads/main");
+        repo.set_config("push", None, "default", "current");
         for name in ["--force", "main"] {
-            repo.remote(name, remote_path.to_str().unwrap()).unwrap();
+            repo.add_remote(name, remote_path.to_str().unwrap());
         }
-        let commit = |text: &str| {
-            std::fs::write(local_path.join("file"), text).unwrap();
-            let mut index = repo.index().unwrap();
-            index.add_path(std::path::Path::new("file")).unwrap();
-            index.write().unwrap();
-            let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-            let sig = git2::Signature::now("Test", "test@example.com").unwrap();
-            let parents: Vec<_> = repo
-                .head()
-                .ok()
-                .map(|head| head.peel_to_commit().unwrap())
-                .into_iter()
-                .collect();
-            repo.commit(
-                Some("HEAD"),
-                &sig,
-                &sig,
-                text,
-                &tree,
-                &parents.iter().collect::<Vec<_>>(),
-            )
-            .unwrap()
-        };
-        let first = commit("first");
-        let remote_tip = commit("remote change");
+        let first = repo.commit_file("file", "first", "first");
+        let remote_tip = repo.commit_file("file", "remote change", "remote change");
         let initial_push = process::git_command(&local_path)
             .args(["push", "--", "--force", "main"])
             .output()
@@ -382,13 +357,9 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&initial_push.stderr)
         );
-        repo.reset(
-            &repo.find_object(first, None).unwrap(),
-            git2::ResetType::Hard,
-            None,
-        )
-        .unwrap();
-        let local_tip = commit("divergent local change");
+        repo.reset_hard(first);
+        let local_tip =
+            repo.commit_file("file", "divergent local change", "divergent local change");
         let args = sync_arguments(&local_path, "main", true, vec!["push".into()]);
         let output = process::git_command(&local_path)
             .args(args)
@@ -396,8 +367,8 @@ mod tests {
             .unwrap();
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains("rejected"));
-        assert_eq!(remote.refname_to_id("refs/heads/main").unwrap(), remote_tip);
-        assert_eq!(repo.head().unwrap().target(), Some(local_tip));
+        assert_eq!(remote.ref_oid("refs/heads/main"), Some(remote_tip));
+        assert_eq!(repo.head_oid(), Some(local_tip));
     }
 
     #[test]
@@ -432,11 +403,7 @@ mod tests {
         // `git pull` resolves it correctly; an explicit `gerrit main` would
         // fetch a nonexistent ref, so the resolver must return None.
         let (tmp, repo) = repo_with_remotes(&["origin", "gerrit"]);
-        let mut config = repo.config().unwrap();
-        config.set_str("branch.main.remote", "gerrit").unwrap();
-        config
-            .set_str("branch.main.merge", "refs/heads/master")
-            .unwrap();
+        repo.set_branch_upstream("main", "gerrit", "refs/heads/master");
         assert_eq!(resolve_sync_remote(tmp.path(), "main", false), None);
         assert_eq!(resolve_sync_remote(tmp.path(), "main", true), None);
     }
@@ -446,8 +413,7 @@ mod tests {
         // Partial upstream (remote without a merge ref): still the user's
         // configured intent, so it beats the origin default.
         let (tmp, repo) = repo_with_remotes(&["origin", "gerrit"]);
-        let mut config = repo.config().unwrap();
-        config.set_str("branch.main.remote", "gerrit").unwrap();
+        repo.set_config("branch", Some("main"), "remote", "gerrit");
         assert_eq!(
             resolve_sync_remote(tmp.path(), "main", false).as_deref(),
             Some("gerrit")
@@ -457,8 +423,7 @@ mod tests {
     #[test]
     fn sync_remote_defers_to_push_remote_only_for_push() {
         let (tmp, repo) = repo_with_remotes(&["origin", "gerrit"]);
-        let mut config = repo.config().unwrap();
-        config.set_str("branch.main.pushremote", "gerrit").unwrap();
+        repo.set_config("branch", Some("main"), "pushremote", "gerrit");
         assert_eq!(resolve_sync_remote(tmp.path(), "main", true), None);
         // Pull ignores push config and still gets an explicit remote.
         assert_eq!(

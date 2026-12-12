@@ -6,7 +6,123 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use gix::bstr::{BStr, BString, ByteSlice};
+use gix::index::entry::{Flags, Mode, Stat};
+use gix::objs::tree::EntryKind;
+use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
 use serde_json::{Value, json};
+
+fn init_repo(path: &Path) -> gix::Repository {
+    gix::ThreadSafeRepository::init_opts(
+        path,
+        gix::create::Kind::WithWorktree,
+        gix::create::Options::default(),
+        gix::open::Options::isolated(),
+    )
+    .unwrap()
+    .to_thread_local()
+}
+
+fn open_repo(path: &Path) -> gix::Repository {
+    gix::open_opts(path, gix::open::Options::isolated()).unwrap()
+}
+
+fn stage_path(repo: &gix::Repository, rel_path: &str) -> (gix::ObjectId, EntryKind) {
+    let workdir = repo.workdir().unwrap();
+    let full = workdir.join(rel_path);
+    let meta = std::fs::symlink_metadata(&full).unwrap();
+    let (mode, kind, oid) = if meta.file_type().is_symlink() {
+        let target = std::fs::read_link(&full).unwrap();
+        let oid = repo
+            .write_blob(target.as_os_str().as_encoded_bytes())
+            .unwrap()
+            .detach();
+        (Mode::SYMLINK, EntryKind::Link, oid)
+    } else {
+        let bytes = std::fs::read(&full).unwrap();
+        let oid = repo.write_blob(&bytes).unwrap().detach();
+        (Mode::FILE, EntryKind::Blob, oid)
+    };
+    let stat = gix::index::fs::Metadata::from_path_no_follow(&full)
+        .ok()
+        .and_then(|fs_meta| Stat::from_fs(&fs_meta).ok())
+        .unwrap_or_default();
+    let mut index = if repo.index_path().exists() {
+        repo.open_index().unwrap()
+    } else {
+        gix::index::File::from_state(
+            gix::index::State::new(repo.object_hash()),
+            repo.index_path(),
+        )
+    };
+    index.remove_entries(|_, path, _| path.as_bytes() == rel_path.as_bytes());
+    index.dangerously_push_entry(stat, oid, Flags::empty(), mode, BStr::new(rel_path));
+    index.sort_entries();
+    index
+        .write(gix::index::write::Options::default(), Default::default())
+        .unwrap();
+    (oid, kind)
+}
+
+fn commit_data(
+    repo: &gix::Repository,
+    blob_oid: gix::ObjectId,
+    kind: EntryKind,
+    message: &str,
+) -> gix::ObjectId {
+    let mut editor = repo.empty_tree().edit().unwrap();
+    editor.upsert("data", kind, blob_oid).unwrap();
+    let tree_id = editor.write().unwrap().detach();
+    let sig = gix::actor::Signature {
+        name: BString::from("test"),
+        email: BString::from("test@example.com"),
+        time: gix::date::Time {
+            seconds: 1_700_000_000,
+            offset: 0,
+        },
+    };
+    let commit = gix::objs::Commit {
+        tree: tree_id,
+        parents: repo
+            .head_id()
+            .ok()
+            .map(gix::Id::detach)
+            .into_iter()
+            .collect(),
+        author: sig.clone(),
+        committer: sig.clone(),
+        encoding: None,
+        message: BString::from(message),
+        extra_headers: Vec::new(),
+    };
+    let commit_id = repo.write_object(&commit).unwrap().detach();
+    let head_ref = repo.head_name().unwrap().expect("attached HEAD");
+    let edit = RefEdit {
+        change: Change::Update {
+            log: LogChange {
+                mode: RefLog::AndReference,
+                force_create_reflog: false,
+                message: BString::from("test commit"),
+            },
+            expected: PreviousValue::Any,
+            new: gix::refs::Target::Object(commit_id),
+        },
+        name: head_ref,
+        deref: false,
+    };
+    repo.edit_references_as([edit], Some(sig.to_ref(&mut Default::default())))
+        .unwrap();
+    commit_id
+}
+
+fn set_config(repo: &gix::Repository, section: &str, subsection: &str, key: &str, value: &str) {
+    let path = repo.common_dir().join("config");
+    let mut cfg =
+        gix::config::File::from_path_no_includes(path.clone(), gix::config::Source::Local).unwrap();
+    cfg.set_raw_value_by(section, Some(subsection.into()), key, value)
+        .unwrap();
+    std::fs::write(path, cfg.to_bstring()).unwrap();
+}
 
 fn git_executable() -> Option<PathBuf> {
     match Command::new("git").arg("--version").output() {
@@ -35,18 +151,11 @@ impl Fixture {
     fn new(contents: &[u8]) -> Option<Self> {
         let git = git_executable()?;
         let temporary = tempfile::tempdir().unwrap();
-        let repo = git2::Repository::init(temporary.path()).unwrap();
+        let repo = init_repo(temporary.path());
         std::fs::write(temporary.path().join("data"), contents).unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("data")).unwrap();
-        index.write().unwrap();
-        let tree_oid = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_oid).unwrap();
-        let signature = git2::Signature::now("test", "test@example.com").unwrap();
-        let oid = repo
-            .commit(Some("HEAD"), &signature, &signature, "fixture", &tree, &[])
-            .unwrap()
-            .to_string();
+        let (blob_oid, kind) = stage_path(&repo, "data");
+        let oid = commit_data(&repo, blob_oid, kind, "fixture").to_string();
+        drop(repo);
         let mut bridge = Command::new(env!("CARGO_BIN_EXE_gitpane"))
             .arg("serve")
             .env("GITPANE_CONFIG", temporary.path().join("config.toml"))
@@ -83,8 +192,6 @@ impl Fixture {
             .as_str()
             .unwrap()
             .to_owned();
-        drop(tree);
-        drop(repo);
         Some(Self {
             temporary,
             git,
@@ -171,10 +278,8 @@ fn verified_regular_content_rejects_symlink_replacements() {
     let path = fixture.temporary.path().join("data");
     std::fs::remove_file(&path).unwrap();
     std::os::unix::fs::symlink("target", &path).unwrap();
-    let repo = git2::Repository::open(fixture.temporary.path()).unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("data")).unwrap();
-    index.write().unwrap();
+    let repo = open_repo(fixture.temporary.path());
+    stage_path(&repo, "data");
     let mut request = fixture.request();
     request["operation"] =
         json!({"kind":"verified_content","ref":":0","path":"data","regular_only":true});
@@ -219,11 +324,8 @@ fn cancelled_worker_kills_converter_that_ignores_termination() {
         "data diff=slow\n",
     )
     .unwrap();
-    let repo = git2::Repository::open(fixture.temporary.path()).unwrap();
-    repo.config()
-        .unwrap()
-        .set_str("diff.slow.textconv", script.to_str().unwrap())
-        .unwrap();
+    let repo = open_repo(fixture.temporary.path());
+    set_config(&repo, "diff", "slow", "textconv", script.to_str().unwrap());
     let (mut child, stdin) = fixture.start(&fixture.request());
     let pid = wait_for_fixture(&mut child, || {
         let contents = std::fs::read_to_string(&pid_file).ok()?;
@@ -332,23 +434,10 @@ fn incomplete_gate_cannot_start_git() {
 
 fn update_fixture(fixture: &Fixture, commit: bool) {
     std::fs::write(fixture.temporary.path().join("data"), b"changed content\n").unwrap();
-    let repo = git2::Repository::open(fixture.temporary.path()).unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("data")).unwrap();
-    index.write().unwrap();
+    let repo = open_repo(fixture.temporary.path());
+    let (blob_oid, kind) = stage_path(&repo, "data");
     if commit {
-        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-        let parent = repo.head().unwrap().peel_to_commit().unwrap();
-        let signature = git2::Signature::now("test", "test@example.com").unwrap();
-        repo.commit(
-            Some("HEAD"),
-            &signature,
-            &signature,
-            "changed",
-            &tree,
-            &[&parent],
-        )
-        .unwrap();
+        commit_data(&repo, blob_oid, kind, "changed");
     }
 }
 
@@ -391,11 +480,8 @@ fn verified_content_rejects_index_and_head_changes_during_conversion() {
             "data diff=held\n",
         )
         .unwrap();
-        let repo = git2::Repository::open(fixture.temporary.path()).unwrap();
-        repo.config()
-            .unwrap()
-            .set_str("diff.held.textconv", script.to_str().unwrap())
-            .unwrap();
+        let repo = open_repo(fixture.temporary.path());
+        set_config(&repo, "diff", "held", "textconv", script.to_str().unwrap());
         let mut request = fixture.request();
         request["operation"] = json!({"kind":"verified_content","ref":reference,"path":"data"});
         let (mut child, stdin) = fixture.start(&request);

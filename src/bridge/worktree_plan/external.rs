@@ -178,7 +178,7 @@ pub(in crate::bridge) fn list(
 mod tests {
     use super::{Selection, head_label, list, validate};
     use crate::bridge::{changes::RepositoryIdentity, scope::Scope};
-    use git2::Repository;
+    use crate::git::test_fixture::TestRepo;
     use std::path::Path;
 
     #[test]
@@ -204,13 +204,9 @@ mod tests {
         let main = temp.path().join("main");
         std::fs::create_dir(&main).unwrap();
         let main = main.canonicalize().unwrap();
-        let repo = Repository::init(&main).unwrap();
-        let tree_id = repo.index().unwrap().write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let signature = git2::Signature::now("Test", "test@example.invalid").unwrap();
-        repo.commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-            .unwrap();
-        drop(tree);
+        let repo = TestRepo::init(&main);
+        let tree_id = repo.write_tree(&[]);
+        repo.commit_tree(Some("HEAD"), "initial", tree_id, &[]);
         let sibling = temp.path().join("sibling");
         let output = crate::git::process::git_command(&main)
             .args(["worktree", "add", "-b", "topic"])
@@ -267,7 +263,7 @@ mod tests {
         let listed_main = list(&linked_scope, &linked).unwrap();
         assert_eq!(
             listed_main[0]["branch"],
-            repo.head().unwrap().shorthand().unwrap()
+            repo.head_branch().unwrap().as_str()
         );
         assert_eq!(
             Path::new(listed_main[0]["path"].as_str().unwrap())
@@ -288,7 +284,7 @@ mod tests {
                 .contains("unavailable")
         );
         // Locked missing worktrees remain unavailable but must not be marked prunable.
-        let lock_file = repo.commondir().join("worktrees/sibling/locked");
+        let lock_file = repo.common_dir().join("worktrees/sibling/locked");
         std::fs::write(&lock_file, "keep\n").unwrap();
         let locked = list(&scope, &gix_repo).unwrap();
         assert_eq!(locked.len(), 1);

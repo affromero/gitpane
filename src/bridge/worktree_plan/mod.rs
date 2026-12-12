@@ -59,12 +59,12 @@ mod tests {
     use std::io::Cursor;
     use std::path::{Path, PathBuf};
 
-    use git2::Repository;
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
     use crate::bridge::serve;
     use crate::config::{GraphConfig, SubmoduleConfig, WorktreeConfig};
+    use crate::git::test_fixture::TestRepo;
 
     fn exchange(workspace: &Path, requests: &[Value], config: &WorktreeConfig) -> Vec<Value> {
         let input = std::iter::once(json!({"id": 1, "method": "initialize", "params": {
@@ -101,7 +101,7 @@ mod tests {
         let workspace = temporary.path().join("workspace");
         let repo = workspace.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        Repository::init(&repo).unwrap();
+        TestRepo::init(&repo);
         let workspace = workspace.canonicalize().unwrap();
         let repo = repo.canonicalize().unwrap();
         let request = request(&repo, "feature/search");
@@ -182,8 +182,8 @@ mod tests {
         let outside = temporary.path().join("outside");
         std::fs::create_dir_all(&repo).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        Repository::init(&repo).unwrap();
-        Repository::init(&outside).unwrap();
+        TestRepo::init(&repo);
+        TestRepo::init(&outside);
         let requests = [
             request(&repo, "-invalid"),
             request(&repo, "a..b"),
@@ -206,7 +206,7 @@ mod tests {
         let outside = temporary.path().join("outside");
         std::fs::create_dir_all(&repo).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        Repository::init(&repo).unwrap();
+        TestRepo::init(&repo);
         let link = workspace.join("worktrees");
         symlink(&outside, &link).unwrap();
         let config = WorktreeConfig {

@@ -82,7 +82,7 @@ map in [README.md#architecture](README.md#architecture). Key areas:
 - `src/app/` main loop and action dispatch (`handle_action` / `handle_action_rest`),
   launching, input handling, and rendering.
 - `src/components/` ratatui widgets, each implementing the `Component` trait.
-- `src/git/` libgit2 (`git2`) status, graph, and commit diffs, run inside
+- `src/git/` gitoxide (`gix`) status, graph, and commit diffs, run inside
   `tokio::task::spawn_blocking` to keep the UI responsive.
 - `src/session/` tmux and terminal session integration (launcher and liveness).
 - `src/config/` TOML config load/save and the terminal auto-detect table.

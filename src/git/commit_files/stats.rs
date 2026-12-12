@@ -513,40 +513,63 @@ mod tests {
     use std::cell::Cell;
     use std::fs;
 
-    use git2::{DiffOptions, ObjectType, Oid, Repository, Signature};
+    use gix::bstr::BString;
+    use gix::objs::tree::EntryKind;
     use tempfile::TempDir;
+
+    use crate::git::test_fixture::TestRepo;
 
     use super::*;
 
-    fn gix_repo(repo: &Repository) -> gix::Repository {
-        open_gix_for_graph(repo.workdir().unwrap_or_else(|| repo.path())).unwrap()
+    fn gix_repo(repo: &TestRepo) -> gix::Repository {
+        open_gix_for_graph(repo.workdir()).unwrap()
     }
 
-    fn init_repo() -> (TempDir, Repository) {
+    fn init_repo() -> (TempDir, TestRepo) {
         let tmp = TempDir::new().unwrap();
-        let repo = Repository::init(tmp.path()).unwrap();
+        let repo = TestRepo::init(tmp.path());
         (tmp, repo)
     }
 
-    fn commit_tree_oid(repo: &Repository, parent: Option<Oid>, tree_oid: Oid, msg: &str) -> Oid {
-        let tree = repo.find_tree(tree_oid).unwrap();
-        let sig = Signature::now("Test", "test@example.invalid").unwrap();
-        let parent_commit = parent.map(|oid| repo.find_commit(oid).unwrap());
-        let parents: Vec<_> = parent_commit.iter().collect();
-        repo.commit(None, &sig, &sig, msg, &tree, &parents).unwrap()
+    fn commit_tree_oid(
+        repo: &TestRepo,
+        parent: Option<ObjectId>,
+        tree_oid: ObjectId,
+        msg: &str,
+    ) -> ObjectId {
+        let parents: Vec<_> = parent.into_iter().collect();
+        repo.commit_tree(None, msg, tree_oid, &parents)
     }
 
-    fn build_tree(repo: &Repository, entries: &[(&[u8], Oid, i32)]) -> Oid {
-        let mut builder = repo.treebuilder(None).unwrap();
-        for &(name, oid, mode) in entries {
-            builder.insert(name, oid, mode).unwrap();
-        }
-        builder.write().unwrap()
+    fn build_tree(repo: &TestRepo, entries: &[(&[u8], ObjectId, i32)]) -> ObjectId {
+        let mut tree_entries: Vec<gix::objs::tree::Entry> = entries
+            .iter()
+            .map(|&(name, oid, mode)| {
+                let kind = match mode {
+                    0o100644 => EntryKind::Blob,
+                    0o100755 => EntryKind::BlobExecutable,
+                    0o120000 => EntryKind::Link,
+                    0o160000 => EntryKind::Commit,
+                    0o040000 => EntryKind::Tree,
+                    other => panic!("unexpected mode {other:#o}"),
+                };
+                gix::objs::tree::Entry {
+                    mode: kind.into(),
+                    filename: BString::from(name),
+                    oid: oid.to_gix(),
+                }
+            })
+            .collect();
+        tree_entries.sort();
+        let tree = gix::objs::Tree {
+            entries: tree_entries,
+        };
+        ObjectId::from(repo.gix().write_object(&tree).unwrap().detach())
     }
 
-    fn create_repo_with_file(file_name: &str, content: &str) -> (TempDir, Repository, Oid) {
+    fn create_repo_with_file(file_name: &str, content: &str) -> (TempDir, TestRepo, ObjectId) {
         let (tmp, repo) = init_repo();
-        let blob = repo.blob(content.as_bytes()).unwrap();
+        let blob = repo.write_blob(content.as_bytes());
         let tree = build_tree(&repo, &[(file_name.as_bytes(), blob, 0o100644)]);
         let oid = commit_tree_oid(&repo, None, tree, "Add file");
         (tmp, repo, oid)
@@ -555,13 +578,13 @@ mod tests {
     #[test]
     fn test_batch_diff_stats_returns_additions() {
         let (tmp, repo, first_oid) = create_repo_with_file("file.txt", "line1\n");
-        let blob2 = repo.blob(b"line1\nline2\nline3\n").unwrap();
+        let blob2 = repo.write_blob(b"line1\nline2\nline3\n");
         let tree2 = build_tree(&repo, &[(b"file.txt", blob2, 0o100644)]);
         let oid2 = commit_tree_oid(&repo, Some(first_oid), tree2, "Add lines");
 
-        let stats = batch_diff_stats(tmp.path(), &[oid2.into()]).unwrap();
+        let stats = batch_diff_stats(tmp.path(), &[oid2]).unwrap();
         assert_eq!(stats.len(), 1);
-        assert_eq!(stats[0].0, ObjectId::from(oid2));
+        assert_eq!(stats[0].0, oid2);
         assert_eq!(stats[0].1.additions, 2);
         assert_eq!(stats[0].1.deletions, 0);
     }
@@ -570,9 +593,9 @@ mod tests {
     fn test_batch_diff_stats_root_commit() {
         let (tmp, _repo, oid) = create_repo_with_file("root.txt", "content\n");
 
-        let stats = batch_diff_stats(tmp.path(), &[oid.into()]).unwrap();
+        let stats = batch_diff_stats(tmp.path(), &[oid]).unwrap();
         assert_eq!(stats.len(), 1);
-        assert_eq!(stats[0].0, ObjectId::from(oid));
+        assert_eq!(stats[0].0, oid);
         assert_eq!(stats[0].1.additions, 1);
         assert_eq!(stats[0].1.deletions, 0);
     }
@@ -580,20 +603,24 @@ mod tests {
     #[test]
     fn test_batch_diff_stats_skips_missing_shallow_parent_instead_of_aborting() {
         let (tmp, repo, first_oid) = create_repo_with_file("file.txt", "line1\n");
-        let blob2 = repo.blob(b"line1\nline2\n").unwrap();
+        let blob2 = repo.write_blob(b"line1\nline2\n");
         let tree2 = build_tree(&repo, &[(b"file.txt", blob2, 0o100644)]);
         let oid2 = commit_tree_oid(&repo, Some(first_oid), tree2, "Second");
-        let blob3 = repo.blob(b"line1\nline2\nline3\n").unwrap();
+        let blob3 = repo.write_blob(b"line1\nline2\nline3\n");
         let tree3 = build_tree(&repo, &[(b"file.txt", blob3, 0o100644)]);
         let oid3 = commit_tree_oid(&repo, Some(oid2), tree3, "Third");
 
         let hex = first_oid.to_string();
-        let loose = repo.path().join("objects").join(&hex[..2]).join(&hex[2..]);
+        let loose = repo
+            .git_dir()
+            .join("objects")
+            .join(&hex[..2])
+            .join(&hex[2..]);
         fs::remove_file(&loose).unwrap();
 
-        let stats = batch_diff_stats(tmp.path(), &[oid3.into(), oid2.into()]).unwrap();
+        let stats = batch_diff_stats(tmp.path(), &[oid3, oid2]).unwrap();
         assert_eq!(stats.len(), 1);
-        assert_eq!(stats[0].0, ObjectId::from(oid3));
+        assert_eq!(stats[0].0, oid3);
         assert_eq!(stats[0].1.additions, 1);
         assert_eq!(stats[0].1.deletions, 0);
     }
@@ -601,10 +628,10 @@ mod tests {
     #[test]
     fn unchanged_subtrees_are_skipped_without_reading_their_tree_objects() {
         let (_tmp, repo) = init_repo();
-        let untouched_blob = repo.blob(b"untouched\n").unwrap();
+        let untouched_blob = repo.write_blob(b"untouched\n");
         let untouched_dir = build_tree(&repo, &[(b"keep.txt", untouched_blob, 0o100644)]);
-        let active_v1 = repo.blob(b"a\nb\n").unwrap();
-        let active_v2 = repo.blob(b"a\nb\nc\n").unwrap();
+        let active_v1 = repo.write_blob(b"a\nb\n");
+        let active_v2 = repo.write_blob(b"a\nb\nc\n");
         let tree1 = build_tree(
             &repo,
             &[
@@ -623,18 +650,18 @@ mod tests {
         let c2 = commit_tree_oid(&repo, Some(c1), tree2, "c2");
 
         // Remove the untouched subtree's loose object. Any implementation that
-        // expands unchanged subtrees (such as `diff_tree_to_tree`) fails here.
+        // expands unchanged subtrees fails here.
         let hex = untouched_dir.to_string();
-        let loose = repo.path().join("objects").join(&hex[..2]).join(&hex[2..]);
+        let loose = repo
+            .git_dir()
+            .join("objects")
+            .join(&hex[..2])
+            .join(&hex[2..]);
         fs::remove_file(&loose).unwrap();
 
-        let stats = batch_diff_stats_with_limit(
-            &gix_repo(&repo),
-            &[c2.into()],
-            MAX_STAT_BLOB_BYTES,
-            || false,
-        )
-        .unwrap();
+        let stats =
+            batch_diff_stats_with_limit(&gix_repo(&repo), &[c2], MAX_STAT_BLOB_BYTES, || false)
+                .unwrap();
         assert_eq!(stats.len(), 1);
         assert_eq!(stats[0].1.additions, 1);
         assert_eq!(stats[0].1.deletions, 0);
@@ -643,9 +670,9 @@ mod tests {
     #[test]
     fn file_directory_typechange_respects_git_trailing_slash_tree_ordering() {
         let (_tmp, repo) = init_repo();
-        let foo_file = repo.blob(b"old1\nold2\n").unwrap();
-        let foo_dash = repo.blob(b"same\n").unwrap();
-        let child = repo.blob(b"new1\nnew2\nnew3").unwrap();
+        let foo_file = repo.write_blob(b"old1\nold2\n");
+        let foo_dash = repo.write_blob(b"same\n");
+        let child = repo.write_blob(b"new1\nnew2\nnew3");
         let foo_dir = build_tree(&repo, &[(b"child.txt", child, 0o100644)]);
 
         // In Git tree sort order: "foo" (file) < "foo-bar" (file) < "foo/" (dir).
@@ -666,13 +693,9 @@ mod tests {
         let c1 = commit_tree_oid(&repo, None, tree1, "c1");
         let c2 = commit_tree_oid(&repo, Some(c1), tree2, "replace file with dir");
 
-        let stats = batch_diff_stats_with_limit(
-            &gix_repo(&repo),
-            &[c2.into()],
-            MAX_STAT_BLOB_BYTES,
-            || false,
-        )
-        .unwrap();
+        let stats =
+            batch_diff_stats_with_limit(&gix_repo(&repo), &[c2], MAX_STAT_BLOB_BYTES, || false)
+                .unwrap();
         assert_eq!(stats[0].1.additions, 3);
         assert_eq!(stats[0].1.deletions, 2);
     }
@@ -680,7 +703,7 @@ mod tests {
     #[test]
     fn file_symlink_typechange_with_identical_oid_counts_delete_and_add() {
         let (_tmp, repo) = init_repo();
-        let shared = repo.blob(b"target").unwrap();
+        let shared = repo.write_blob(b"target");
         let tree1 = build_tree(&repo, &[(b"entry", shared, 0o100644)]);
         let tree2 = build_tree(&repo, &[(b"entry", shared, 0o120000)]);
         let tree3 = build_tree(&repo, &[(b"entry", shared, 0o100755)]);
@@ -692,7 +715,7 @@ mod tests {
 
         let stats = batch_diff_stats_with_limit(
             &gix_repo(&repo),
-            &[c2.into(), c3.into(), c4.into()],
+            &[c2, c3, c4],
             MAX_STAT_BLOB_BYTES,
             || false,
         )
@@ -705,10 +728,10 @@ mod tests {
     #[test]
     fn binary_and_oversized_blobs_contribute_zero_lines() {
         let (_tmp, repo) = init_repo();
-        let empty = repo.blob(b"").unwrap();
-        let bin = repo.blob(b"line1\n\0line2\n").unwrap();
-        let text = repo.blob(b"a\nb\n").unwrap();
-        let big = repo.blob(&vec![b'x'; 256]).unwrap();
+        let empty = repo.write_blob(b"");
+        let bin = repo.write_blob(b"line1\n\0line2\n");
+        let text = repo.write_blob(b"a\nb\n");
+        let big = repo.write_blob(&vec![b'x'; 256]);
 
         let t1 = build_tree(
             &repo,
@@ -730,8 +753,7 @@ mod tests {
         let c2 = commit_tree_oid(&repo, Some(c1), t2, "c2");
 
         // Cap at 128 bytes so `big` (256 bytes) is skipped by header size check.
-        let stats =
-            batch_diff_stats_with_limit(&gix_repo(&repo), &[c2.into()], 128, || false).unwrap();
+        let stats = batch_diff_stats_with_limit(&gix_repo(&repo), &[c2], 128, || false).unwrap();
         assert_eq!((stats[0].1.additions, stats[0].1.deletions), (0, 0));
     }
 
@@ -739,7 +761,7 @@ mod tests {
     fn gitlinks_are_ignored_and_typechange_counts_only_file_side() {
         let (_tmp, repo, first) = create_repo_with_file("seed.txt", "seed\n");
         let second = commit_tree_oid(&repo, Some(first), build_tree(&repo, &[]), "second");
-        let text = repo.blob(b"line1\nline2\n").unwrap();
+        let text = repo.write_blob(b"line1\nline2\n");
         let t1 = build_tree(&repo, &[(b"sub", first, 0o160000)]);
         let t2 = build_tree(&repo, &[(b"sub", second, 0o160000)]);
         let t3 = build_tree(&repo, &[(b"sub", text, 0o100644)]);
@@ -751,7 +773,7 @@ mod tests {
 
         let stats = batch_diff_stats_with_limit(
             &gix_repo(&repo),
-            &[c1.into(), c2.into(), c3.into(), c4.into()],
+            &[c1, c2, c3, c4],
             MAX_STAT_BLOB_BYTES,
             || false,
         )
@@ -766,25 +788,17 @@ mod tests {
     fn corrupt_non_blob_object_with_file_mode_returns_error() {
         let (_tmp, repo) = init_repo();
         // Build a raw tree object whose 100644 file entry points at the empty
-        // tree object (size 0, ObjectType::Tree). `read_header` must reject it.
+        // tree object (size 0, Kind::Tree). `read_header` must reject it.
         let empty_tree = build_tree(&repo, &[]);
         let mut raw_tree = Vec::new();
         raw_tree.extend_from_slice(b"100644 bogus.txt\0");
         raw_tree.extend_from_slice(empty_tree.as_bytes());
-        let corrupt_tree_oid = repo
-            .odb()
-            .unwrap()
-            .write(ObjectType::Tree, &raw_tree)
-            .unwrap();
+        let corrupt_tree_oid = repo.write_raw_object(gix::object::Kind::Tree, &raw_tree);
         let commit = commit_tree_oid(&repo, None, corrupt_tree_oid, "corrupt");
 
-        let err = batch_diff_stats_with_limit(
-            &gix_repo(&repo),
-            &[commit.into()],
-            MAX_STAT_BLOB_BYTES,
-            || false,
-        )
-        .unwrap_err();
+        let err =
+            batch_diff_stats_with_limit(&gix_repo(&repo), &[commit], MAX_STAT_BLOB_BYTES, || false)
+                .unwrap_err();
         assert!(
             err.to_string().contains("expected blob object"),
             "unexpected error: {err}"
@@ -794,46 +808,38 @@ mod tests {
     #[test]
     fn non_utf8_tree_entry_name_is_counted_without_error() {
         let (_tmp, repo) = init_repo();
-        let blob1 = repo.blob(b"one\n").unwrap();
-        let blob2 = repo.blob(b"one\ntwo\n").unwrap();
+        let blob1 = repo.write_blob(b"one\n");
+        let blob2 = repo.write_blob(b"one\ntwo\n");
         let bad_name: &[u8] = b"file-\xff.txt";
         let t1 = build_tree(&repo, &[(bad_name, blob1, 0o100644)]);
         let t2 = build_tree(&repo, &[(bad_name, blob2, 0o100644)]);
         let c1 = commit_tree_oid(&repo, None, t1, "c1");
         let c2 = commit_tree_oid(&repo, Some(c1), t2, "c2");
 
-        let stats = batch_diff_stats_with_limit(
-            &gix_repo(&repo),
-            &[c2.into()],
-            MAX_STAT_BLOB_BYTES,
-            || false,
-        )
-        .unwrap();
+        let stats =
+            batch_diff_stats_with_limit(&gix_repo(&repo), &[c2], MAX_STAT_BLOB_BYTES, || false)
+                .unwrap();
         assert_eq!((stats[0].1.additions, stats[0].1.deletions), (1, 0));
     }
 
     #[test]
     fn mid_commit_cancellation_omits_partial_commit_stat() {
         let (_tmp, repo) = init_repo();
-        let b1 = repo.blob(b"a\nb\nc\n").unwrap();
-        let b2 = repo.blob(b"x\ny\nz\n").unwrap();
+        let b1 = repo.write_blob(b"a\nb\nc\n");
+        let b2 = repo.write_blob(b"x\ny\nz\n");
         let t1 = build_tree(&repo, &[(b"a.txt", b1, 0o100644), (b"b.txt", b1, 0o100644)]);
         let t2 = build_tree(&repo, &[(b"a.txt", b2, 0o100644), (b"b.txt", b2, 0o100644)]);
         let c1 = commit_tree_oid(&repo, None, t1, "c1");
         let c2 = commit_tree_oid(&repo, Some(c1), t2, "c2");
 
         let checks = Cell::new(0usize);
-        let stats = batch_diff_stats_with_limit(
-            &gix_repo(&repo),
-            &[c2.into()],
-            MAX_STAT_BLOB_BYTES,
-            || {
+        let stats =
+            batch_diff_stats_with_limit(&gix_repo(&repo), &[c2], MAX_STAT_BLOB_BYTES, || {
                 let n = checks.get() + 1;
                 checks.set(n);
                 n >= 4
-            },
-        )
-        .unwrap();
+            })
+            .unwrap();
         assert!(
             stats.is_empty(),
             "partial commit stat should not be emitted"
@@ -854,11 +860,11 @@ mod tests {
     #[test]
     fn non_canonical_tree_entry_order_is_normalized_before_merging() {
         let (_tmp, repo) = init_repo();
-        let b_a = repo.blob(b"a\n").unwrap();
-        let b_b = repo.blob(b"b\n").unwrap();
-        let b_b2 = repo.blob(b"b\nc\n").unwrap();
+        let b_a = repo.write_blob(b"a\n");
+        let b_b = repo.write_blob(b"b\n");
+        let b_b2 = repo.write_blob(b"b\nc\n");
 
-        let write_raw_tree = |entries: &[(&[u8], Oid)]| -> Oid {
+        let write_raw_tree = |entries: &[(&[u8], ObjectId)]| -> ObjectId {
             let mut raw = Vec::new();
             for &(name, oid) in entries {
                 raw.extend_from_slice(b"100644 ");
@@ -866,30 +872,26 @@ mod tests {
                 raw.push(0);
                 raw.extend_from_slice(oid.as_bytes());
             }
-            repo.odb().unwrap().write(ObjectType::Tree, &raw).unwrap()
+            repo.write_raw_object(gix::object::Kind::Tree, &raw)
         };
         let t1 = write_raw_tree(&[(b"z.txt", b_b), (b"a.txt", b_a)]);
         let t2 = write_raw_tree(&[(b"z.txt", b_b2), (b"a.txt", b_a)]);
         let c1 = commit_tree_oid(&repo, None, t1, "c1");
         let c2 = commit_tree_oid(&repo, Some(c1), t2, "c2");
 
-        let stats = batch_diff_stats_with_limit(
-            &gix_repo(&repo),
-            &[c2.into()],
-            MAX_STAT_BLOB_BYTES,
-            || false,
-        )
-        .unwrap();
+        let stats =
+            batch_diff_stats_with_limit(&gix_repo(&repo), &[c2], MAX_STAT_BLOB_BYTES, || false)
+                .unwrap();
         assert_eq!((stats[0].1.additions, stats[0].1.deletions), (1, 0));
     }
 
     #[test]
-    fn matches_libgit2_diff_stats_for_multi_file_commit_with_edits() {
+    fn computes_exact_diff_stats_for_multi_file_commit_with_edits() {
         let (_tmp, repo) = init_repo();
-        let a1 = repo.blob(b"1\n2\n3\n4\n").unwrap();
-        let a2 = repo.blob(b"1\n2_mod\n3\n4\n5\n").unwrap();
-        let b1 = repo.blob(b"del1\ndel2").unwrap();
-        let c2 = repo.blob(b"add1\nadd2\nadd3").unwrap();
+        let a1 = repo.write_blob(b"1\n2\n3\n4\n");
+        let a2 = repo.write_blob(b"1\n2_mod\n3\n4\n5\n");
+        let b1 = repo.write_blob(b"del1\ndel2");
+        let c2 = repo.write_blob(b"add1\nadd2\nadd3");
         let sub1 = build_tree(&repo, &[(b"nested.txt", a1, 0o100644)]);
         let sub2 = build_tree(&repo, &[(b"nested.txt", a2, 0o100644)]);
         let t1 = build_tree(
@@ -903,27 +905,12 @@ mod tests {
         let commit1 = commit_tree_oid(&repo, None, t1, "c1");
         let commit2 = commit_tree_oid(&repo, Some(commit1), t2, "c2");
 
-        let mut opts = DiffOptions::new();
-        opts.context_lines(0).interhunk_lines(0);
-        let expected = repo
-            .diff_tree_to_tree(
-                Some(&repo.find_tree(t1).unwrap()),
-                Some(&repo.find_tree(t2).unwrap()),
-                Some(&mut opts),
-            )
-            .unwrap()
-            .stats()
+        let stats =
+            batch_diff_stats_with_limit(&gix_repo(&repo), &[commit2], MAX_STAT_BLOB_BYTES, || {
+                false
+            })
             .unwrap();
-
-        let stats = batch_diff_stats_with_limit(
-            &gix_repo(&repo),
-            &[commit2.into()],
-            MAX_STAT_BLOB_BYTES,
-            || false,
-        )
-        .unwrap();
-        assert_eq!(stats[0].1.additions, expected.insertions());
-        assert_eq!(stats[0].1.deletions, expected.deletions());
+        // nested.txt: +2/-1, deleted.txt: -2, added.txt: +3 => (+5, -3).
         assert_eq!((stats[0].1.additions, stats[0].1.deletions), (5, 3));
     }
 }

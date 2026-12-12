@@ -1,71 +1,24 @@
 #![cfg(unix)]
 
 use super::*;
-use git2::{Repository, Signature};
+use gix::index::entry::Mode;
 use std::fs;
 
-fn fixture(submodule_path: &str) -> (tempfile::TempDir, PathBuf, Repository, Scope) {
+use crate::git::ObjectId;
+use crate::git::test_fixture::TestRepo;
+
+fn fixture(submodule_path: &str) -> (tempfile::TempDir, PathBuf, TestRepo, Scope) {
     let temp = tempfile::tempdir().unwrap();
     let parent_path = temp.path().join("parent");
     let source_path = temp.path().join("source");
     fs::create_dir(&parent_path).unwrap();
     fs::create_dir(&source_path).unwrap();
-    let source = Repository::init(&source_path).unwrap();
-    let signature = Signature::now("Test", "test@example.invalid").unwrap();
-    let source_tree = source
-        .find_tree(source.index().unwrap().write_tree().unwrap())
-        .unwrap();
-    source
-        .commit(
-            Some("HEAD"),
-            &signature,
-            &signature,
-            "source",
-            &source_tree,
-            &[],
-        )
-        .unwrap();
-    let parent = Repository::init(&parent_path).unwrap();
-    let initial_tree = parent
-        .find_tree(parent.index().unwrap().write_tree().unwrap())
-        .unwrap();
-    parent
-        .commit(
-            Some("HEAD"),
-            &signature,
-            &signature,
-            "initial",
-            &initial_tree,
-            &[],
-        )
-        .unwrap();
-    let mut module = parent
-        .submodule(
-            source_path.to_str().unwrap(),
-            Path::new(submodule_path),
-            true,
-        )
-        .unwrap();
-    module.clone(None).unwrap();
-    module.add_finalize().unwrap();
-    drop(module);
-    let tree = parent
-        .find_tree(parent.index().unwrap().write_tree().unwrap())
-        .unwrap();
-    let previous = parent.head().unwrap().peel_to_commit().unwrap();
-    parent
-        .commit(
-            Some("HEAD"),
-            &signature,
-            &signature,
-            "submodule",
-            &tree,
-            &[&previous],
-        )
-        .unwrap();
-    drop(source_tree);
-    drop(source);
-    drop((initial_tree, tree, previous));
+    let source = TestRepo::init(&source_path);
+    source.commit_index("source");
+    let parent = TestRepo::init(&parent_path);
+    parent.commit_index("initial");
+    parent.add_submodule(&source_path, submodule_path);
+    parent.commit_index("submodule");
     let parent_path = parent_path.canonicalize().unwrap();
     let scope = Scope::new(vec![parent_path.clone()]).unwrap();
     (temp, parent_path, parent, scope)
@@ -247,11 +200,8 @@ fn changed_index_and_outside_leaf_cannot_reuse_a_working_snapshot() {
     fs::write(root.join("sub"), b"replacement\n").unwrap();
     let request = selected(&root, "sub");
     let snapshot = compare_selected(&scope, &request);
-    let mut index = repo.index().unwrap();
-    let mut entry = index.get_path(Path::new("sub"), 0).unwrap();
-    entry.id = git2::Oid::from_str(&"1".repeat(40)).unwrap();
-    index.add(&entry).unwrap();
-    index.write().unwrap();
+    let replacement = ObjectId::from_str(&"1".repeat(40)).unwrap();
+    repo.stage_entry("sub", Mode::COMMIT, replacement, 0);
     assert_eq!(
         content_side(&scope, &request, &snapshot, "index")
             .unwrap_err()

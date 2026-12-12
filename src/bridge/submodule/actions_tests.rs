@@ -1,52 +1,33 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use git2::{Oid, Repository, Signature};
+use gix::index::entry::Mode;
 use serde_json::json;
 
 use super::{Request, execute};
 use crate::bridge::scope::Scope;
+use crate::git::ObjectId;
+use crate::git::test_fixture::{TestRepo, remove_config_file, set_config_file};
 
-fn commit_file(repo: &Repository, name: &str, contents: &str) -> Oid {
-    std::fs::write(repo.workdir().unwrap().join(name), contents).unwrap();
-    let mut index = repo.index().unwrap();
-    index.read(true).unwrap();
-    index.add_path(Path::new(name)).unwrap();
-    index.write().unwrap();
-    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-    let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
-    let parents: Vec<_> = parent.iter().collect();
-    let signature = Signature::now("Test", "test@example.invalid").unwrap();
-    repo.commit(
-        Some("HEAD"),
-        &signature,
-        &signature,
-        "fixture",
-        &tree,
-        &parents,
-    )
-    .unwrap()
+fn commit_file(repo: &TestRepo, name: &str, contents: &str) -> ObjectId {
+    repo.commit_file(name, contents, "fixture")
 }
 
-fn fixture(names: &[&str]) -> (tempfile::TempDir, PathBuf, Vec<Oid>, Scope) {
+fn fixture(names: &[&str]) -> (tempfile::TempDir, PathBuf, Vec<ObjectId>, Scope) {
     let temporary = tempfile::tempdir().unwrap();
     let workspace = temporary.path().join("workspace");
     let parent_path = workspace.join("parent");
     std::fs::create_dir_all(&parent_path).unwrap();
-    let parent = Repository::init(&parent_path).unwrap();
+    let parent = TestRepo::init(&parent_path);
     commit_file(&parent, "parent.txt", "parent");
     let mut old = Vec::new();
     for name in names {
         let source_path = temporary.path().join(format!("source-{name}"));
         std::fs::create_dir(&source_path).unwrap();
-        let source = Repository::init(&source_path).unwrap();
+        let source = TestRepo::init(&source_path);
         old.push(commit_file(&source, "file.txt", "old"));
         commit_file(&source, "file.txt", "new");
-        let mut sub = parent
-            .submodule(source_path.to_str().unwrap(), Path::new(name), true)
-            .unwrap();
-        sub.clone(None).unwrap();
-        sub.add_finalize().unwrap();
+        parent.add_submodule(&source_path, name);
     }
     commit_file(&parent, "parent.txt", "parent");
     let scope = Scope::new(vec![workspace]).unwrap();
@@ -58,28 +39,31 @@ fn request(
     scope: &Scope,
     operation: &str,
 ) -> Result<serde_json::Value, crate::bridge::BridgeError> {
-    let repo = Repository::open(parent).unwrap();
-    let head = repo.head().unwrap();
+    let repo = TestRepo::open(parent);
     execute(
         scope,
         Request {
             repo: parent.to_path_buf(),
             operation: operation.into(),
-            expected_branch: Some(head.shorthand().unwrap().to_owned()),
-            expected_head: head.target().unwrap().to_string(),
+            expected_branch: Some(repo.head_branch().unwrap()),
+            expected_head: repo.head_oid().unwrap().to_string(),
         },
     )
 }
 
-fn point_index_at(parent: &Path, names: &[&str], oids: &[Oid]) {
-    let repo = Repository::open(parent).unwrap();
-    let mut index = repo.index().unwrap();
+fn point_index_at(parent: &Path, names: &[&str], oids: &[ObjectId]) {
+    let repo = TestRepo::open(parent);
     for (name, oid) in names.iter().zip(oids) {
-        let mut entry = index.get_path(Path::new(name), 0).unwrap();
-        entry.id = *oid;
-        index.add(&entry).unwrap();
+        assert!(repo.index_entry_oid(name, 0).is_some());
+        repo.stage_entry(name, Mode::COMMIT, *oid, 0);
     }
-    index.write().unwrap();
+}
+
+fn head_symbolic_target(repo: &TestRepo) -> Option<String> {
+    crate::git::head::read_head_gix(repo.gix())
+        .unwrap()
+        .symbolic_target_bytes()
+        .map(|bytes| std::str::from_utf8(bytes).unwrap().to_owned())
 }
 
 struct ReleaseOnDrop(PathBuf);
@@ -99,12 +83,7 @@ fn delayed_batch_preserves_changed_child(change_branch: Option<bool>) {
     let (temporary, parent, old, scope) = fixture(&["a", "b"]);
     point_index_at(&parent, &["a", "b"], &old);
     if change_branch.is_none() {
-        Repository::open(&parent)
-            .unwrap()
-            .config()
-            .unwrap()
-            .set_str("submodule.b.update", "none")
-            .unwrap();
+        TestRepo::open(&parent).set_config("submodule", Some("b"), "update", "none");
     }
     let hooks = temporary.path().join("hooks");
     let started = temporary.path().join("checkout-started");
@@ -118,12 +97,12 @@ fn delayed_batch_preserves_changed_child(change_branch: Option<bool>) {
     );
     std::fs::write(&hook, script).unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let first = Repository::open(parent.join("a")).unwrap();
-    first
-        .config()
-        .unwrap()
-        .set_str("core.hooksPath", hooks.to_str().unwrap())
-        .unwrap();
+    TestRepo::open(&parent.join("a")).set_config(
+        "core",
+        None,
+        "hooksPath",
+        hooks.to_str().unwrap(),
+    );
 
     std::thread::scope(|threads| {
         let release_on_drop = ReleaseOnDrop(release.clone());
@@ -137,44 +116,21 @@ fn delayed_batch_preserves_changed_child(change_branch: Option<bool>) {
             std::thread::sleep(Duration::from_millis(20));
         }
 
-        let second = Repository::open(parent.join("b")).unwrap();
-        let before = second.head().unwrap().peel_to_commit().unwrap();
-        let original = before.id();
+        let second = TestRepo::open(&parent.join("b"));
+        let original = second.head_oid().unwrap();
         if change_branch == Some(true) {
-            second
-                .branch("switched-during-batch", &before, false)
-                .unwrap();
-            second.set_head("refs/heads/switched-during-batch").unwrap();
-            assert_eq!(second.head().unwrap().target(), Some(original));
+            second.create_branch("switched-during-batch", original);
+            second.set_head_symbolic("refs/heads/switched-during-batch");
+            assert_eq!(second.head_oid(), Some(original));
         } else if change_branch == Some(false) {
-            let tree = before.tree().unwrap();
-            let sig = Signature::now("Test", "test@example.invalid").unwrap();
-            let new = second
-                .commit(
-                    Some("HEAD"),
-                    &sig,
-                    &sig,
-                    "concurrent commit",
-                    &tree,
-                    &[&before],
-                )
-                .unwrap();
+            let tree_id = second.head_tree_id().unwrap();
+            let new = second.commit_tree(Some("HEAD"), "concurrent commit", tree_id, &[original]);
             assert_ne!(new, original);
         } else {
-            Repository::open(&parent)
-                .unwrap()
-                .config()
-                .unwrap()
-                .remove("submodule.b.update")
-                .unwrap();
+            TestRepo::open(&parent).remove_config("submodule", Some("b"), "update");
         }
-        let expected_head = second.head().unwrap().peel_to_commit().unwrap().id();
-        let expected_ref = second
-            .find_reference("HEAD")
-            .unwrap()
-            .symbolic_target()
-            .unwrap()
-            .map(str::to_owned);
+        let expected_head = second.head_oid().unwrap();
+        let expected_ref = head_symbolic_target(&second);
         drop(release_on_drop);
         let result = pending.join().unwrap().unwrap_err();
         assert_eq!(result.code, "partial_failure", "{}", result.message);
@@ -191,19 +147,8 @@ fn delayed_batch_preserves_changed_child(change_branch: Option<bool>) {
             std::fs::read_to_string(parent.join("b/file.txt")).unwrap(),
             "new"
         );
-        assert_eq!(
-            second.head().unwrap().peel_to_commit().unwrap().id(),
-            expected_head
-        );
-        assert_eq!(
-            second
-                .find_reference("HEAD")
-                .unwrap()
-                .symbolic_target()
-                .unwrap()
-                .map(str::to_owned),
-            expected_ref
-        );
+        assert_eq!(second.head_oid().unwrap(), expected_head);
+        assert_eq!(head_symbolic_target(&second), expected_ref);
     });
 }
 
@@ -250,24 +195,39 @@ fn direct_sync_updates_initialized_submodule_url_without_network() {
     }
     let (_temporary, parent, _old, scope) = fixture(&["child"]);
     let new_url = "https://example.invalid/updated.git";
-    let mut modules = git2::Config::open(&parent.join(".gitmodules")).unwrap();
-    modules.set_str("submodule.child.url", new_url).unwrap();
+    set_config_file(
+        &parent.join(".gitmodules"),
+        "submodule",
+        Some("child"),
+        "url",
+        new_url,
+    );
     assert_eq!(
         request(&parent, &scope, "sync").unwrap(),
         json!({"completed": ["child"], "skipped": []})
     );
-    let parent_repo = Repository::open(&parent).unwrap();
+    let parent_repo = TestRepo::open(&parent);
+    let parent_config = parent_repo.gix().config_snapshot();
     assert_eq!(
-        parent_repo
-            .config()
-            .unwrap()
-            .get_string("submodule.child.url")
-            .unwrap(),
+        std::str::from_utf8(
+            parent_config
+                .string_by("submodule", Some("child".into()), "url")
+                .unwrap()
+                .as_ref(),
+        )
+        .unwrap(),
         new_url
     );
-    let child_repo = Repository::open(parent.join("child")).unwrap();
+    let child_repo = TestRepo::open(&parent.join("child"));
+    let child_config = child_repo.gix().config_snapshot();
     assert_eq!(
-        child_repo.find_remote("origin").unwrap().url().unwrap(),
+        std::str::from_utf8(
+            child_config
+                .string_by("remote", Some("origin".into()), "url")
+                .unwrap()
+                .as_ref(),
+        )
+        .unwrap(),
         new_url
     );
 }
@@ -280,16 +240,11 @@ fn recursive_update_initializes_newly_discovered_nested_submodule() {
     let (temporary, parent, _, scope) = fixture(&["child"]);
     let nested_source = temporary.path().join("nested-source");
     std::fs::create_dir(&nested_source).unwrap();
-    let nested = Repository::init(&nested_source).unwrap();
+    let nested = TestRepo::init(&nested_source);
     commit_file(&nested, "nested.txt", "nested content");
     let child_path = parent.join("child");
-    let child = Repository::open(&child_path).unwrap();
-    let mut sub = child
-        .submodule(nested_source.to_str().unwrap(), Path::new("nested"), true)
-        .unwrap();
-    sub.clone(None).unwrap();
-    sub.add_finalize().unwrap();
-    drop(sub);
+    let child = TestRepo::open(&child_path);
+    child.add_submodule(&nested_source, "nested");
     let child_head = commit_file(&child, "file.txt", "new");
     point_index_at(&parent, &["child"], &[child_head]);
     let output = crate::git::process::git_command(&child_path)
@@ -301,10 +256,14 @@ fn recursive_update_initializes_newly_discovered_nested_submodule() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let mut modules = git2::Config::open(&child_path.join(".gitmodules")).unwrap();
-    modules
-        .set_str("submodule.nested.update", "!unsafe-command")
-        .unwrap();
+    let gitmodules = child_path.join(".gitmodules");
+    set_config_file(
+        &gitmodules,
+        "submodule",
+        Some("nested"),
+        "update",
+        "!unsafe-command",
+    );
     let problem = request(&parent, &scope, "update").unwrap_err();
     assert_eq!(problem.code, "repository_error", "{}", problem.message);
     assert!(
@@ -312,12 +271,9 @@ fn recursive_update_initializes_newly_discovered_nested_submodule() {
         "{}",
         problem.message
     );
-    assert_eq!(
-        child.head().unwrap().peel_to_commit().unwrap().id(),
-        child_head
-    );
+    assert_eq!(child.head_oid().unwrap(), child_head);
     assert!(!child_path.join("nested/nested.txt").exists());
-    modules.remove("submodule.nested.update").unwrap();
+    remove_config_file(&gitmodules, "submodule", Some("nested"), "update");
     let result = request(&parent, &scope, "update").unwrap();
     assert_eq!(
         result,
@@ -335,11 +291,11 @@ fn pull_latest_updates_initialized_direct_child_using_its_remote() {
         return;
     }
     let (temporary, parent, _, scope) = fixture(&["child"]);
-    let child = Repository::open(parent.join("child")).unwrap();
-    let current = child.head().unwrap().peel_to_commit().unwrap();
-    child.branch("local", &current, false).unwrap();
-    child.set_head("refs/heads/local").unwrap();
-    let source = Repository::open(temporary.path().join("source-child")).unwrap();
+    let child = TestRepo::open(&parent.join("child"));
+    let current = child.head_oid().unwrap();
+    child.create_branch("local", current);
+    child.set_head_symbolic("refs/heads/local");
+    let source = TestRepo::open(&temporary.path().join("source-child"));
     commit_file(&source, "file.txt", "remote update");
     let result = request(&parent, &scope, "pull_latest").unwrap();
     assert_eq!(result, json!({"completed": ["child"], "skipped": []}));
@@ -349,7 +305,11 @@ fn pull_latest_updates_initialized_direct_child_using_its_remote() {
     );
 }
 
-fn publish_parent_submodule_update(parent: &Path, temporary: &tempfile::TempDir, old: Oid) -> Oid {
+fn publish_parent_submodule_update(
+    parent: &Path,
+    temporary: &tempfile::TempDir,
+    old: ObjectId,
+) -> ObjectId {
     let bare = temporary.path().join("parent-remote.git");
     let output = crate::git::process::git_command(parent)
         .args([
@@ -366,7 +326,7 @@ fn publish_parent_submodule_update(parent: &Path, temporary: &tempfile::TempDir,
         String::from_utf8_lossy(&output.stderr)
     );
     let source_path = temporary.path().join("parent-source");
-    let source = Repository::clone(bare.to_str().unwrap(), &source_path).unwrap();
+    let source = TestRepo::clone_local(&bare, &source_path);
     point_index_at(&source_path, &["a"], &[old]);
     let new_head = commit_file(&source, "parent.txt", "remote parent");
     let output = crate::git::process::git_command(&source_path)
@@ -378,19 +338,10 @@ fn publish_parent_submodule_update(parent: &Path, temporary: &tempfile::TempDir,
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let repo = Repository::open(parent).unwrap();
-    repo.remote("origin", bare.to_str().unwrap()).unwrap();
-    let branch = repo.head().unwrap().shorthand().unwrap().to_owned();
-    let mut config = repo.config().unwrap();
-    config
-        .set_str(&format!("branch.{branch}.remote"), "origin")
-        .unwrap();
-    config
-        .set_str(
-            &format!("branch.{branch}.merge"),
-            &format!("refs/heads/{branch}"),
-        )
-        .unwrap();
+    let repo = TestRepo::open(parent);
+    repo.add_remote("origin", bare.to_str().unwrap());
+    let branch = repo.head_branch().unwrap();
+    repo.set_branch_upstream(&branch, "origin", &format!("refs/heads/{branch}"));
     new_head
 }
 
@@ -415,10 +366,7 @@ fn pull_with_submodules_updates_initialized_children_only() {
         result,
         json!({"parent_pulled": true, "completed": ["a"], "skipped": ["b"]})
     );
-    assert_eq!(
-        Repository::open(&parent).unwrap().head().unwrap().target(),
-        Some(remote_head)
-    );
+    assert_eq!(TestRepo::open(&parent).head_oid(), Some(remote_head));
     assert_eq!(
         std::fs::read_to_string(parent.join("a/file.txt")).unwrap(),
         "old"
@@ -441,10 +389,7 @@ fn pull_with_submodules_reports_parent_success_when_child_checkout_fails() {
         "{}",
         problem.message
     );
-    assert_eq!(
-        Repository::open(&parent).unwrap().head().unwrap().target(),
-        Some(remote_head)
-    );
+    assert_eq!(TestRepo::open(&parent).head_oid(), Some(remote_head));
     assert_eq!(
         std::fs::read_to_string(parent.join("a/file.txt")).unwrap(),
         "unsaved child"
@@ -468,7 +413,7 @@ fn pull_with_submodules_reports_removed_children_without_touching_them() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let source = Repository::open(&source_path).unwrap();
+    let source = TestRepo::open(&source_path);
     let head = commit_file(&source, "parent.txt", "remote removes submodule");
     let output = crate::git::process::git_command(&source_path)
         .args(["push", "origin", "HEAD"])
@@ -484,10 +429,7 @@ fn pull_with_submodules_reports_removed_children_without_touching_them() {
         result,
         json!({"parent_pulled": true, "completed": [], "skipped": ["a"]})
     );
-    assert_eq!(
-        Repository::open(&parent).unwrap().head().unwrap().target(),
-        Some(head)
-    );
+    assert_eq!(TestRepo::open(&parent).head_oid(), Some(head));
     assert_eq!(
         std::fs::read_to_string(parent.join("a/file.txt")).unwrap(),
         "new"
@@ -502,17 +444,12 @@ fn pull_with_submodules_updates_an_initialized_nested_descendant() {
     let (temporary, parent, _, scope) = fixture(&["a"]);
     let nested_path = temporary.path().join("nested-remote");
     std::fs::create_dir(&nested_path).unwrap();
-    let nested = Repository::init(&nested_path).unwrap();
+    let nested = TestRepo::init(&nested_path);
     let old = commit_file(&nested, "nested.txt", "old nested");
     commit_file(&nested, "nested.txt", "new nested");
     let child_path = parent.join("a");
-    let child = Repository::open(&child_path).unwrap();
-    let mut sub = child
-        .submodule(nested_path.to_str().unwrap(), Path::new("nested"), true)
-        .unwrap();
-    sub.clone(None).unwrap();
-    sub.add_finalize().unwrap();
-    drop(sub);
+    let child = TestRepo::open(&child_path);
+    child.add_submodule(&nested_path, "nested");
     point_index_at(&child_path, &["nested"], &[old]);
     let child_head = commit_file(&child, "file.txt", "new");
     publish_parent_submodule_update(&parent, &temporary, child_head);
@@ -534,18 +471,14 @@ fn delayed_pull_rejects_changed_settings(change_remote: bool) {
     }
     let (temporary, parent, _, scope) = fixture(&["a", "b"]);
     for name in ["a", "b"] {
-        let child = Repository::open(parent.join(name)).unwrap();
+        let child = TestRepo::open(&parent.join(name));
         // The later policy update must change a value, regardless of user config.
-        child
-            .config()
-            .unwrap()
-            .set_bool("pull.rebase", false)
-            .unwrap();
-        let head = child.head().unwrap().peel_to_commit().unwrap();
-        child.branch("local", &head, false).unwrap();
-        child.set_head("refs/heads/local").unwrap();
+        child.set_config_bool("pull", None, "rebase", false);
+        let head = child.head_oid().unwrap();
+        child.create_branch("local", head);
+        child.set_head_symbolic("refs/heads/local");
     }
-    let source = Repository::open(temporary.path().join("source-a")).unwrap();
+    let source = TestRepo::open(&temporary.path().join("source-a"));
     commit_file(&source, "file.txt", "new remote content");
     let hooks = temporary.path().join("pull-hooks");
     let started = temporary.path().join("pull-started");
@@ -562,12 +495,12 @@ fn delayed_pull_rejects_changed_settings(change_remote: bool) {
     )
     .unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    Repository::open(parent.join("a"))
-        .unwrap()
-        .config()
-        .unwrap()
-        .set_str("core.hooksPath", hooks.to_str().unwrap())
-        .unwrap();
+    TestRepo::open(&parent.join("a")).set_config(
+        "core",
+        None,
+        "hooksPath",
+        hooks.to_str().unwrap(),
+    );
     std::thread::scope(|threads| {
         let release_on_drop = ReleaseOnDrop(release.clone());
         let pending = threads.spawn(|| request(&parent, &scope, "pull_latest"));
@@ -579,17 +512,11 @@ fn delayed_pull_rejects_changed_settings(change_remote: bool) {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
-        let child = Repository::open(parent.join("b")).unwrap();
+        let child = TestRepo::open(&parent.join("b"));
         if change_remote {
-            child
-                .remote_set_url("origin", "https://example.invalid/changed.git")
-                .unwrap();
+            child.set_remote_url("origin", "https://example.invalid/changed.git");
         } else {
-            child
-                .config()
-                .unwrap()
-                .set_str("pull.rebase", "true")
-                .unwrap();
+            child.set_config("pull", None, "rebase", "true");
         }
         drop(release_on_drop);
         let problem = pending.join().unwrap().unwrap_err();
@@ -615,15 +542,12 @@ fn custom_update_is_rejected_before_git_runs() {
     }
     let (temporary, parent, _old, scope) = fixture(&["child"]);
     let marker = temporary.path().join("marker");
-    Repository::open(&parent)
-        .unwrap()
-        .config()
-        .unwrap()
-        .set_str(
-            "submodule.child.update",
-            &format!("!touch {}", marker.display()),
-        )
-        .unwrap();
+    TestRepo::open(&parent).set_config(
+        "submodule",
+        Some("child"),
+        "update",
+        &format!("!touch {}", marker.display()),
+    );
     let result = request(&parent, &scope, "update");
     assert!(result.is_err());
     assert!(
@@ -673,14 +597,13 @@ fn outside_symlink_and_stale_head_are_rejected_before_changes() {
         std::fs::read_to_string(saved.join("file.txt")).unwrap(),
         "new"
     );
-    let repo = Repository::open(&parent).unwrap();
-    let head = repo.head().unwrap();
+    let repo = TestRepo::open(&parent);
     let stale = execute(
         &scope,
         Request {
             repo: parent,
             operation: "sync".into(),
-            expected_branch: Some(head.shorthand().unwrap().to_owned()),
+            expected_branch: Some(repo.head_branch().unwrap()),
             expected_head: "0".repeat(40),
         },
     )
