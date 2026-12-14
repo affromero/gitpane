@@ -6,10 +6,9 @@ use std::path::{Path, PathBuf};
 use gix::bstr::{BStr, BString};
 use gix::diff::index::ChangeRef as IndexChangeRef;
 use gix::dir::entry::Status as DirStatus;
-use gix::dir::walk::EmissionMode;
+use gix::dir::walk::{Action as DirAction, EmissionMode};
 use gix::index::entry::Mode as IndexMode;
 use gix::status::plumbing::index_as_worktree::{Change as WtChange, EntryStatus as WtEntryStatus};
-use gix::status::plumbing::index_as_worktree_with_renames::Entry as WtRenameEntry;
 
 use super::{GixHead, cmp_path_bytes, normalize_repo_path_bytes, read_head_gix};
 
@@ -244,6 +243,14 @@ pub(crate) fn collect_index_changes_gix(
     detect_renames: bool,
 ) -> Result<Vec<IndexChange>, gix::Error> {
     let head_tree_id = head_tree_id_gix(repo)?;
+    let memo_key = literal_paths
+        .is_empty()
+        .then(|| super::index_memo::key(&head_tree_id, index, detect_renames));
+    if let Some(key) = &memo_key
+        && let Some(changes) = super::index_memo::get(repo.git_dir(), key)
+    {
+        return Ok(changes);
+    }
     let mut pathspec_storage = if literal_paths.is_empty() {
         None
     } else {
@@ -374,6 +381,9 @@ pub(crate) fn collect_index_changes_gix(
             Ok(ControlFlow::Continue(()))
         },
     )?;
+    if let Some(key) = memo_key {
+        super::index_memo::put(repo.git_dir(), key, &out);
+    }
     Ok(out)
 }
 
@@ -397,7 +407,7 @@ struct WorktreeChangeCollector {
     changes: Vec<WorktreeChange>,
 }
 
-impl<'index> gix::status::plumbing::index_as_worktree_with_renames::VisitEntry<'index>
+impl<'index> gix::status::plumbing::index_as_worktree::VisitEntry<'index>
     for WorktreeChangeCollector
 {
     type ContentChange = ();
@@ -405,187 +415,265 @@ impl<'index> gix::status::plumbing::index_as_worktree_with_renames::VisitEntry<'
 
     fn visit_entry(
         &mut self,
-        entry: WtRenameEntry<'index, Self::ContentChange, Self::SubmoduleStatus>,
+        _entries: &'index [gix::index::Entry],
+        entry: &'index gix::index::Entry,
+        _entry_index: usize,
+        rela_path: &'index BStr,
+        status: WtEntryStatus<Self::ContentChange, Self::SubmoduleStatus>,
     ) {
-        match entry {
-            WtRenameEntry::Modification {
-                entry,
-                rela_path,
-                status,
-                ..
-            } => {
-                let is_gitlink = entry.mode == IndexMode::COMMIT;
-                match status {
-                    WtEntryStatus::NeedsUpdate(_) => {}
-                    WtEntryStatus::IntentToAdd => {
-                        self.changes.push(WorktreeChange {
-                            path: rela_path.to_vec(),
-                            flags: FileStatusFlags::WT_NEW,
-                            is_untracked_dir: false,
-                            is_intent_to_add: true,
-                            is_pure_gitlink: false,
-                            is_submodule_side: is_gitlink,
-                        });
-                    }
-                    WtEntryStatus::Conflict { .. } => {
-                        self.changes.push(WorktreeChange {
-                            path: rela_path.to_vec(),
-                            flags: FileStatusFlags::CONFLICTED,
-                            is_untracked_dir: false,
-                            is_intent_to_add: false,
-                            is_pure_gitlink: false,
-                            is_submodule_side: is_gitlink,
-                        });
-                    }
-                    WtEntryStatus::Change(change) => match change {
-                        WtChange::Removed => {
-                            if is_gitlink && self.exclude_submodules {
-                                return;
-                            }
-                            self.changes.push(WorktreeChange {
-                                path: rela_path.to_vec(),
-                                flags: FileStatusFlags::WT_DELETED,
-                                is_untracked_dir: false,
-                                is_intent_to_add: false,
-                                is_pure_gitlink: is_gitlink,
-                                is_submodule_side: is_gitlink,
-                            });
-                        }
-                        WtChange::Type { .. } => {
-                            self.changes.push(WorktreeChange {
-                                path: rela_path.to_vec(),
-                                flags: FileStatusFlags::WT_TYPECHANGE,
-                                is_untracked_dir: false,
-                                is_intent_to_add: false,
-                                is_pure_gitlink: false,
-                                is_submodule_side: is_gitlink,
-                            });
-                        }
-                        WtChange::Modification { .. } => {
-                            if is_gitlink && self.exclude_submodules {
-                                return;
-                            }
-                            self.changes.push(WorktreeChange {
-                                path: rela_path.to_vec(),
-                                flags: FileStatusFlags::WT_MODIFIED,
-                                is_untracked_dir: false,
-                                is_intent_to_add: false,
-                                is_pure_gitlink: is_gitlink,
-                                is_submodule_side: is_gitlink,
-                            });
-                        }
-                        WtChange::SubmoduleModification(()) => {}
-                    },
-                }
-            }
-            WtRenameEntry::DirectoryContents { entry, .. } => match entry.status {
-                DirStatus::Untracked => {
-                    let is_dir = entry.disk_kind.is_some_and(|kind| kind.is_dir());
-                    self.changes.push(WorktreeChange {
-                        path: entry.rela_path.to_vec(),
-                        flags: FileStatusFlags::WT_NEW,
-                        is_untracked_dir: is_dir,
-                        is_intent_to_add: false,
-                        is_pure_gitlink: false,
-                        is_submodule_side: false,
-                    });
-                }
-                DirStatus::Ignored(_) => {
-                    let is_dir = entry.disk_kind.is_some_and(|kind| kind.is_dir());
-                    self.changes.push(WorktreeChange {
-                        path: entry.rela_path.to_vec(),
-                        flags: FileStatusFlags::IGNORED,
-                        is_untracked_dir: is_dir,
-                        is_intent_to_add: false,
-                        is_pure_gitlink: false,
-                        is_submodule_side: false,
-                    });
-                }
-                DirStatus::Tracked => {
-                    let is_dir = entry.disk_kind.is_some_and(|kind| kind.is_dir());
-                    self.changes.push(WorktreeChange {
-                        path: entry.rela_path.to_vec(),
-                        flags: FileStatusFlags::CURRENT,
-                        is_untracked_dir: is_dir,
-                        is_intent_to_add: false,
-                        is_pure_gitlink: false,
-                        is_submodule_side: false,
-                    });
-                }
-                DirStatus::Pruned => {}
-            },
-            WtRenameEntry::Rewrite { dirwalk_entry, .. } => {
+        let is_gitlink = entry.mode == IndexMode::COMMIT;
+        match status {
+            WtEntryStatus::NeedsUpdate(_) => {}
+            WtEntryStatus::IntentToAdd => {
                 self.changes.push(WorktreeChange {
-                    path: dirwalk_entry.rela_path.to_vec(),
-                    flags: FileStatusFlags::WT_RENAMED,
+                    path: rela_path.to_vec(),
+                    flags: FileStatusFlags::WT_NEW,
                     is_untracked_dir: false,
+                    is_intent_to_add: true,
+                    is_pure_gitlink: false,
+                    is_submodule_side: is_gitlink,
+                });
+            }
+            WtEntryStatus::Conflict { .. } => {
+                self.changes.push(WorktreeChange {
+                    path: rela_path.to_vec(),
+                    flags: FileStatusFlags::CONFLICTED,
+                    is_untracked_dir: false,
+                    is_intent_to_add: false,
+                    is_pure_gitlink: false,
+                    is_submodule_side: is_gitlink,
+                });
+            }
+            WtEntryStatus::Change(change) => match change {
+                WtChange::Removed => {
+                    if is_gitlink && self.exclude_submodules {
+                        return;
+                    }
+                    self.changes.push(WorktreeChange {
+                        path: rela_path.to_vec(),
+                        flags: FileStatusFlags::WT_DELETED,
+                        is_untracked_dir: false,
+                        is_intent_to_add: false,
+                        is_pure_gitlink: is_gitlink,
+                        is_submodule_side: is_gitlink,
+                    });
+                }
+                WtChange::Type { .. } => {
+                    self.changes.push(WorktreeChange {
+                        path: rela_path.to_vec(),
+                        flags: FileStatusFlags::WT_TYPECHANGE,
+                        is_untracked_dir: false,
+                        is_intent_to_add: false,
+                        is_pure_gitlink: false,
+                        is_submodule_side: is_gitlink,
+                    });
+                }
+                WtChange::Modification { .. } => {
+                    if is_gitlink && self.exclude_submodules {
+                        return;
+                    }
+                    self.changes.push(WorktreeChange {
+                        path: rela_path.to_vec(),
+                        flags: FileStatusFlags::WT_MODIFIED,
+                        is_untracked_dir: false,
+                        is_intent_to_add: false,
+                        is_pure_gitlink: is_gitlink,
+                        is_submodule_side: is_gitlink,
+                    });
+                }
+                WtChange::SubmoduleModification(()) => {}
+            },
+        }
+    }
+}
+
+impl gix::dir::walk::Delegate for WorktreeChangeCollector {
+    fn emit(
+        &mut self,
+        entry: gix::dir::EntryRef<'_>,
+        _collapsed_directory_status: Option<DirStatus>,
+    ) -> DirAction {
+        match entry.status {
+            DirStatus::Untracked => {
+                let is_dir = entry.disk_kind.is_some_and(|kind| kind.is_dir());
+                self.changes.push(WorktreeChange {
+                    path: entry.rela_path.to_vec(),
+                    flags: FileStatusFlags::WT_NEW,
+                    is_untracked_dir: is_dir,
                     is_intent_to_add: false,
                     is_pure_gitlink: false,
                     is_submodule_side: false,
                 });
             }
+            DirStatus::Ignored(_) => {
+                let is_dir = entry.disk_kind.is_some_and(|kind| kind.is_dir());
+                self.changes.push(WorktreeChange {
+                    path: entry.rela_path.to_vec(),
+                    flags: FileStatusFlags::IGNORED,
+                    is_untracked_dir: is_dir,
+                    is_intent_to_add: false,
+                    is_pure_gitlink: false,
+                    is_submodule_side: false,
+                });
+            }
+            DirStatus::Tracked => {
+                let is_dir = entry.disk_kind.is_some_and(|kind| kind.is_dir());
+                self.changes.push(WorktreeChange {
+                    path: entry.rela_path.to_vec(),
+                    flags: FileStatusFlags::CURRENT,
+                    is_untracked_dir: is_dir,
+                    is_intent_to_add: false,
+                    is_pure_gitlink: false,
+                    is_submodule_side: false,
+                });
+            }
+            DirStatus::Pruned => {}
         }
+        DirAction::Continue(())
     }
 }
 
 /// Collect index-to-worktree (and optional untracked/ignored dirwalk) changes via `gix`.
+///
+/// Runs the directory walk and tracked modification check directly on the
+/// caller's thread with a single shared attributes/excludes stack (avoiding the
+/// two per-call OS threads and channel that `index_worktree_status` spawns for
+/// worktree rename tracking, which gitpane never enables).
 pub(crate) fn collect_worktree_changes_gix(
     repo: &gix::Repository,
     index: &gix::index::State,
     literal_paths: &[&Path],
     options: WorktreeScanOptions,
 ) -> Result<Vec<WorktreeChange>, gix::Error> {
-    let dirwalk_options =
-        if options.include_untracked || options.include_ignored || options.emit_tracked {
-            let mut dw = repo.dirwalk_options()?;
-            if options.include_untracked {
-                dw = dw.emit_untracked(if options.recurse_untracked_dirs {
-                    EmissionMode::Matching
-                } else {
-                    EmissionMode::CollapseDirectory
-                });
+    let workdir = repo.workdir().ok_or_else(|| {
+        gix::Error::from_error(std::io::Error::other(
+            "A working tree is required to collect worktree changes",
+        ))
+    })?;
+    let need_dirwalk = options.include_untracked || options.include_ignored || options.emit_tracked;
+    let dirwalk_options = if need_dirwalk {
+        let mut dw = repo.dirwalk_options()?;
+        if options.include_untracked {
+            dw = dw.emit_untracked(if options.recurse_untracked_dirs {
+                EmissionMode::Matching
             } else {
-                dw = dw.emit_untracked(EmissionMode::Matching);
-            }
-            if options.include_ignored {
-                dw = dw.emit_ignored(Some(if options.recurse_ignored_dirs {
-                    EmissionMode::Matching
-                } else {
-                    EmissionMode::CollapseDirectory
-                }));
-            }
-            if options.emit_tracked {
-                dw = dw.emit_tracked(true);
-            }
-            Some(dw)
+                EmissionMode::CollapseDirectory
+            });
         } else {
-            None
-        };
+            dw = dw.emit_untracked(EmissionMode::Matching);
+        }
+        if options.include_ignored {
+            dw = dw.emit_ignored(Some(if options.recurse_ignored_dirs {
+                EmissionMode::Matching
+            } else {
+                EmissionMode::CollapseDirectory
+            }));
+        }
+        if options.emit_tracked {
+            dw = dw.emit_tracked(true);
+        }
+        Some(dw)
+    } else {
+        None
+    };
 
-    let patterns: Vec<BString> = literal_paths
-        .iter()
-        .map(|p| literal_pathspec_bytes(p))
-        .collect();
+    let mut search = if literal_paths.is_empty() {
+        gix::pathspec::Search::from_specs(std::iter::empty(), None, workdir)?
+    } else {
+        let patterns: Vec<BString> = literal_paths
+            .iter()
+            .map(|p| literal_pathspec_bytes(p))
+            .collect();
+        repo.pathspec(
+            false,
+            patterns,
+            true,
+            index,
+            gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
+        )?
+        .into_parts()
+        .0
+    };
+
+    let fs_caps = repo.filesystem_options()?;
+    let mut stack = repo
+        .attributes(
+            index,
+            gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
+            gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
+            None,
+        )?
+        .detach();
+    let should_interrupt = crate::git::shutdown_flag();
     let mut collector = WorktreeChangeCollector {
         exclude_submodules: options.exclude_submodules,
         changes: Vec::new(),
     };
-    let status_opts = gix::status::index_worktree::Options {
-        sorting: None,
-        dirwalk_options,
-        rewrites: None,
-        thread_limit: options.thread_limit,
-    };
-    repo.index_worktree_status(
+
+    if let Some(dw) = dirwalk_options {
+        let git_dir_realpath = gix::path::realpath_opts(
+            repo.git_dir(),
+            repo.current_dir(),
+            gix::path::realpath::MAX_SYMLINKS,
+        )?;
+        let accelerate_lookup = fs_caps.ignore_case.then(|| index.prepare_icase_backing());
+        gix::dir::walk(
+            workdir,
+            gix::dir::walk::Context {
+                should_interrupt: Some(should_interrupt),
+                git_dir_realpath: git_dir_realpath.as_path(),
+                current_dir: repo.current_dir(),
+                index,
+                ignore_case_index_lookup: accelerate_lookup.as_ref(),
+                pathspec: &mut search,
+                pathspec_attributes: &mut |_, _, _, _| false,
+                excludes: Some(&mut stack),
+                objects: &repo.objects,
+                explicit_traversal_root: Some(workdir),
+            },
+            dw.into(),
+            &mut collector,
+        )?;
+    }
+
+    if let gix::worktree::stack::State::AttributesAndIgnoreStack { attributes, .. } =
+        stack.state_mut()
+    {
+        *stack.state_mut() =
+            gix::worktree::stack::State::AttributesStack(std::mem::take(attributes));
+    }
+    let (filter, stack) = gix::filter::Pipeline::new(repo, stack)?.into_parts();
+    let fscache = repo
+        .config_snapshot()
+        .boolean("core.fscache")
+        .unwrap_or(cfg!(windows));
+    let objects = repo.objects.clone().into_arc().map_err(|_| {
+        gix::Error::from_error(std::io::Error::other(
+            "failed to convert object database handle to Arc",
+        ))
+    })?;
+    gix::status::plumbing::index_as_worktree(
         index,
-        patterns,
+        workdir,
         &mut collector,
         gix::status::plumbing::index_as_worktree::traits::FastEq,
         NoopSubmoduleStatus,
+        objects,
         &mut gix::progress::Discard,
-        crate::git::shutdown_flag(),
-        status_opts,
+        gix::status::plumbing::index_as_worktree::Context {
+            pathspec: search,
+            stack,
+            filter,
+            should_interrupt,
+        },
+        gix::status::plumbing::index_as_worktree::Options {
+            fs: fs_caps,
+            thread_limit: options.thread_limit,
+            stat: repo.stat_options()?,
+            fscache,
+        },
     )?;
+
     if !options.include_untracked {
         collector
             .changes

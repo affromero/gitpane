@@ -26,7 +26,9 @@ struct RepoMetadata {
 
 impl RepoMetadata {
     fn resolve(owner: &Path) -> Option<Self> {
-        let repo = crate::git::RepoHandle::open(owner).ok()?;
+        // Share the bounded open cache with the first status poll, which
+        // reads the same repository moments later.
+        let repo = crate::git::open_gix_cached(owner).ok()?;
         Some(Self {
             owner: owner.to_path_buf(),
             git_dir: repo.git_dir().canonicalize().ok()?,

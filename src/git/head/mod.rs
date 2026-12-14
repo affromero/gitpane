@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::path::Path;
 
+mod index_memo;
 mod status;
 pub(crate) use status::{
     FileStatusFlags, IndexChange, StatusFileError, WorktreeChange, WorktreeScanOptions,

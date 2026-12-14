@@ -124,6 +124,49 @@ fn unborn_paired_status_excludes_pure_gitlinks_but_keeps_typechange() {
 }
 
 #[test]
+fn repeated_index_status_reflects_each_stage_commit_and_unstage() {
+    let (dir, repo) = init_repo();
+    let root = dir.path();
+    repo.commit_file("tracked.txt", "one\n", "initial");
+    let staged = || {
+        let gix_repo = crate::git::open_gix(root).unwrap();
+        let index = crate::git::open_index_or_empty(&gix_repo).unwrap();
+        let mut paths: Vec<_> = collect_index_changes_gix(&gix_repo, &index, &[], true)
+            .unwrap()
+            .into_iter()
+            .map(|change| (String::from_utf8(change.path).unwrap(), change.flags))
+            .collect();
+        paths.sort_by(|a, b| a.0.cmp(&b.0));
+        paths
+    };
+
+    assert!(staged().is_empty());
+    assert!(staged().is_empty());
+    fs::write(root.join("tracked.txt"), "two\n").unwrap();
+    repo.stage_path(Path::new("tracked.txt"));
+    assert_eq!(
+        staged(),
+        vec![("tracked.txt".to_owned(), FileStatusFlags::INDEX_MODIFIED)]
+    );
+    fs::write(root.join("new.txt"), "new\n").unwrap();
+    repo.stage_path(Path::new("new.txt"));
+    assert_eq!(
+        staged(),
+        vec![
+            ("new.txt".to_owned(), FileStatusFlags::INDEX_NEW),
+            ("tracked.txt".to_owned(), FileStatusFlags::INDEX_MODIFIED),
+        ]
+    );
+    repo.commit_index("second");
+    assert!(staged().is_empty());
+    repo.remove_from_index("new.txt");
+    assert_eq!(
+        staged(),
+        vec![("new.txt".to_owned(), FileStatusFlags::INDEX_DELETED)]
+    );
+}
+
+#[test]
 fn status_file_gix_matches_unborn_placeholder_and_error_contracts() {
     let (dir, repo) = init_repo();
     let root = dir.path();

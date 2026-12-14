@@ -51,6 +51,10 @@ pub(crate) fn gix_open_options() -> gix::open::Options {
     gix::open::Options::default()
         .permissions(permissions)
         .lossy_config(true)
+        // Git compares index and file timestamps to the nanosecond on macOS
+        // and Linux. gix defaults to whole seconds, which treats every file
+        // written in the index's second as racy and re-hashes it each poll.
+        .config_overrides(["gitoxide.core.useNsec=true"])
 }
 
 /// Open a `gix::Repository` directly at `path` (without walking parent
