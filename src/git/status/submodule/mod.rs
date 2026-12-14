@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::ops::{BitAnd, BitOr, BitOrAssign, ControlFlow, Sub};
+use std::ops::{BitAnd, BitOr, BitOrAssign, Sub};
 use std::path::{Path, PathBuf};
 
 use gix::bstr::ByteSlice;
-use gix::diff::index::ChangeRef as IndexChangeRef;
 use gix::index::entry::Mode as IndexMode;
 
 use crate::git::head::{GixHead, read_head_gix, repo_ignore_case_gix};
@@ -201,36 +200,11 @@ fn recorded_gitlink_paths_with(
     if let Some(tree_id) = head_tree_id {
         if index.is_sparse() {
             walk_tree_for_gitlinks(repo, PathBuf::new(), tree_id, &mut paths)?;
-        } else {
-            let mut found = Vec::new();
-            repo.tree_index_status(
-                &tree_id,
-                index,
-                None,
-                gix::status::tree_index::TrackRenames::Disabled,
-                |change, _, _| {
-                    match change {
-                        IndexChangeRef::Deletion {
-                            location,
-                            entry_mode,
-                            ..
-                        } if entry_mode == IndexMode::COMMIT => {
-                            found.push(location.as_ref().to_vec());
-                        }
-                        IndexChangeRef::Modification {
-                            location,
-                            previous_entry_mode,
-                            ..
-                        } if previous_entry_mode == IndexMode::COMMIT => {
-                            found.push(location.as_ref().to_vec());
-                        }
-                        _ => {}
-                    }
-                    Ok(ControlFlow::Continue(()))
-                },
-            )?;
-            for raw in found {
-                paths.insert(candidate_path(&raw)?);
+        } else if !crate::git::head::index_matches_head_tree_fast(index, &tree_id) {
+            for change in crate::git::head::collect_index_changes_gix(repo, index, &[], false)? {
+                if change.is_submodule_side && !change.flags.is_index_new() {
+                    paths.insert(candidate_path(&change.path)?);
+                }
             }
         }
     }

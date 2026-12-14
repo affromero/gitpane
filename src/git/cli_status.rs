@@ -27,19 +27,19 @@ pub(crate) fn fallback_reason(
     repo: &gix::Repository,
     index: Option<&gix::index::State>,
 ) -> Option<CliFallbackReason> {
+    let reason = if crate::git::head::is_reftable_repo(repo) {
+        CliFallbackReason::Reftable
+    } else if index.is_some_and(gix::index::State::is_sparse) {
+        CliFallbackReason::SparseIndex
+    } else if repo.config_snapshot().boolean("core.fsmonitor") == Some(true) {
+        CliFallbackReason::FsMonitor
+    } else {
+        return None;
+    };
     if repo.git_dir_trust() != gix::sec::Trust::Full || !crate::git::git_available() {
         return None;
     }
-    if crate::git::head::is_reftable_repo(repo) {
-        return Some(CliFallbackReason::Reftable);
-    }
-    if index.is_some_and(gix::index::State::is_sparse) {
-        return Some(CliFallbackReason::SparseIndex);
-    }
-    if repo.config_snapshot().boolean("core.fsmonitor") == Some(true) {
-        return Some(CliFallbackReason::FsMonitor);
-    }
-    None
+    Some(reason)
 }
 
 /// Parsed branch header and file entries from `git status --porcelain=v2 -z --branch`.

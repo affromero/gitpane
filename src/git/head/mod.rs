@@ -5,8 +5,8 @@ mod index_memo;
 mod status;
 pub(crate) use status::{
     FileStatusFlags, IndexChange, StatusFileError, WorktreeChange, WorktreeScanOptions,
-    bytes_to_path, collect_index_changes_gix, collect_worktree_changes_gix, repo_ignore_case_gix,
-    status_file_gix, status_files_batch_gix,
+    bytes_to_path, collect_index_changes_gix, collect_worktree_changes_gix,
+    index_matches_head_tree_fast, repo_ignore_case_gix, status_file_gix, status_files_batch_gix,
 };
 
 #[cfg(test)]

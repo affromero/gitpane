@@ -48,7 +48,6 @@ gix = { version = "0.91.0", default-features = false, features = [
     "dirwalk",
     "attributes",
     "excludes",
-    "revparse-regex",
 ] }
 walkdir = "2"
 ignore = "0.4"
@@ -113,6 +112,52 @@ opt-level = 3
 opt-level = 3
 
 [profile.release]
-lto = "thin"
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+[profile.release.package.bstr]
+opt-level = 3
+
+[profile.release.package.gix-diff]
+opt-level = 3
+
+[profile.release.package.gix-dir]
+opt-level = 3
+
+[profile.release.package.gix-glob]
+opt-level = 3
+
+[profile.release.package.gix-hash]
+opt-level = 3
+
+[profile.release.package.gix-ignore]
+opt-level = 3
+
+[profile.release.package.gix-imara-diff]
+opt-level = 3
+
+[profile.release.package.gix-index]
+opt-level = 3
+
+[profile.release.package.gix-odb]
+opt-level = 3
+
+[profile.release.package.gix-pack]
+opt-level = 3
+
+[profile.release.package.gix-revwalk]
+opt-level = 3
+
+[profile.release.package.gix-status]
+opt-level = 3
+
+[profile.release.package.gix-traverse]
+opt-level = 3
+
+[profile.release.package.gix-worktree]
+opt-level = 3
+
+[profile.release.package.zlib-rs]
+opt-level = 3

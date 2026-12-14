@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 /// Minimum object cache size for tree/commit diffs on an opened `gix::Repository`.
@@ -51,6 +51,12 @@ pub(crate) fn gix_open_options() -> gix::open::Options {
     gix::open::Options::default()
         .permissions(permissions)
         .lossy_config(true)
+        // Start with 4 pack-index slots (grows automatically via multiplier for
+        // repos with many packs) instead of pre-allocating 32 slots per cached repo.
+        .object_store_slots(gix::odb::store::init::Slots::AsNeededByDiskState {
+            multiplier: 1.1,
+            minimum: 4,
+        })
         // Git compares index and file timestamps to the nanosecond on macOS
         // and Linux. gix defaults to whole seconds, which treats every file
         // written in the index's second as racy and re-hashes it each poll.
@@ -71,24 +77,42 @@ pub(crate) fn open_gix_cached(path: &Path) -> Result<gix::Repository, gix::Error
         return open_gix(path);
     };
     let cache = repo_cache();
-    if let Ok(mut guard) = cache.lock()
-        && let Some(entry) = guard.entries.get(&canonical)
-    {
+    let cached = cache
+        .lock()
+        .ok()
+        .and_then(|guard| guard.entries.get(&canonical).cloned());
+    if let Some(entry) = cached {
         if entry.signature_matches() {
             return Ok(entry.repo.to_thread_local());
         }
-        guard.remove(&canonical);
+        if let Ok(mut guard) = cache.lock()
+            && guard
+                .entries
+                .get(&canonical)
+                .is_some_and(|current| Arc::ptr_eq(current, &entry))
+        {
+            guard.remove(&canonical);
+        }
     }
 
+    open_gix_cached_miss(path, canonical, cache)
+}
+
+#[inline(never)]
+fn open_gix_cached_miss(
+    path: &Path,
+    canonical: PathBuf,
+    cache: &Mutex<RepoCache>,
+) -> Result<gix::Repository, gix::Error> {
     let opened = gix::ThreadSafeRepository::open_opts(path, gix_open_options())?;
     let local = opened.to_thread_local();
-    let entry = CachedRepo {
+    let entry = Arc::new(CachedRepo {
         workdir_root: canonical.clone(),
         git_dir: local.git_dir().to_path_buf(),
         common_dir: local.common_dir().to_path_buf(),
         signature: RepoStatSignature::read(&canonical, local.git_dir(), local.common_dir()),
         repo: opened,
-    };
+    });
     if let Ok(mut guard) = cache.lock() {
         guard.insert(canonical, entry);
     }
@@ -98,7 +122,7 @@ pub(crate) fn open_gix_cached(path: &Path) -> Result<gix::Repository, gix::Error
 /// Open a `gix::Repository` and configure a bounded in-memory object cache
 /// suitable for revwalks and tree diffs.
 pub(crate) fn open_gix_for_graph(path: &Path) -> Result<gix::Repository, gix::Error> {
-    let mut repo = open_gix(path)?;
+    let mut repo = open_gix_cached(path)?;
     configure_bounded_object_cache(&mut repo);
     Ok(repo)
 }
@@ -142,6 +166,10 @@ struct FileStatStamp {
     dev: u64,
     #[cfg(unix)]
     ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
 }
 
 impl FileStatStamp {
@@ -158,6 +186,10 @@ impl FileStatStamp {
                     dev: meta.dev(),
                     #[cfg(unix)]
                     ino: meta.ino(),
+                    #[cfg(unix)]
+                    ctime: meta.ctime(),
+                    #[cfg(unix)]
+                    ctime_nsec: meta.ctime_nsec(),
                 }
             }
             Err(_) => Self {
@@ -168,6 +200,10 @@ impl FileStatStamp {
                 dev: 0,
                 #[cfg(unix)]
                 ino: 0,
+                #[cfg(unix)]
+                ctime: 0,
+                #[cfg(unix)]
+                ctime_nsec: 0,
             },
         }
     }
@@ -178,12 +214,15 @@ struct RepoStatSignature {
     git_dir: FileStatStamp,
     common_dir: FileStatStamp,
     common_config: FileStatStamp,
+    #[cfg(not(unix))]
     common_config_bytes: Option<Vec<u8>>,
     local_config: FileStatStamp,
+    #[cfg(not(unix))]
     local_config_bytes: Option<Vec<u8>>,
     dot_git_entry: FileStatStamp,
 }
 
+#[cfg(not(unix))]
 fn read_small_config(path: &Path, stamp: &FileStatStamp) -> Option<Vec<u8>> {
     const MAX_INLINE_CONFIG_BYTES: u64 = 64 * 1024;
     if !stamp.exists || stamp.len > MAX_INLINE_CONFIG_BYTES {
@@ -201,8 +240,10 @@ impl RepoStatSignature {
         Self {
             git_dir: FileStatStamp::read(git_dir),
             common_dir: FileStatStamp::read(common_dir),
+            #[cfg(not(unix))]
             common_config_bytes: read_small_config(&common_config_path, &common_config),
             common_config,
+            #[cfg(not(unix))]
             local_config_bytes: read_small_config(&local_config_path, &local_config),
             local_config,
             dot_git_entry: FileStatStamp::read(&workdir_root.join(".git")),
@@ -228,7 +269,7 @@ impl CachedRepo {
 
 #[derive(Default)]
 struct RepoCache {
-    entries: HashMap<PathBuf, CachedRepo>,
+    entries: HashMap<PathBuf, Arc<CachedRepo>>,
     order: VecDeque<PathBuf>,
 }
 
@@ -238,7 +279,7 @@ impl RepoCache {
         self.order.retain(|item| item.as_path() != key);
     }
 
-    fn insert(&mut self, key: PathBuf, value: CachedRepo) {
+    fn insert(&mut self, key: PathBuf, value: Arc<CachedRepo>) {
         if self.entries.contains_key(&key) {
             self.remove(&key);
         }
