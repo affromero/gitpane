@@ -143,7 +143,11 @@ fn main() -> Result<()> {
         None => {}
     }
 
+    // Async tasks only drive terminal events, timers, and semaphore waits;
+    // all Git and filesystem work runs on Tokio's blocking thread pool.
     let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_keep_alive(std::time::Duration::from_secs(2))
         .enable_all()
         .build()?;
 

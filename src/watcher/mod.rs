@@ -26,13 +26,29 @@ struct RepoMetadata {
 
 impl RepoMetadata {
     fn resolve(owner: &Path) -> Option<Self> {
-        // Share the bounded open cache with the first status poll, which
-        // reads the same repository moments later.
-        let repo = crate::git::open_gix_cached(owner).ok()?;
+        // Resolve git_dir and common_dir directly without opening a full
+        // repository or parsing Git config on the watcher setup thread.
+        let dot_git = owner.join(".git");
+        let raw_git_dir = match std::fs::metadata(&dot_git) {
+            Ok(meta) if meta.is_dir() => dot_git,
+            Ok(meta) if meta.is_file() => gix::discover::path::from_gitdir_file(&dot_git).ok()?,
+            _ => owner.to_path_buf(),
+        };
+        if !raw_git_dir.join("HEAD").is_file() {
+            return None;
+        }
+        let git_dir = raw_git_dir.canonicalize().ok()?;
+        let common_dir =
+            match gix::discover::path::from_plain_file_relative_to_file(&git_dir.join("commondir"))
+            {
+                Some(Ok(path)) => path.canonicalize().ok()?,
+                Some(Err(_)) => return None,
+                None => git_dir.clone(),
+            };
         Some(Self {
             owner: owner.to_path_buf(),
-            git_dir: repo.git_dir().canonicalize().ok()?,
-            common_dir: repo.common_dir().canonicalize().ok()?,
+            git_dir,
+            common_dir,
         })
     }
 }

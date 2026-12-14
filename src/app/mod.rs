@@ -738,10 +738,9 @@ impl App {
             });
         }
 
-        // Warn once if the `git` binary is missing. gitpane reads repo state
-        // in-process via gix, so it still runs, but fetch/pull/submodule/diff actions
-        // shell out to `git` and would otherwise fail with a cryptic OS error.
-        if !crate::git::git_available() {
+        // Warn once if the `git` binary is missing on PATH without spawning a
+        // child process during TUI startup.
+        if !crate::git::git_on_path() {
             self.action_tx.send(Action::Error(
                 "git not found on PATH: viewing works, but fetch/pull and submodule actions need git"
                     .to_string(),

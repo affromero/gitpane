@@ -235,6 +235,28 @@ fn mode_kind_differs(old: IndexMode, new: IndexMode) -> bool {
     bucket(old) != bucket(new)
 }
 
+pub(crate) fn index_matches_head_tree_fast(
+    index: &gix::index::State,
+    head_tree_id: &gix::ObjectId,
+) -> bool {
+    let Some(tree) = index.tree() else {
+        return false;
+    };
+    let Ok(expected) = u32::try_from(index.entries().len()) else {
+        return false;
+    };
+    if tree.id != *head_tree_id || tree.num_entries != Some(expected) {
+        return false;
+    }
+    index.entries().iter().all(|entry| {
+        entry.stage_raw() == 0
+            && !entry
+                .flags
+                .contains(gix::index::entry::Flags::INTENT_TO_ADD)
+            && !entry.flags.contains(gix::index::entry::Flags::REMOVE)
+    })
+}
+
 /// Collect HEAD-to-index changes using `gix::Repository::tree_index_status`.
 pub(crate) fn collect_index_changes_gix(
     repo: &gix::Repository,
@@ -243,6 +265,9 @@ pub(crate) fn collect_index_changes_gix(
     detect_renames: bool,
 ) -> Result<Vec<IndexChange>, gix::Error> {
     let head_tree_id = head_tree_id_gix(repo)?;
+    if index_matches_head_tree_fast(index, &head_tree_id) {
+        return Ok(Vec::new());
+    }
     let memo_key = literal_paths
         .is_empty()
         .then(|| super::index_memo::key(&head_tree_id, index, detect_renames));
@@ -251,6 +276,27 @@ pub(crate) fn collect_index_changes_gix(
     {
         return Ok(changes);
     }
+    let out = collect_index_changes_gix_uncached(
+        repo,
+        &head_tree_id,
+        index,
+        literal_paths,
+        detect_renames,
+    )?;
+    if let Some(key) = memo_key {
+        super::index_memo::put(repo.git_dir(), key, &out);
+    }
+    Ok(out)
+}
+
+#[inline(never)]
+fn collect_index_changes_gix_uncached(
+    repo: &gix::Repository,
+    head_tree_id: &gix::ObjectId,
+    index: &gix::index::State,
+    literal_paths: &[&Path],
+    detect_renames: bool,
+) -> Result<Vec<IndexChange>, gix::Error> {
     let mut pathspec_storage = if literal_paths.is_empty() {
         None
     } else {
@@ -258,13 +304,13 @@ pub(crate) fn collect_index_changes_gix(
             .iter()
             .map(|p| literal_pathspec_bytes(p))
             .collect();
-        Some(repo.pathspec(
+        Some(Box::new(repo.pathspec(
             false,
             patterns,
             true,
             index,
             gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
-        )?)
+        )?))
     };
     let track = if detect_renames {
         gix::status::tree_index::TrackRenames::Given(gix::diff::Rewrites {
@@ -278,9 +324,9 @@ pub(crate) fn collect_index_changes_gix(
     };
     let mut out = Vec::new();
     repo.tree_index_status(
-        &head_tree_id,
+        head_tree_id,
         index,
-        pathspec_storage.as_mut(),
+        pathspec_storage.as_deref_mut(),
         track,
         |change, _, _| {
             let item = match change {
@@ -381,9 +427,6 @@ pub(crate) fn collect_index_changes_gix(
             Ok(ControlFlow::Continue(()))
         },
     )?;
-    if let Some(key) = memo_key {
-        super::index_memo::put(repo.git_dir(), key, &out);
-    }
     Ok(out)
 }
 
@@ -595,67 +638,114 @@ pub(crate) fn collect_worktree_changes_gix(
         .0
     };
 
-    let fs_caps = repo.filesystem_options()?;
-    let mut stack = repo
-        .attributes(
-            index,
-            gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
-            gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
-            None,
-        )?
-        .detach();
     let should_interrupt = crate::git::shutdown_flag();
     let mut collector = WorktreeChangeCollector {
         exclude_submodules: options.exclude_submodules,
         changes: Vec::new(),
     };
 
+    let ctx = WorktreeScanCtx {
+        repo,
+        workdir,
+        index,
+        should_interrupt,
+    };
     if let Some(dw) = dirwalk_options {
-        let git_dir_realpath = gix::path::realpath_opts(
-            repo.git_dir(),
-            repo.current_dir(),
-            gix::path::realpath::MAX_SYMLINKS,
-        )?;
-        let accelerate_lookup = fs_caps.ignore_case.then(|| index.prepare_icase_backing());
-        gix::dir::walk(
-            workdir,
-            gix::dir::walk::Context {
-                should_interrupt: Some(should_interrupt),
-                git_dir_realpath: git_dir_realpath.as_path(),
-                current_dir: repo.current_dir(),
-                index,
-                ignore_case_index_lookup: accelerate_lookup.as_ref(),
-                pathspec: &mut search,
-                pathspec_attributes: &mut |_, _, _, _| false,
-                excludes: Some(&mut stack),
-                objects: &repo.objects,
-                explicit_traversal_root: Some(workdir),
-            },
-            dw.into(),
-            &mut collector,
-        )?;
+        run_worktree_dirwalk(&ctx, dw, &mut search, &mut collector)?;
     }
+    run_index_as_worktree(&ctx, options.thread_limit, search, &mut collector)?;
 
-    if let gix::worktree::stack::State::AttributesAndIgnoreStack { attributes, .. } =
-        stack.state_mut()
-    {
-        *stack.state_mut() =
-            gix::worktree::stack::State::AttributesStack(std::mem::take(attributes));
+    if !options.include_untracked {
+        collector
+            .changes
+            .retain(|c| !c.flags.is_wt_new() || c.is_intent_to_add);
     }
-    let (filter, stack) = gix::filter::Pipeline::new(repo, stack)?.into_parts();
-    let fscache = repo
+    Ok(collector.changes)
+}
+
+struct WorktreeScanCtx<'a> {
+    repo: &'a gix::Repository,
+    workdir: &'a Path,
+    index: &'a gix::index::State,
+    should_interrupt: &'a std::sync::atomic::AtomicBool,
+}
+
+#[inline(never)]
+fn run_worktree_dirwalk(
+    ctx: &WorktreeScanCtx<'_>,
+    dw: gix::dirwalk::Options,
+    search: &mut gix::pathspec::Search,
+    collector: &mut WorktreeChangeCollector,
+) -> Result<(), gix::Error> {
+    // Use an excludes-only stack during dirwalk so traversal does not probe
+    // `.gitattributes` in every directory when pathspec attributes are unused.
+    let mut excludes = ctx
+        .repo
+        .excludes(
+            ctx.index,
+            None,
+            gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
+        )?
+        .detach();
+    let git_dir_realpath = gix::path::realpath_opts(
+        ctx.repo.git_dir(),
+        ctx.repo.current_dir(),
+        gix::path::realpath::MAX_SYMLINKS,
+    )?;
+    let fs_caps = ctx.repo.filesystem_options()?;
+    let accelerate_lookup = fs_caps
+        .ignore_case
+        .then(|| ctx.index.prepare_icase_backing());
+    gix::dir::walk(
+        ctx.workdir,
+        gix::dir::walk::Context {
+            should_interrupt: Some(ctx.should_interrupt),
+            git_dir_realpath: git_dir_realpath.as_path(),
+            current_dir: ctx.repo.current_dir(),
+            index: ctx.index,
+            ignore_case_index_lookup: accelerate_lookup.as_ref(),
+            pathspec: search,
+            pathspec_attributes: &mut |_, _, _, _| false,
+            excludes: Some(&mut excludes),
+            objects: &ctx.repo.objects,
+            explicit_traversal_root: Some(ctx.workdir),
+        },
+        dw.into(),
+        collector,
+    )?;
+    Ok(())
+}
+
+#[inline(never)]
+fn run_index_as_worktree(
+    ctx: &WorktreeScanCtx<'_>,
+    thread_limit: Option<usize>,
+    search: gix::pathspec::Search,
+    collector: &mut WorktreeChangeCollector,
+) -> Result<(), gix::Error> {
+    let fs_caps = ctx.repo.filesystem_options()?;
+    let attr_stack = ctx
+        .repo
+        .attributes_only(
+            ctx.index,
+            gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
+        )?
+        .detach();
+    let (filter, stack) = gix::filter::Pipeline::new(ctx.repo, attr_stack)?.into_parts();
+    let fscache = ctx
+        .repo
         .config_snapshot()
         .boolean("core.fscache")
         .unwrap_or(cfg!(windows));
-    let objects = repo.objects.clone().into_arc().map_err(|_| {
+    let objects = ctx.repo.objects.clone().into_arc().map_err(|_| {
         gix::Error::from_error(std::io::Error::other(
             "failed to convert object database handle to Arc",
         ))
     })?;
     gix::status::plumbing::index_as_worktree(
-        index,
-        workdir,
-        &mut collector,
+        ctx.index,
+        ctx.workdir,
+        collector,
         gix::status::plumbing::index_as_worktree::traits::FastEq,
         NoopSubmoduleStatus,
         objects,
@@ -664,22 +754,16 @@ pub(crate) fn collect_worktree_changes_gix(
             pathspec: search,
             stack,
             filter,
-            should_interrupt,
+            should_interrupt: ctx.should_interrupt,
         },
         gix::status::plumbing::index_as_worktree::Options {
             fs: fs_caps,
-            thread_limit: options.thread_limit,
-            stat: repo.stat_options()?,
+            thread_limit,
+            stat: ctx.repo.stat_options()?,
             fscache,
         },
     )?;
-
-    if !options.include_untracked {
-        collector
-            .changes
-            .retain(|c| !c.flags.is_wt_new() || c.is_intent_to_add);
-    }
-    Ok(collector.changes)
+    Ok(())
 }
 
 /// Read the status of one literal path using `gix` (or trust-gated `git` CLI

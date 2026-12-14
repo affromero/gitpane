@@ -10,8 +10,8 @@ use crate::git::test_fixture::TestRepo;
 
 use super::{
     FileStatusFlags, GixHead, INVALID_HEAD_PLACEHOLDER, StatusFileError, WorktreeScanOptions,
-    collect_index_changes_gix, collect_worktree_changes_gix, raw_head_is_invalid_placeholder,
-    read_head_gix, status_file_gix,
+    collect_index_changes_gix, collect_worktree_changes_gix, index_matches_head_tree_fast,
+    raw_head_is_invalid_placeholder, read_head_gix, status_file_gix,
 };
 
 fn init_repo() -> (TempDir, TestRepo) {
@@ -252,4 +252,61 @@ fn status_file_gix_matches_unborn_placeholder_and_error_contracts() {
         status_file_gix(&gix_repo, Path::new("staged.txt")),
         Err(StatusFileError::Other(_))
     ));
+}
+
+#[test]
+fn cache_tree_fast_path_matches_git_index_and_invalidates_on_staging() {
+    if !crate::git::git_test_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let run_git = |args: &[&str]| {
+        let out = crate::git::process::git_command(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init"]);
+    run_git(&["config", "user.name", "Test"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    fs::write(root.join("a.txt"), "initial\n").unwrap();
+    run_git(&["add", "a.txt"]);
+    run_git(&["commit", "-m", "initial"]);
+
+    let repo = crate::git::open_gix(root).unwrap();
+    let head_tree_id = super::status::head_tree_id_gix(&repo).unwrap();
+    let clean_index = crate::git::open_index_or_empty(&repo).unwrap();
+    assert!(
+        index_matches_head_tree_fast(&clean_index, &head_tree_id),
+        "clean git commit should populate a valid TREE extension matching HEAD"
+    );
+    assert!(
+        collect_index_changes_gix(&repo, &clean_index, &[], true)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Intent-to-add must invalidate the fast path.
+    fs::write(root.join("ita.txt"), "new\n").unwrap();
+    run_git(&["add", "-N", "ita.txt"]);
+    let ita_index = crate::git::open_index_or_empty(&repo).unwrap();
+    assert!(!index_matches_head_tree_fast(&ita_index, &head_tree_id));
+
+    // Staging a modification must invalidate the fast path and report INDEX_MODIFIED.
+    run_git(&["rm", "--cached", "-f", "ita.txt"]);
+    fs::remove_file(root.join("ita.txt")).unwrap();
+    fs::write(root.join("a.txt"), "edited\n").unwrap();
+    run_git(&["add", "a.txt"]);
+    let mod_index = crate::git::open_index_or_empty(&repo).unwrap();
+    assert!(!index_matches_head_tree_fast(&mod_index, &head_tree_id));
+    let changes = collect_index_changes_gix(&repo, &mod_index, &[], true).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].path, b"a.txt");
+    assert!(changes[0].flags.is_index_modified());
 }

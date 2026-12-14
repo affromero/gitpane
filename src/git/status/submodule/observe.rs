@@ -153,7 +153,7 @@ fn observe_child_inner(
         .map_err(|error| SubmoduleError::new(format!("Failed to read submodule index: {error}")))?;
     if let Some((_, tree_id)) = head_commit {
         let mut has_staged = false;
-        if !index.is_sparse() {
+        if !index.is_sparse() && !crate::git::head::index_matches_head_tree_fast(&index, &tree_id) {
             child.tree_index_status(
                 &tree_id,
                 &index,

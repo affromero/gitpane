@@ -41,6 +41,44 @@ pub(crate) fn describe_spawn_error(e: &io::Error) -> String {
     }
 }
 
+/// Fast `PATH` check for a `git` executable without spawning a subprocess.
+///
+/// Used at TUI startup to warn when `git` is missing without delaying the first
+/// frame or spawning a child process on every launch.
+pub(crate) fn git_on_path() -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    git_on_path_in(&path_var)
+}
+
+fn git_on_path_in(path_var: &std::ffi::OsStr) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::env::split_paths(path_var).any(|dir| {
+            std::fs::metadata(dir.join("git"))
+                .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
+        })
+    }
+    #[cfg(windows)]
+    {
+        let pathext =
+            std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+        let exts: Vec<&str> = pathext.split(';').filter(|ext| !ext.is_empty()).collect();
+        std::env::split_paths(path_var).any(|dir| {
+            dir.join("git").is_file()
+                || exts
+                    .iter()
+                    .any(|ext| dir.join(format!("git{ext}")).is_file())
+        })
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::env::split_paths(path_var).any(|dir| dir.join("git").is_file())
+    }
+}
+
 /// Whether the `git` executable is available on PATH. Probed once (via
 /// `git --version`) and cached for the process lifetime.
 ///
@@ -430,5 +468,38 @@ mod tests {
             resolve_sync_remote(tmp.path(), "main", false).as_deref(),
             Some("origin")
         );
+    }
+
+    #[test]
+    fn git_on_path_in_detects_executable_and_ignores_missing_or_directory() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        assert!(!git_on_path_in(empty.as_os_str()));
+
+        // A directory named `git` must not count as an executable binary.
+        let dir_only = tmp.path().join("dir_only");
+        std::fs::create_dir_all(dir_only.join("git")).unwrap();
+        assert!(!git_on_path_in(dir_only.as_os_str()));
+
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let non_exec = bin.join("git");
+            std::fs::write(&non_exec, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(!git_on_path_in(bin.as_os_str()));
+            std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let joined = std::env::join_paths([&empty, &bin]).unwrap();
+            assert!(git_on_path_in(&joined));
+        }
+        #[cfg(windows)]
+        {
+            std::fs::write(bin.join("git.exe"), b"").unwrap();
+            let joined = std::env::join_paths([&empty, &bin]).unwrap();
+            assert!(git_on_path_in(&joined));
+        }
     }
 }
