@@ -1,36 +1,47 @@
 use crate::config::BranchFilter;
-use git2::{BranchType, Oid, Repository};
+use crate::git::{ObjectId, open_gix};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::BranchLabel;
 
 pub(super) fn resolve_refs(
-    repo: &Repository,
+    repo: &gix::Repository,
     filter: &BranchFilter,
     allow_worktree: Option<&dyn Fn(&Path) -> bool>,
     strict: bool,
-) -> color_eyre::Result<HashMap<Oid, Vec<BranchLabel>>> {
+) -> color_eyre::Result<HashMap<ObjectId, Vec<BranchLabel>>> {
     if *filter == BranchFilter::None {
         return Ok(HashMap::new());
     }
 
-    let head_ref = repo.head().ok();
-    let head_oid = head_ref.as_ref().and_then(|r| r.target());
-    let head_name = head_ref
+    let head = crate::git::head::read_head_gix(repo).ok();
+    let head_oid = head
         .as_ref()
-        .and_then(|r| r.shorthand().ok().map(String::from));
+        .and_then(crate::git::head::GixHead::target_oid);
+    let head_name = head
+        .as_ref()
+        .and_then(crate::git::head::GixHead::branch_name)
+        .map(str::to_owned);
     let wt_branches = collect_worktree_branches(repo, allow_worktree, strict)?;
 
-    let mut map: HashMap<Oid, Vec<BranchLabel>> = HashMap::new();
+    let mut map: HashMap<ObjectId, Vec<BranchLabel>> = HashMap::new();
     // Map a remote-tracking branch's short name (e.g. `origin/main`) to the
     // local branch that tracks it, so a merged catalog entry can collapse a
-    // local↔upstream pair into one. Only `All` collects both sides, so only
+    // local/upstream pair into one. Only `All` collects both sides, so only
     // that mode merges; a remote-only view keeps each remote branch distinct.
     let mut upstream_to_local: HashMap<String, String> = HashMap::new();
 
-    if matches!(filter, BranchFilter::All | BranchFilter::Local) {
-        let branches = match repo.branches(Some(BranchType::Local)) {
+    let platform = match repo.references() {
+        Ok(platform) => Some(platform),
+        Err(error) if strict => return Err(error.into()),
+        Err(_) => None,
+    };
+
+    if matches!(filter, BranchFilter::All | BranchFilter::Local)
+        && let Some(platform) = &platform
+    {
+        let branches = match platform.local_branches() {
             Ok(b) => Some(b),
             Err(error) if strict => return Err(error.into()),
             Err(_) => None,
@@ -38,41 +49,62 @@ pub(super) fn resolve_refs(
         let collect_tracking = *filter == BranchFilter::All;
         let mut tracking: HashMap<String, Vec<String>> = HashMap::new();
         for branch_result in branches.into_iter().flatten() {
-            let (branch, _) = match branch_result {
-                Ok(b) => b,
-                Err(error) if strict => return Err(error.into()),
+            let reference = match branch_result {
+                Ok(reference) => reference,
+                Err(error) if strict => return Err(color_eyre::eyre::eyre!("{error}")),
                 Err(_) => continue,
             };
-            let name = match branch.name() {
-                Ok(Some(n)) => n.to_string(),
-                Ok(None) if strict => {
+            let Some(short_bytes) = reference.name().as_bstr().strip_prefix(b"refs/heads/") else {
+                continue;
+            };
+            let name = match std::str::from_utf8(short_bytes) {
+                Ok(name) => name.to_string(),
+                Err(_) if strict => {
                     return Err(color_eyre::eyre::eyre!("branch name is not UTF-8"));
                 }
-                Err(error) if strict => return Err(error.into()),
-                _ => continue,
+                Err(_) => continue,
             };
             if collect_tracking {
-                match branch.upstream() {
-                    Ok(upstream) if upstream.get().is_remote() => {
-                        let up_name = match upstream.name() {
-                            Ok(Some(up)) => Some(up.to_string()),
-                            Ok(None) if strict => {
-                                return Err(color_eyre::eyre::eyre!("upstream name is not UTF-8"));
+                match repo.branch_remote_tracking_ref_name(
+                    reference.name(),
+                    gix::remote::Direction::Fetch,
+                ) {
+                    Some(Ok(upstream_name)) => {
+                        if let Some(up_bytes) =
+                            upstream_name.as_bstr().strip_prefix(b"refs/remotes/")
+                        {
+                            let exists = match repo.try_find_reference(upstream_name.as_ref()) {
+                                Ok(found) => found.is_some(),
+                                Err(error) if strict => return Err(error.into()),
+                                Err(_) => false,
+                            };
+                            if exists {
+                                match std::str::from_utf8(up_bytes) {
+                                    Ok(up_name) => {
+                                        tracking
+                                            .entry(up_name.to_string())
+                                            .or_default()
+                                            .push(name.clone());
+                                    }
+                                    Err(_) if strict => {
+                                        return Err(color_eyre::eyre::eyre!(
+                                            "upstream name is not UTF-8"
+                                        ));
+                                    }
+                                    Err(_) => {}
+                                }
                             }
-                            Err(error) if strict => return Err(error.into()),
-                            _ => None,
-                        };
-                        if let Some(up_name) = up_name {
-                            tracking.entry(up_name).or_default().push(name.clone());
                         }
                     }
-                    Ok(_) => {}
-                    Err(error) if error.code() == git2::ErrorCode::NotFound => {}
-                    Err(error) if strict => return Err(error.into()),
-                    Err(_) => {}
+                    Some(Err(error)) if strict => return Err(error.into()),
+                    Some(Err(_)) | None => {}
                 }
             }
-            let Some(target) = branch.get().target() else {
+            let Some(target) = reference
+                .target()
+                .try_id()
+                .map(|id| ObjectId::from(id.to_owned()))
+            else {
                 continue;
             };
             let is_head = head_oid == Some(target) && head_name.as_deref() == Some(name.as_str());
@@ -96,28 +128,37 @@ pub(super) fn resolve_refs(
         }
     }
 
-    if matches!(filter, BranchFilter::All | BranchFilter::Remote) {
-        let branches = match repo.branches(Some(BranchType::Remote)) {
+    if matches!(filter, BranchFilter::All | BranchFilter::Remote)
+        && let Some(platform) = &platform
+    {
+        let branches = match platform.remote_branches() {
             Ok(b) => Some(b),
             Err(error) if strict => return Err(error.into()),
             Err(_) => None,
         };
         for branch_result in branches.into_iter().flatten() {
-            let (branch, _) = match branch_result {
-                Ok(b) => b,
-                Err(error) if strict => return Err(error.into()),
+            let reference = match branch_result {
+                Ok(reference) => reference,
+                Err(error) if strict => return Err(color_eyre::eyre::eyre!("{error}")),
                 Err(_) => continue,
             };
-            let Some(target) = branch.get().target() else {
+            let Some(target) = reference
+                .target()
+                .try_id()
+                .map(|id| ObjectId::from(id.to_owned()))
+            else {
                 continue;
             };
-            let name = match branch.name() {
-                Ok(Some(n)) => n.to_string(),
-                Ok(None) if strict => {
+            let Some(short_bytes) = reference.name().as_bstr().strip_prefix(b"refs/remotes/")
+            else {
+                continue;
+            };
+            let name = match std::str::from_utf8(short_bytes) {
+                Ok(name) => name.to_string(),
+                Err(_) if strict => {
                     return Err(color_eyre::eyre::eyre!("branch name is not UTF-8"));
                 }
-                Err(error) if strict => return Err(error.into()),
-                _ => continue,
+                Err(_) => continue,
             };
             let catalog_name = upstream_to_local
                 .get(&name)
@@ -135,68 +176,35 @@ pub(super) fn resolve_refs(
         }
     }
 
-    // Tags: iterate `refs/tags/*` directly and avoid loading commit/tag objects
-    // for lightweight tags via `odb.read_header`.
-    let odb = (!strict).then(|| repo.odb().ok()).flatten();
-    let tag_refs = match repo.references_glob("refs/tags/*") {
-        Ok(refs) => Some(refs),
-        Err(error) if strict => return Err(error.into()),
-        Err(_) => None,
-    };
-    if let Some(tag_refs) = tag_refs {
-        for reference in tag_refs {
-            let reference = match reference {
+    // Tags: iterate `refs/tags/*` directly and avoid inflating commit objects
+    // for lightweight tags via `find_header`.
+    if let Some(platform) = &platform {
+        let tag_refs = match platform.tags() {
+            Ok(refs) => Some(refs),
+            Err(error) if strict => return Err(error.into()),
+            Err(_) => None,
+        };
+        for reference in tag_refs.into_iter().flatten() {
+            let mut reference = match reference {
                 Ok(reference) => reference,
-                Err(error) if strict => return Err(error.into()),
+                Err(error) if strict => return Err(color_eyre::eyre::eyre!("{error}")),
                 Err(_) => continue,
             };
-            let refname = match reference.name() {
-                Ok(name) => name,
-                Err(error) if strict => return Err(error.into()),
-                Err(_) => continue,
-            };
-            let Some(name) = refname.strip_prefix("refs/tags/") else {
+            let Some(short_bytes) = reference.name().as_bstr().strip_prefix(b"refs/tags/") else {
                 continue;
             };
-            let oid = if strict {
-                let resolved = reference.resolve()?;
-                if let Some(target) = resolved.target() {
-                    repo.find_object(target, None)?;
+            let name = match std::str::from_utf8(short_bytes) {
+                Ok(name) => name.to_string(),
+                Err(_) if strict => {
+                    return Err(color_eyre::eyre::eyre!("tag name is not UTF-8"));
                 }
-                let peeled = reference.peel(git2::ObjectType::Any)?;
-                peeled
-                    .as_commit()
-                    .map(|c| c.id())
-                    .or_else(|| reference.target())
-            } else if let Some(target) = reference.target() {
-                match odb
-                    .as_ref()
-                    .and_then(|odb| odb.read_header(target).ok())
-                    .map(|(_, kind)| kind)
-                {
-                    Some(git2::ObjectType::Commit) => Some(target),
-                    Some(git2::ObjectType::Tag) => reference
-                        .peel_to_commit()
-                        .ok()
-                        .map(|c| c.id())
-                        .or(Some(target)),
-                    _ => reference
-                        .peel_to_commit()
-                        .ok()
-                        .map(|c| c.id())
-                        .or(Some(target)),
-                }
-            } else {
-                reference
-                    .peel_to_commit()
-                    .ok()
-                    .map(|c| c.id())
-                    .or_else(|| reference.target())
+                Err(_) => continue,
             };
+            let oid = resolve_tag_oid(repo, &mut reference, strict)?;
             if let Some(oid) = oid {
                 map.entry(oid).or_default().push(BranchLabel {
-                    name: name.to_string(),
-                    catalog_name: name.to_string(),
+                    name: name.clone(),
+                    catalog_name: name,
                     is_head: false,
                     is_remote: false,
                     is_worktree: false,
@@ -221,34 +229,87 @@ pub(super) fn resolve_refs(
     Ok(map)
 }
 
+fn resolve_tag_oid(
+    repo: &gix::Repository,
+    reference: &mut gix::Reference<'_>,
+    strict: bool,
+) -> color_eyre::Result<Option<ObjectId>> {
+    let direct = reference.target().try_id().map(|id| id.to_owned());
+    if strict {
+        let target_id = reference.follow_to_object()?.detach();
+        let header = repo.find_header(target_id)?;
+        if header.kind() == gix::object::Kind::Commit {
+            return Ok(Some(ObjectId::from(target_id)));
+        }
+        if header.kind() == gix::object::Kind::Tag {
+            let peeled = reference.peel_to_id()?.detach();
+            let peeled_header = repo.find_header(peeled)?;
+            if peeled_header.kind() == gix::object::Kind::Commit {
+                return Ok(Some(ObjectId::from(peeled)));
+            }
+            return Ok(direct
+                .map(ObjectId::from)
+                .or(Some(ObjectId::from(target_id))));
+        }
+        return Ok(direct
+            .map(ObjectId::from)
+            .or(Some(ObjectId::from(target_id))));
+    }
+
+    if let Some(target_id) = direct {
+        match repo.find_header(target_id).ok().map(|h| h.kind()) {
+            Some(gix::object::Kind::Commit) => Ok(Some(ObjectId::from(target_id))),
+            Some(gix::object::Kind::Tag) => {
+                if let Ok(peeled) = reference.peel_to_id()
+                    && repo
+                        .find_header(peeled.detach())
+                        .ok()
+                        .is_some_and(|h| h.kind() == gix::object::Kind::Commit)
+                {
+                    Ok(Some(ObjectId::from(peeled.detach())))
+                } else {
+                    Ok(Some(ObjectId::from(target_id)))
+                }
+            }
+            _ => Ok(Some(ObjectId::from(target_id))),
+        }
+    } else if let Ok(peeled) = reference.peel_to_id() {
+        Ok(Some(ObjectId::from(peeled.detach())))
+    } else {
+        Ok(None)
+    }
+}
+
 /// Attach a `stash@{n}` label to the commit each stash was created on top of
 /// (i.e. the stash entry's first parent). The stash commit itself is not
 /// pushed into the revwalk, so its index/untracked tree parents don't
 /// pollute the graph. Existing labels for that oid are preserved.
 pub(super) fn merge_stash_labels(
-    repo: &mut Repository,
-    map: &mut HashMap<Oid, Vec<BranchLabel>>,
+    repo: &gix::Repository,
+    map: &mut HashMap<ObjectId, Vec<BranchLabel>>,
     strict: bool,
 ) -> color_eyre::Result<()> {
-    let mut stash_entries: Vec<(usize, Oid)> = Vec::new();
-    let result = repo.stash_foreach(|index, _msg, oid| {
-        stash_entries.push((index, *oid));
-        true
-    });
-    if strict {
-        result?;
-    }
+    let stash_entries = match crate::git::stash::list_stashes_gix(repo, strict) {
+        Ok(entries) => entries,
+        Err(error) if strict => return Err(error),
+        Err(_) => return Ok(()),
+    };
 
-    for (index, oid) in stash_entries {
-        let commit = match repo.find_commit(oid) {
+    for (index, _message, oid) in stash_entries {
+        let commit = match repo.find_commit(oid.to_gix()) {
             Ok(commit) => commit,
             Err(error) if strict => return Err(error.into()),
             Err(_) => continue,
         };
-        let parent_oid = match commit.parent_id(0) {
-            Ok(parent_oid) => parent_oid,
-            Err(error) if strict => return Err(error.into()),
-            Err(_) => continue,
+        let Some(parent_oid) = commit
+            .parent_ids()
+            .next()
+            .map(|id| ObjectId::from(id.detach()))
+        else {
+            if strict {
+                return Err(color_eyre::eyre::eyre!("stash commit has no first parent"));
+            }
+            continue;
         };
         map.entry(parent_oid).or_default().push(BranchLabel {
             name: format!("stash@{{{index}}}"),
@@ -264,54 +325,61 @@ pub(super) fn merge_stash_labels(
 }
 
 fn collect_worktree_branches(
-    repo: &Repository,
+    repo: &gix::Repository,
     allow_worktree: Option<&dyn Fn(&Path) -> bool>,
     strict: bool,
 ) -> color_eyre::Result<HashSet<String>> {
     let mut branches = HashSet::new();
-    let wt_names = match repo.worktrees() {
-        Ok(names) => names,
+    let worktrees = match repo.worktrees() {
+        Ok(worktrees) => worktrees,
         Err(error) if allow_worktree.is_some() => return Err(error.into()),
         Err(_) => return Ok(branches),
     };
-    for i in 0..wt_names.len() {
-        let name = match wt_names.get(i) {
-            Ok(Some(n)) => n,
-            Ok(None) if allow_worktree.is_some() => {
-                return Err(color_eyre::eyre::eyre!("worktree name is not valid UTF-8"));
-            }
-            Err(error) if allow_worktree.is_some() => return Err(error.into()),
-            _ => continue,
-        };
-        let wt = match repo.find_worktree(name) {
-            Ok(wt) => wt,
+    for wt in worktrees {
+        let wt_id = match wt.id() {
+            Ok(id) => id,
             Err(error) if allow_worktree.is_some() => return Err(error.into()),
             Err(_) => continue,
         };
-        if allow_worktree.is_some_and(|allow| !allow(wt.path())) {
+        if std::str::from_utf8(wt_id.as_ref()).is_err() {
+            if allow_worktree.is_some() {
+                return Err(color_eyre::eyre::eyre!("worktree name is not valid UTF-8"));
+            }
             continue;
         }
-        let wt_repo = match Repository::open(wt.path()) {
+        let wt_path = match wt.base() {
+            Ok(path) => path,
+            Err(error) if allow_worktree.is_some() => return Err(error.into()),
+            Err(_) => continue,
+        };
+        if allow_worktree.is_some_and(|allow| !allow(&wt_path)) {
+            continue;
+        }
+        let wt_repo = match open_gix(&wt_path) {
             Ok(r) => r,
             Err(error) if allow_worktree.is_some() => return Err(error.into()),
             Err(_) => continue,
         };
-        let head = match wt_repo.head() {
+        let head = match crate::git::head::read_head_gix(&wt_repo) {
             Ok(head) => head,
-            Err(error)
-                if error.code() == git2::ErrorCode::NotFound
-                    || crate::git::is_unborn_head_error(&wt_repo, &error) =>
-            {
-                continue;
-            }
             Err(error) if strict => return Err(error.into()),
             Err(_) => continue,
         };
-        match head.shorthand() {
+        // Skip unborn or placeholder HEADs (no commit target yet), matching `git log --all`.
+        let Some(branch_bytes) = head.target_oid().and_then(|_| head.symbolic_target_bytes())
+        else {
+            continue;
+        };
+        let short = branch_bytes
+            .strip_prefix(b"refs/heads/")
+            .unwrap_or(branch_bytes);
+        match std::str::from_utf8(short) {
             Ok(shorthand) => {
                 branches.insert(shorthand.to_string());
             }
-            Err(error) if strict => return Err(error.into()),
+            Err(_) if strict => {
+                return Err(color_eyre::eyre::eyre!("worktree branch is not UTF-8"));
+            }
             Err(_) => {}
         }
     }

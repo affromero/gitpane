@@ -739,7 +739,7 @@ impl App {
         }
 
         // Warn once if the `git` binary is missing. gitpane reads repo state
-        // via libgit2, so it still runs, but fetch/pull/submodule/diff actions
+        // in-process via gix, so it still runs, but fetch/pull/submodule/diff actions
         // shell out to `git` and would otherwise fail with a cryptic OS error.
         if !crate::git::git_available() {
             self.action_tx.send(Action::Error(

@@ -486,11 +486,8 @@ impl App {
                         let sub_state = sub.state.clone();
                         let tx = self.action_tx.clone();
                         tokio::task::spawn_blocking(move || {
-                            let conflict = git2::Repository::open(&repo_path)
-                                .map_err(color_eyre::Report::from)
-                                .and_then(|repo| {
-                                    crate::git::file_ops::conflict_diff(&repo, &sub_path)
-                                });
+                            let conflict =
+                                crate::git::file_ops::conflict_diff_at_path(&repo_path, &sub_path);
                             if let Some(result) = conflict.transpose() {
                                 let content = result
                                     .unwrap_or_else(|error| format!("Failed to get diff: {error}"));

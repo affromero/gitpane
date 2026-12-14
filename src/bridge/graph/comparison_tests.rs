@@ -1,46 +1,34 @@
 use std::path::Path;
 
-use git2::{Oid, Repository, Signature};
+use gix::objs::tree::EntryKind;
 use tempfile::TempDir;
 
 use super::{
     CompareRevisions, ResolveRevision, RevisionRefs, Scope, compare_revisions, resolve_revision,
     revision_refs,
 };
+use crate::git::ObjectId;
+use crate::git::test_fixture::TestRepo;
 
-fn commit(repo: &Repository, file: Option<&str>, parent: Option<Oid>) -> Oid {
-    let mut index = repo.index().unwrap();
+fn commit(repo: &TestRepo, file: Option<&str>, parent: Option<ObjectId>) -> ObjectId {
     if let Some(content) = file {
-        std::fs::write(repo.workdir().unwrap().join("file.txt"), content).unwrap();
-        index.add_path(Path::new("file.txt")).unwrap();
+        std::fs::write(repo.workdir().join("file.txt"), content).unwrap();
+        repo.stage_path(Path::new("file.txt"));
     }
-    let tree_id = index.write_tree().unwrap();
-    index.write().unwrap();
-    let tree = repo.find_tree(tree_id).unwrap();
-    let signature = Signature::now("Test", "test@example.invalid").unwrap();
-    let parents = parent.map(|id| repo.find_commit(id).unwrap());
-    let parents: Vec<_> = parents.iter().collect();
-    repo.commit(
-        Some("HEAD"),
-        &signature,
-        &signature,
-        "test",
-        &tree,
-        &parents,
-    )
-    .unwrap()
+    let tree_id = repo.write_tree_from_index();
+    let parents: Vec<_> = parent.into_iter().collect();
+    repo.commit_tree(Some("HEAD"), "test", tree_id, &parents)
 }
 
 #[test]
 fn compares_pinned_commits_in_order_and_resolves_moved_refs() {
     let directory = TempDir::new().unwrap();
-    let repo = Repository::init(directory.path()).unwrap();
+    let repo = TestRepo::init(directory.path());
     let first = commit(&repo, None, None);
     let second = commit(&repo, Some("hello"), Some(first));
     std::fs::write(directory.path().join("file.txt"), "uncommitted").unwrap();
-    let index_before = std::fs::read(repo.path().join("index")).unwrap();
-    repo.reference("refs/heads/selected", first, true, "test")
-        .unwrap();
+    let index_before = std::fs::read(repo.git_dir().join("index")).unwrap();
+    repo.set_ref("refs/heads/selected", first);
     let scope = Scope::new(vec![directory.path().to_path_buf()]).unwrap();
     let resolve = || {
         resolve_revision(
@@ -53,8 +41,7 @@ fn compares_pinned_commits_in_order_and_resolves_moved_refs() {
         .unwrap()
     };
     let pinned = resolve()["oid"].as_str().unwrap().to_owned();
-    repo.reference("refs/heads/selected", second, true, "test")
-        .unwrap();
+    repo.set_ref("refs/heads/selected", second);
     assert_eq!(resolve()["oid"], second.to_string());
     let compare = |from: String, to: String, common_ancestor| {
         compare_revisions(
@@ -85,7 +72,7 @@ fn compares_pinned_commits_in_order_and_resolves_moved_refs() {
         first.to_string()
     );
     assert_eq!(
-        std::fs::read(repo.path().join("index")).unwrap(),
+        std::fs::read(repo.git_dir().join("index")).unwrap(),
         index_before
     );
     assert_eq!(
@@ -97,13 +84,10 @@ fn compares_pinned_commits_in_order_and_resolves_moved_refs() {
 #[test]
 fn rejects_unrelated_histories_and_repositories_outside_the_workspace() {
     let workspace = TempDir::new().unwrap();
-    let repo = Repository::init(workspace.path()).unwrap();
+    let repo = TestRepo::init(workspace.path());
     let first = commit(&repo, Some("hello"), None);
-    let signature = Signature::now("Test", "test@example.invalid").unwrap();
-    let tree = repo.find_commit(first).unwrap().tree().unwrap();
-    let unrelated = repo
-        .commit(None, &signature, &signature, "unrelated", &tree, &[])
-        .unwrap();
+    let tree = repo.head_tree_id().unwrap();
+    let unrelated = repo.commit_tree(None, "unrelated", tree, &[]);
     let scope = Scope::new(vec![workspace.path().to_path_buf()]).unwrap();
     let error = compare_revisions(
         &scope,
@@ -118,7 +102,7 @@ fn rejects_unrelated_histories_and_repositories_outside_the_workspace() {
     .unwrap_err();
     assert!(error.message.contains("common ancestor"));
     let outside = TempDir::new().unwrap();
-    Repository::init(outside.path()).unwrap();
+    TestRepo::init(outside.path());
     assert!(
         resolve_revision(
             &scope,
@@ -134,29 +118,18 @@ fn rejects_unrelated_histories_and_repositories_outside_the_workspace() {
 #[test]
 fn large_comparisons_return_all_files_across_bounded_pages() {
     let directory = TempDir::new().unwrap();
-    let repo = Repository::init(directory.path()).unwrap();
+    let repo = TestRepo::init(directory.path());
     let first = commit(&repo, None, None);
-    let mut index = repo.index().unwrap();
-    for number in 0..257 {
-        let name = format!("file-{number:03}.txt");
-        std::fs::write(directory.path().join(&name), "content").unwrap();
-        index.add_path(Path::new(&name)).unwrap();
-    }
-    let tree_id = index.write_tree().unwrap();
-    index.write().unwrap();
-    let tree = repo.find_tree(tree_id).unwrap();
-    let parent = repo.find_commit(first).unwrap();
-    let signature = Signature::now("Test", "test@example.invalid").unwrap();
-    let second = repo
-        .commit(
-            Some("HEAD"),
-            &signature,
-            &signature,
-            "many",
-            &tree,
-            &[&parent],
-        )
-        .unwrap();
+    let blob = repo.write_blob(b"content");
+    let names: Vec<String> = (0..257)
+        .map(|number| format!("file-{number:03}.txt"))
+        .collect();
+    let entries: Vec<(&str, EntryKind, ObjectId)> = names
+        .iter()
+        .map(|name| (name.as_str(), EntryKind::Blob, blob))
+        .collect();
+    let tree_id = repo.write_tree(&entries);
+    let second = repo.commit_tree(Some("HEAD"), "many", tree_id, &[first]);
     let scope = Scope::new(vec![directory.path().to_path_buf()]).unwrap();
     let page = |offset| {
         compare_revisions(
@@ -183,19 +156,12 @@ fn large_comparisons_return_all_files_across_bounded_pages() {
 #[test]
 fn ref_picker_lists_branches_and_tags_beyond_the_first_page() {
     let directory = TempDir::new().unwrap();
-    let repo = Repository::init(directory.path()).unwrap();
+    let repo = TestRepo::init(directory.path());
     let commit = commit(&repo, None, None);
     for number in 0..257 {
-        repo.reference(
-            &format!("refs/heads/topic-{number:03}"),
-            commit,
-            true,
-            "test",
-        )
-        .unwrap();
+        repo.set_ref(&format!("refs/heads/topic-{number:03}"), commit);
     }
-    repo.reference("refs/tags/release", commit, true, "test")
-        .unwrap();
+    repo.set_ref("refs/tags/release", commit);
     let scope = Scope::new(vec![directory.path().to_path_buf()]).unwrap();
     let page = |offset| {
         revision_refs(

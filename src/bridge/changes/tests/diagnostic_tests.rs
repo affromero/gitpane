@@ -30,21 +30,13 @@ fn warned_submodule_is_visible_without_making_parent_dirty() {
 
     let child_path = path.join("child");
     let initial_contents = fs::read(child_path.join("mixed.txt")).unwrap();
-    let child = Repository::open(&child_path).unwrap();
-    child
-        .config()
-        .unwrap()
-        .set_bool("core.autocrlf", true)
-        .unwrap();
+    let child = TestRepo::open(&child_path);
+    child.set_config_bool("core", None, "autocrlf", true);
     assert!(initial_contents.ends_with(b"\r\n"));
     fs::write(child_path.join("new.txt"), "local commit\n").unwrap();
-    let mut child_index = child.index().unwrap();
-    child_index.add_path(Path::new("new.txt")).unwrap();
-    child_index.write().unwrap();
+    child.stage_path(Path::new("new.txt"));
     commit_index(&child, "unpushed child");
-    let mut submodule = repo.find_submodule("child").unwrap();
-    submodule.reload(true).unwrap();
-    submodule.add_to_index(true).unwrap();
+    repo.stage_submodule_pointer("child");
     commit_index(&repo, "record child");
 
     let options = SubmoduleConfig::default();
@@ -145,12 +137,9 @@ fn warned_submodule_is_visible_without_making_parent_dirty() {
 
     fs::write(child_path.join("mixed.txt"), initial_contents).unwrap();
     fs::write(child_path.join("second.txt"), "second local commit\n").unwrap();
-    let mut index = child.index().unwrap();
-    index.add_path(Path::new("second.txt")).unwrap();
-    index.write().unwrap();
+    child.stage_path(Path::new("second.txt"));
     commit_index(&child, "second unpushed child");
-    submodule.reload(true).unwrap();
-    submodule.add_to_index(true).unwrap();
+    repo.stage_submodule_pointer("child");
     let staged = begin(&mut store, &scope, &path);
     let staged_records = staged["changes"].as_array().unwrap();
     let staged_child = item(staged_records, "child", "index");
@@ -163,19 +152,23 @@ fn warned_submodule_is_visible_without_making_parent_dirty() {
             .any(|record| record["group"] == "attention")
     );
     commit_index(&repo, "record second child");
-    let head = child.head().unwrap();
-    let branch = child
-        .find_branch(head.shorthand().unwrap(), git2::BranchType::Local)
+    let head_oid = child.head_oid().unwrap();
+    let branch = child.head_branch().unwrap();
+    let child_reopened = child.reopen();
+    let config = child_reopened.gix().config_snapshot();
+    let remote_value = config
+        .string_by("branch", Some(branch.as_str().into()), "remote")
         .unwrap();
-    let upstream = branch.upstream().unwrap();
-    child
-        .reference(
-            upstream.get().name().unwrap(),
-            head.target().unwrap(),
-            true,
-            "published",
-        )
+    let remote = std::str::from_utf8(remote_value.as_ref()).unwrap();
+    let merge_value = config
+        .string_by("branch", Some(branch.as_str().into()), "merge")
         .unwrap();
+    let merge = std::str::from_utf8(merge_value.as_ref()).unwrap();
+    let upstream_branch = merge.strip_prefix("refs/heads/").unwrap_or(merge);
+    child.set_ref(
+        &format!("refs/remotes/{remote}/{upstream_branch}"),
+        head_oid,
+    );
     let published = begin(&mut store, &scope, &path);
     let child_status = crate::git::process::git_command(&child_path)
         .args(["status", "--porcelain"])
@@ -212,20 +205,10 @@ fn replaced_submodules_keep_parent_status_and_change_navigation_available() {
                 let (_source_temp, source, source_repo) = setup();
                 if nested {
                     let (_nested_temp, nested_source, _nested_repo) = setup();
-                    let mut module = source_repo
-                        .submodule(nested_source.to_str().unwrap(), Path::new("nested"), true)
-                        .unwrap();
-                    module.clone(None).unwrap();
-                    module.add_finalize().unwrap();
-                    drop(module);
+                    source_repo.add_submodule(&nested_source, "nested");
                     commit_index(&source_repo, "Add nested child");
                 }
-                let mut module = repo
-                    .submodule(source.to_str().unwrap(), Path::new("child"), true)
-                    .unwrap();
-                module.clone(None).unwrap();
-                module.add_finalize().unwrap();
-                drop(module);
+                repo.add_submodule(&source, "child");
                 commit_index(&repo, "Add child");
                 let replacement = if nested {
                     path.join("child/nested")
@@ -234,15 +217,11 @@ fn replaced_submodules_keep_parent_status_and_change_navigation_available() {
                 };
                 if removed_from_index {
                     let owner = if nested {
-                        Repository::open(path.join("child")).unwrap()
+                        TestRepo::open(&path.join("child"))
                     } else {
-                        Repository::open(&path).unwrap()
+                        TestRepo::open(&path)
                     };
-                    let mut index = owner.index().unwrap();
-                    index
-                        .remove_path(Path::new(if nested { "nested" } else { "child" }))
-                        .unwrap();
-                    index.write().unwrap();
+                    owner.remove_from_index(if nested { "nested" } else { "child" });
                 }
                 if replacement.exists() {
                     fs::remove_dir_all(&replacement).unwrap();
@@ -254,8 +233,8 @@ fn replaced_submodules_keep_parent_status_and_change_navigation_available() {
                     "corrupt-repository"
                 });
                 if !dangling {
-                    let outside_repo = Repository::init(&destination).unwrap();
-                    fs::write(outside_repo.path().join("index"), "invalid index").unwrap();
+                    let outside_repo = TestRepo::init(&destination);
+                    fs::write(outside_repo.git_dir().join("index"), "invalid index").unwrap();
                 }
                 std::os::unix::fs::symlink(&destination, &replacement).unwrap();
                 fs::write(path.join("mixed.txt"), "parent edit\n").unwrap();

@@ -41,9 +41,32 @@ fn error(error: impl std::fmt::Display) -> BridgeError {
     BridgeError::new("repository_error", error.to_string())
 }
 
-fn ensure_no_conflict(repo: &git2::Repository, path: &std::path::Path) -> Result<(), BridgeError> {
-    let index = repo.index().map_err(error)?;
-    if (1..=3).any(|stage| index.get_path(path, stage).is_some()) {
+fn path_bytes(path: &Path) -> Vec<u8> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if cfg!(windows) {
+        bytes
+            .iter()
+            .map(|&b| if b == b'\\' { b'/' } else { b })
+            .collect()
+    } else {
+        bytes.to_vec()
+    }
+}
+
+fn ensure_no_conflict(repo: &gix::Repository, path: &std::path::Path) -> Result<(), BridgeError> {
+    let index = crate::git::open_index_or_empty(repo).map_err(error)?;
+    let key = path_bytes(path);
+    if [
+        gix::index::entry::Stage::Base,
+        gix::index::entry::Stage::Ours,
+        gix::index::entry::Stage::Theirs,
+    ]
+    .into_iter()
+    .any(|stage| {
+        index
+            .entry_by_path_and_stage(key.as_slice().into(), stage)
+            .is_some()
+    }) {
         return Err(BridgeError::new(
             "invalid_request",
             "Conflicted submodule pointers cannot be inspected as staged or unstaged changes.",
@@ -53,38 +76,42 @@ fn ensure_no_conflict(repo: &git2::Repository, path: &std::path::Path) -> Result
 }
 
 fn head_filemode(
-    repo: &git2::Repository,
+    repo: &gix::Repository,
     path: &std::path::Path,
 ) -> Result<Option<u32>, BridgeError> {
-    Ok(match repo.head() {
-        Ok(head) => {
-            let tree = head.peel_to_tree().map_err(error)?;
-            match tree.get_path(path) {
-                Ok(entry) => Some(entry.filemode() as u32),
-                Err(failure) if failure.code() == git2::ErrorCode::NotFound => None,
-                Err(failure) => return Err(error(failure)),
-            }
+    match crate::git::head::read_head_gix(repo).map_err(error)? {
+        crate::git::head::GixHead::Unborn { .. } => Ok(None),
+        crate::git::head::GixHead::Attached { oid, .. }
+        | crate::git::head::GixHead::Detached { oid } => {
+            let tree = repo
+                .find_object(oid.to_gix())
+                .map_err(error)?
+                .peel_to_commit()
+                .map_err(error)?
+                .tree()
+                .map_err(error)?;
+            let key = path_bytes(path);
+            let entry = tree
+                .lookup_entry(key.split(|&b| b == b'/'))
+                .map_err(error)?;
+            Ok(entry.map(|item| u32::from(item.mode().value())))
         }
-        Err(failure)
-            if failure.code() == git2::ErrorCode::NotFound
-                || crate::git::is_unborn_head_error(repo, &failure) =>
-        {
-            None
-        }
-        Err(failure) => return Err(error(failure)),
-    })
+    }
 }
 
 fn ensure_no_type_change(
-    repo: &git2::Repository,
+    repo: &gix::Repository,
     path: &std::path::Path,
 ) -> Result<(), BridgeError> {
     let head_mode = head_filemode(repo, path)?;
-    let index_mode = repo
-        .index()
-        .map_err(error)?
-        .get_path(path, 0)
-        .map(|entry| entry.mode);
+    let index = crate::git::open_index_or_empty(repo).map_err(error)?;
+    let key = path_bytes(path);
+    let index_mode = index
+        .entry_by_path_and_stage(
+            key.as_slice().into(),
+            gix::index::entry::Stage::Unconflicted,
+        )
+        .map(|entry| entry.mode.bits());
     if let (Some(head_mode), Some(index_mode)) = (head_mode, index_mode)
         && (head_mode & 0o170000 == 0o160000) != (index_mode & 0o170000 == 0o160000)
     {
@@ -96,14 +123,15 @@ fn ensure_no_type_change(
     Ok(())
 }
 
-fn ensure_gitlink_index(
-    repo: &git2::Repository,
-    path: &std::path::Path,
-) -> Result<(), BridgeError> {
-    let index = repo.index().map_err(error)?;
+fn ensure_gitlink_index(repo: &gix::Repository, path: &std::path::Path) -> Result<(), BridgeError> {
+    let index = crate::git::open_index_or_empty(repo).map_err(error)?;
+    let key = path_bytes(path);
     if index
-        .get_path(path, 0)
-        .is_some_and(|entry| entry.mode & 0o170000 != 0o160000)
+        .entry_by_path_and_stage(
+            key.as_slice().into(),
+            gix::index::entry::Stage::Unconflicted,
+        )
+        .is_some_and(|entry| entry.mode != gix::index::entry::Mode::COMMIT)
     {
         return Err(BridgeError::new(
             "invalid_request",
@@ -114,7 +142,7 @@ fn ensure_gitlink_index(
 }
 
 fn ensure_supported_type(
-    repo: &git2::Repository,
+    repo: &gix::Repository,
     path: &std::path::Path,
     group: Option<Group>,
 ) -> Result<(), BridgeError> {
@@ -132,11 +160,11 @@ struct LinkSnapshot {
     child: PathBuf,
     parent_identity: RepositoryIdentity,
     child_identity: RepositoryIdentity,
-    parent_head: Option<git2::Oid>,
-    index: Option<git2::Oid>,
-    child_head: git2::Oid,
-    base: Option<git2::Oid>,
-    head: Option<git2::Oid>,
+    parent_head: Option<crate::git::ObjectId>,
+    index: Option<crate::git::ObjectId>,
+    child_head: crate::git::ObjectId,
+    base: Option<crate::git::ObjectId>,
+    head: Option<crate::git::ObjectId>,
 }
 
 fn valid_submodule_path(path: &Path) -> bool {
@@ -153,8 +181,8 @@ struct RegisteredLink {
     child: PathBuf,
     parent_identity: RepositoryIdentity,
     child_identity: RepositoryIdentity,
-    parent_head: Option<git2::Oid>,
-    index: Option<git2::Oid>,
+    parent_head: Option<crate::git::ObjectId>,
+    index: Option<crate::git::ObjectId>,
 }
 
 fn registered_link(
@@ -172,19 +200,16 @@ fn registered_link(
     let parent_path = scope.repository(repo)?;
     let parent_identity = RepositoryIdentity::read(&parent_path)?;
     scope.validate_modules_file(&parent_path)?;
-    let parent = git2::Repository::open(&parent_path).map_err(error)?;
-    let modules = parent.submodules().map_err(error)?;
-    let sub = modules
-        .iter()
-        .find(|sub| sub.path() == path)
-        .ok_or_else(|| {
-            BridgeError::new(
-                "invalid_request",
-                "Submodule is no longer registered or unavailable.",
-            )
-        })?;
+    let parent = crate::git::open_gix(&parent_path).map_err(error)?;
+    let modules = crate::git::status::submodule_registrations(&parent).map_err(error)?;
+    let sub = modules.iter().find(|sub| sub.path == path).ok_or_else(|| {
+        BridgeError::new(
+            "invalid_request",
+            "Submodule is no longer registered or unavailable.",
+        )
+    })?;
     if pin {
-        require_pin_registration(&parent_path, sub, path)?;
+        require_pin_registration(&parent_path, &sub.name, path)?;
         require_pin_path(&parent_path, path)?;
     }
     let child_path = parent_path.join(path);
@@ -222,14 +247,14 @@ fn registered_link(
         child,
         parent_identity,
         child_identity,
-        parent_head: sub.head_id(),
-        index: sub.index_id(),
+        parent_head: sub.head_oid,
+        index: sub.index_oid,
     })
 }
 
 fn require_pin_registration(
     parent_path: &Path,
-    sub: &git2::Submodule<'_>,
+    sub_name: &[u8],
     path: &Path,
 ) -> Result<(), BridgeError> {
     let no_registration = || {
@@ -246,16 +271,17 @@ fn require_pin_registration(
         }
         Err(failure) => return Err(error(failure)),
     }
-    let config = git2::Config::open(&modules_path).map_err(error)?;
-    let key = format!("submodule.{}.path", sub.name().map_err(error)?);
-    let declared = config.get_string(&key).map_err(|failure| {
-        if failure.code() == git2::ErrorCode::NotFound {
-            no_registration()
-        } else {
-            error(failure)
-        }
-    })?;
-    if Path::new(&declared) != path {
+    let Some(config) = crate::git::status::load_gitmodules_config(&modules_path).map_err(error)?
+    else {
+        return Err(no_registration());
+    };
+    let sub_name = std::str::from_utf8(sub_name).map_err(|_| error("invalid submodule name"))?;
+    let declared = config
+        .string_by("submodule", Some(sub_name.into()), "path")
+        .ok_or_else(no_registration)?;
+    let declared = std::str::from_utf8(declared.as_ref())
+        .map_err(|_| error("Submodule path is not valid UTF-8"))?;
+    if Path::new(declared) != path {
         return Err(no_registration());
     }
     Ok(())
@@ -312,16 +338,25 @@ fn read_link(scope: &Scope, input: &Request) -> Result<LinkSnapshot, BridgeError
             "Staged submodule renames cannot be inspected yet. Inspect the rename in Source Control.",
         ));
     }
-    let parent = git2::Repository::open(&parent_path).map_err(error)?;
+    let parent = crate::git::open_gix(&parent_path).map_err(error)?;
     ensure_no_conflict(&parent, &input.path)?;
     ensure_supported_type(&parent, &input.path, input.group)?;
     let registered = registered_link(scope, &parent_path, &input.path, false)?;
-    let child_repo = git2::Repository::open(&registered.child).map_err(error)?;
-    let child_head = child_repo
-        .head()
-        .and_then(|head| head.peel_to_commit())
-        .map_err(error)?
-        .id();
+    let child_repo = crate::git::open_gix(&registered.child).map_err(error)?;
+    let child_head = match crate::git::head::read_head_gix(&child_repo).map_err(error)? {
+        crate::git::head::GixHead::Attached { oid, .. }
+        | crate::git::head::GixHead::Detached { oid } => {
+            let commit = child_repo
+                .find_object(oid.to_gix())
+                .map_err(error)?
+                .peel_to_commit()
+                .map_err(error)?;
+            crate::git::ObjectId::from(commit.id)
+        }
+        crate::git::head::GixHead::Unborn { .. } => {
+            return Err(error("Submodule HEAD has no commit"));
+        }
+    };
     let parent_head = registered.parent_head;
     let index = registered.index;
     let (base, head) = match input.group {
@@ -407,20 +442,13 @@ pub(super) fn inspect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use git2::{Repository, Signature};
-    use std::path::Path;
+    use gix::index::entry::Mode;
 
-    pub(super) fn commit_file(repo: &Repository, name: &str, text: &str) -> git2::Oid {
-        std::fs::write(repo.workdir().unwrap().join(name), text).unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new(name)).unwrap();
-        index.write().unwrap();
-        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-        let sig = Signature::now("Test", "test@example.invalid").unwrap();
-        let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
-        let parents: Vec<_> = parent.iter().collect();
-        repo.commit(Some("HEAD"), &sig, &sig, "test", &tree, &parents)
-            .unwrap()
+    use crate::git::ObjectId;
+    use crate::git::test_fixture::TestRepo;
+
+    pub(super) fn commit_file(repo: &TestRepo, name: &str, text: &str) -> ObjectId {
+        repo.commit_file(name, text, "test")
     }
 
     pub(super) fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, Scope) {
@@ -430,16 +458,11 @@ mod tests {
         let source_path = temporary.path().join("source");
         std::fs::create_dir_all(&parent_path).unwrap();
         std::fs::create_dir_all(&source_path).unwrap();
-        let source = Repository::init(&source_path).unwrap();
+        let source = TestRepo::init(&source_path);
         commit_file(&source, "base", "base");
-        let parent = Repository::init(&parent_path).unwrap();
+        let parent = TestRepo::init(&parent_path);
         commit_file(&parent, "parent", "parent");
-        let mut sub = parent
-            .submodule(source_path.to_str().unwrap(), Path::new("child"), true)
-            .unwrap();
-        sub.clone(None).unwrap();
-        sub.add_finalize().unwrap();
-        drop(sub);
+        parent.add_submodule(&source_path, "child");
         commit_file(&parent, "parent", "parent");
         let scope = Scope::new(vec![workspace]).unwrap();
         (
@@ -476,13 +499,11 @@ mod tests {
     #[test]
     fn index_and_worktree_select_distinct_gitlink_comparisons() {
         let (_temp, parent, child, scope) = fixture();
-        let parent_repo = Repository::open(&parent).unwrap();
-        let child_repo = Repository::open(&child).unwrap();
-        let first = child_repo.head().unwrap().peel_to_commit().unwrap().id();
+        let parent_repo = TestRepo::open(&parent);
+        let child_repo = TestRepo::open(&child);
+        let first = child_repo.head_oid().unwrap();
         let staged = commit_file(&child_repo, "staged.txt", "staged");
-        let mut sub = parent_repo.find_submodule("child").unwrap();
-        sub.reload(true).unwrap();
-        sub.add_to_index(true).unwrap();
+        parent_repo.stage_submodule_pointer("child");
         let working = commit_file(&child_repo, "working.txt", "working");
 
         let index = request_group(&parent, "child", &scope, Group::Index).unwrap();
@@ -530,8 +551,7 @@ mod tests {
             ])
         );
 
-        sub.reload(true).unwrap();
-        sub.add_to_index(true).unwrap();
+        parent_repo.stage_submodule_pointer("child");
         let refreshed_index = request_group(&parent, "child", &scope, Group::Index).unwrap();
         assert_ne!(index["head_oid"], refreshed_index["head_oid"]);
         let refreshed_worktree = request_group(&parent, "child", &scope, Group::Working).unwrap();
@@ -551,10 +571,8 @@ mod tests {
     #[test]
     fn staged_addition_and_deletion_compare_against_empty_trees() {
         let (_temp, parent, _child, scope) = fixture();
-        let parent_repo = Repository::open(&parent).unwrap();
-        let mut index = parent_repo.index().unwrap();
-        index.remove_path(Path::new("child")).unwrap();
-        index.write().unwrap();
+        let parent_repo = TestRepo::open(&parent);
+        parent_repo.remove_from_index("child");
         let deleted = request_group(&parent, "child", &scope, Group::Index).unwrap();
         assert!(deleted["base_oid"].is_string());
         assert!(deleted["head_oid"].is_null());
@@ -575,9 +593,7 @@ mod tests {
         );
 
         commit_file(&parent_repo, "parent", "parent");
-        let mut sub = parent_repo.find_submodule("child").unwrap();
-        sub.reload(true).unwrap();
-        sub.add_to_index(true).unwrap();
+        parent_repo.stage_submodule_pointer("child");
         let added = request_group(&parent, "child", &scope, Group::Index).unwrap();
         assert!(added["base_oid"].is_null());
         assert!(added["head_oid"].is_string());
@@ -592,12 +608,10 @@ mod tests {
     #[test]
     fn staged_gitlink_and_registration_removal_keeps_initialized_child_inspectable() {
         let (_temp, parent, child, scope) = fixture();
-        let repository = Repository::open(&parent).unwrap();
-        let mut index = repository.index().unwrap();
-        index.remove_path(Path::new("child")).unwrap();
+        let repository = TestRepo::open(&parent);
+        repository.remove_from_index("child");
         std::fs::write(parent.join(".gitmodules"), "").unwrap();
-        index.add_path(Path::new(".gitmodules")).unwrap();
-        index.write().unwrap();
+        repository.stage_path(Path::new(".gitmodules"));
         assert!(child.join(".git").exists());
         let deleted = request_group(&parent, "child", &scope, Group::Index).unwrap();
         assert!(deleted["base_oid"].is_string());
@@ -617,11 +631,7 @@ mod tests {
         use std::os::unix::fs::symlink;
         let (temp, parent, child, scope) = fixture();
         let moved = temp.path().join("workspace/moved-child");
-        let gitdir = Repository::open(&child)
-            .unwrap()
-            .path()
-            .canonicalize()
-            .unwrap();
+        let gitdir = TestRepo::open(&child).git_dir().canonicalize().unwrap();
         std::fs::rename(&child, &moved).unwrap();
         std::fs::write(
             moved.join(".git"),
@@ -639,14 +649,10 @@ mod tests {
     #[test]
     fn staged_type_changes_report_an_actionable_error_in_both_directions() {
         let (_temp, parent, _child, scope) = fixture();
-        let parent_repo = Repository::open(&parent).unwrap();
-        let mut index = parent_repo.index().unwrap();
-        let mut entry = index.get_path(Path::new("child"), 0).unwrap();
-        let gitlink_oid = entry.id;
-        entry.mode = 0o100644;
-        entry.id = parent_repo.blob(b"replacement file").unwrap();
-        index.add(&entry).unwrap();
-        index.write().unwrap();
+        let parent_repo = TestRepo::open(&parent);
+        let gitlink_oid = parent_repo.index_entry_oid("child", 0).unwrap();
+        let replacement = parent_repo.write_blob(b"replacement file");
+        parent_repo.stage_entry("child", Mode::FILE, replacement, 0);
         for group in [Group::Index, Group::Working, Group::Attention] {
             let error = request_group(&parent, "child", &scope, group).unwrap_err();
             assert_eq!(error.code, "invalid_request");
@@ -655,10 +661,7 @@ mod tests {
         }
 
         commit_file(&parent_repo, "parent", "parent");
-        entry.mode = 0o160000;
-        entry.id = gitlink_oid;
-        index.add(&entry).unwrap();
-        index.write().unwrap();
+        parent_repo.stage_entry("child", Mode::COMMIT, gitlink_oid, 0);
         let error = request_group(&parent, "child", &scope, Group::Index).unwrap_err();
         assert_eq!(error.code, "invalid_request");
         assert!(error.message.contains("type changes cannot be inspected"));
@@ -667,13 +670,10 @@ mod tests {
     #[test]
     fn conflicted_gitlink_is_not_misrepresented_as_a_deletion() {
         let (_temp, parent, _child, scope) = fixture();
-        let parent_repo = Repository::open(&parent).unwrap();
-        let mut index = parent_repo.index().unwrap();
-        let mut ancestor = index.get_path(Path::new("child"), 0).unwrap();
-        ancestor.flags = (ancestor.flags & !(3 << 12)) | (1 << 12);
-        index.remove_path(Path::new("child")).unwrap();
-        index.add(&ancestor).unwrap();
-        index.write().unwrap();
+        let parent_repo = TestRepo::open(&parent);
+        let ancestor = parent_repo.index_entry_oid("child", 0).unwrap();
+        parent_repo.remove_from_index("child");
+        parent_repo.stage_entry("child", Mode::COMMIT, ancestor, 1);
         let error = request_group(&parent, "child", &scope, Group::Merge).unwrap_err();
         assert_eq!(error.code, "invalid_request");
         assert!(error.message.contains("Conflicted submodule"));
@@ -694,12 +694,15 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let repo = Repository::open(&parent).unwrap();
-        let index = repo.index().unwrap();
-        assert!(index.get_path(Path::new("child"), 0).is_none());
+        let repo = TestRepo::open(&parent);
+        assert!(repo.index_entry_oid("child", 0).is_none());
+        let index = crate::git::open_index_or_empty(repo.gix()).unwrap();
         assert_eq!(
-            index.get_path(Path::new("renamed"), 0).unwrap().mode,
-            0o160000
+            index
+                .entry_by_path_and_stage("renamed".into(), gix::index::entry::Stage::Unconflicted)
+                .unwrap()
+                .mode,
+            Mode::COMMIT
         );
         let error = inspect(
             &scope,
@@ -745,8 +748,8 @@ mod tests {
     #[test]
     fn inspect_returns_scoped_dirty_status_and_pointer_changes() {
         let (_temp, parent, child, scope) = fixture();
-        let child_repo = Repository::open(&child).unwrap();
-        let base = child_repo.head().unwrap().peel_to_commit().unwrap().id();
+        let child_repo = TestRepo::open(&child);
+        let base = child_repo.head_oid().unwrap();
         let head = commit_file(&child_repo, "committed", "new");
         std::fs::write(child.join("base"), "dirty").unwrap();
         let result = request(&parent, "child", &scope).unwrap();

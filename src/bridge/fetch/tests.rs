@@ -3,6 +3,8 @@
 use super::*;
 use std::fs;
 
+use crate::git::test_fixture::TestRepo;
+
 fn git(path: &Path, args: &[&str]) -> String {
     let output = crate::git::process::git_command(path)
         .args(args)
@@ -18,7 +20,7 @@ fn git(path: &Path, args: &[&str]) -> String {
 
 fn init_repo(path: &Path) {
     fs::create_dir_all(path).unwrap();
-    git2::Repository::init(path).unwrap();
+    TestRepo::init(path);
     git(path, &["config", "user.name", "Test"]);
     git(path, &["config", "user.email", "test@example.invalid"]);
 }
@@ -36,7 +38,7 @@ fn setup() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, String) {
     let remote = root.join("remote.git");
     let source = root.join("source");
     let repo = root.join("workspace");
-    git2::Repository::init_bare(&remote).unwrap();
+    TestRepo::init_bare(&remote);
     init_repo(&source);
     commit(&source, "initial");
     let branch = git(&source, &["symbolic-ref", "--short", "HEAD"]);
@@ -108,7 +110,7 @@ fn fetch_uses_each_worktrees_default_remote() {
     let (_temp, root, source, repo, branch) = setup();
     let other = root.join("other.git");
     let linked = repo.join("linked");
-    git2::Repository::init_bare(&other).unwrap();
+    TestRepo::init_bare(&other);
     git(
         &source,
         &["remote", "add", "other", other.to_str().unwrap()],
@@ -210,7 +212,7 @@ fn fetch_revalidates_identity_config_and_symbolic_branch_but_not_head_oid() {
     );
     let tokens = snapshot(&scope, &repo);
     fs::rename(repo.join(".git"), repo.join(".old-git")).unwrap();
-    git2::Repository::init(&repo).unwrap();
+    TestRepo::init(&repo);
     assert_eq!(
         fetch(&scope, &repo, tokens).unwrap_err().code,
         "stale_target"
@@ -322,7 +324,7 @@ fn fetch_does_not_recurse_into_submodules_even_when_configured() {
     let (_temp, root, _source, repo, _) = setup();
     let child_remote = root.join("child.git");
     let child_source = root.join("child-source");
-    git2::Repository::init_bare(&child_remote).unwrap();
+    TestRepo::init_bare(&child_remote);
     init_repo(&child_source);
     commit(&child_source, "child initial");
     let branch = git(&child_source, &["symbolic-ref", "--short", "HEAD"]);

@@ -20,7 +20,7 @@ class GitMetadataBatches {
     if (signal?.aborted) return Promise.reject(new BridgeError('cancelled', 'Gitpane metadata request was cancelled.'));
     if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).sort().join(',') !== 'path,ref' ||
         !relativeFile(item.path) || !(['HEAD', ':0', ':1', ':2', ':3'].includes(item.ref) ||
-          (typeof item.ref === 'string' && /^[a-f0-9]{40}$/.test(item.ref)))) {
+          (typeof item.ref === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(item.ref)))) {
       return Promise.reject(new BridgeError('invalid_request', 'Invalid Git content reference or path.'));
     }
     const { snapshot, git, repo } = session;

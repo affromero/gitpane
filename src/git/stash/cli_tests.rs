@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use git2::Repository;
+use crate::git::test_fixture::TestRepo;
 use tempfile::TempDir;
 
 use super::{StashContentKind, StashSource, list_stash_files, stash_file_content};
@@ -39,7 +39,7 @@ fn oid(path: &Path, reference: &str) -> String {
 
 fn repository() -> TempDir {
     let directory = TempDir::new().unwrap();
-    Repository::init(directory.path()).unwrap();
+    TestRepo::init(directory.path());
     fs::write(directory.path().join("tracked.txt"), b"base\n").unwrap();
     fs::write(directory.path().join("deleted.txt"), b"deleted contents\n").unwrap();
     fs::write(directory.path().join("old.txt"), b"rename this snapshot\n").unwrap();

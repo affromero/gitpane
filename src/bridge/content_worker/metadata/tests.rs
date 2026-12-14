@@ -1,10 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use git2::{IndexEntry, Repository, Signature};
+use gix::index::entry::Mode;
 
 use super::{canonical_results, config, metadata, mode_results, supports_object_mode};
 use crate::bridge::content_worker::{Item, Operation, Request};
+use crate::git::test_fixture::TestRepo;
 
 fn item(reference: &str, path: &str) -> Item {
     Item {
@@ -46,28 +47,20 @@ fn canonical_metadata_observes_replacements_stages_and_configuration() {
     }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let repo = Repository::init(&root).unwrap();
+    let repo = TestRepo::init(&root);
     let index_path = if cfg!(windows) { "0foo" } else { "0:foo" };
     fs::write(root.join(index_path), b"index colon").unwrap();
     fs::write(root.join("file[1]"), b"old").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new(index_path)).unwrap();
-    index.add_path(Path::new("file[1]")).unwrap();
-    index.write().unwrap();
-    let original = index.get_path(Path::new("file[1]"), 0).unwrap();
-    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-    let signature = Signature::now("Test", "test@example.invalid").unwrap();
-    let commit = repo
-        .commit(Some("HEAD"), &signature, &signature, "fixture", &tree, &[])
-        .unwrap();
-    drop(tree);
+    repo.stage_paths(&[index_path, "file[1]"]);
+    let original_id = repo.index_entry_oid("file[1]", 0).unwrap();
+    let commit = repo.commit_index("fixture");
 
-    let replacement = repo.blob(b"replacement bytes").unwrap();
+    let replacement = repo.write_blob(b"replacement bytes");
     run_git(
         &root,
         &[
             "replace",
-            &original.id.to_string(),
+            &original_id.to_string(),
             &replacement.to_string(),
         ],
     );
@@ -86,7 +79,7 @@ fn canonical_metadata_observes_replacements_stages_and_configuration() {
     }
     assert_eq!(
         first["results"][0]["metadata"]["oid"],
-        original.id.to_string()
+        original_id.to_string()
     );
     assert_eq!(first["results"][0]["metadata"]["size"], 17);
     assert_eq!(
@@ -97,7 +90,7 @@ fn canonical_metadata_observes_replacements_stages_and_configuration() {
     assert_eq!(first["results"][2]["error"]["code"], "content_not_found");
     assert_eq!(first["results"][3]["error"]["code"], "content_not_found");
     let absent = "0".repeat(40);
-    let blob = original.id.to_string();
+    let blob = original_id.to_string();
     let mixed = metadata(
         &request(&root),
         &[
@@ -111,15 +104,9 @@ fn canonical_metadata_observes_replacements_stages_and_configuration() {
     assert_eq!(mixed["results"][1]["error"]["code"], "unsupported_content");
     assert_eq!(mixed["results"][2]["metadata"]["size"], 17);
 
-    index.remove_path(Path::new("file[1]")).unwrap();
-    let conflict_oid = repo.blob(b"ours contents").unwrap();
-    let mut conflict = IndexEntry {
-        id: conflict_oid,
-        ..original
-    };
-    conflict.flags = (conflict.flags & !(3 << 12)) | (2 << 12);
-    index.add(&conflict).unwrap();
-    index.write().unwrap();
+    repo.remove_from_index("file[1]");
+    let conflict_oid = repo.write_blob(b"ours contents");
+    repo.stage_entry("file[1]", Mode::FILE, conflict_oid, 2);
     let staged = metadata(
         &request(&root),
         &[item(":2", "file[1]"), item(":0", "file[1]")],
@@ -130,25 +117,24 @@ fn canonical_metadata_observes_replacements_stages_and_configuration() {
 
     let config_file = root.join("included.conf");
     fs::write(&config_file, "[diff \"custom\"]\ntextconv = first\n").unwrap();
-    repo.config()
-        .unwrap()
-        .set_str(
-            "include.path",
-            crate::repo_id::boundary_path(&config_file)
-                .to_str()
-                .unwrap(),
-        )
-        .unwrap();
+    repo.set_config(
+        "include",
+        None,
+        "path",
+        crate::repo_id::boundary_path(&config_file)
+            .to_str()
+            .unwrap(),
+    );
     let configured = metadata(&request(&root), &items).unwrap();
     assert_eq!(configured["volatile"], true);
     assert_ne!(first["config"], configured["config"]);
     fs::write(&config_file, "[diff \"custom\"]\ntextconv = second\n").unwrap();
     let changed = metadata(&request(&root), &items).unwrap();
     assert_ne!(configured["config"], changed["config"]);
-    let next = repo.blob(b"replacement again").unwrap();
+    let next = repo.write_blob(b"replacement again");
     run_git(
         &root,
-        &["replace", "-f", &original.id.to_string(), &next.to_string()],
+        &["replace", "-f", &original_id.to_string(), &next.to_string()],
     );
     let replaced = metadata(&request(&root), &items).unwrap();
     assert_ne!(changed["replacements"], replaced["replacements"]);
@@ -161,7 +147,7 @@ fn unborn_head_and_missing_index_paths_are_reported_individually() {
     }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    Repository::init(&root).unwrap();
+    TestRepo::init(&root);
     let result = metadata(
         &request(&root),
         &[item("HEAD", "missing"), item(":0", "missing")],
@@ -244,18 +230,17 @@ fn configuration_fingerprint_tracks_canonical_git_configuration() {
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let repo = Repository::init(&root).unwrap();
+    let repo = TestRepo::init(&root);
     let included = root.join("included.conf");
     let global = root.join("global.conf");
     fs::write(&included, "").unwrap();
     fs::write(&global, "").unwrap();
-    repo.config()
-        .unwrap()
-        .set_str(
-            "include.path",
-            crate::repo_id::boundary_path(&included).to_str().unwrap(),
-        )
-        .unwrap();
+    repo.set_config(
+        "include",
+        None,
+        "path",
+        crate::repo_id::boundary_path(&included).to_str().unwrap(),
+    );
     for mode in ["normal", "environment"] {
         fs::write(&included, "").unwrap();
         fs::write(&global, "").unwrap();
@@ -301,13 +286,11 @@ fn custom_replacement_namespace_updates_sizes_and_fingerprint() {
     }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let repo = Repository::init(&root).unwrap();
+    let repo = TestRepo::init(&root);
     fs::write(root.join("file"), b"old").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("file")).unwrap();
-    index.write().unwrap();
-    let original = index.get_path(Path::new("file"), 0).unwrap().id;
-    let replacement = repo.blob(b"custom replacement").unwrap();
+    repo.stage_path(Path::new("file"));
+    let original = repo.index_entry_oid("file", 0).unwrap();
+    let replacement = repo.write_blob(b"custom replacement");
     let before = metadata(&request(&root), &[item(":0", "file")]).unwrap();
     run_git(
         &root,
@@ -331,11 +314,9 @@ fn newline_in_missing_path_does_not_corrupt_batch_results() {
     }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let repo = Repository::init(&root).unwrap();
+    let repo = TestRepo::init(&root);
     fs::write(root.join("line\nbreak"), b"text").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("line\nbreak")).unwrap();
-    index.write().unwrap();
+    repo.stage_path(Path::new("line\nbreak"));
     let result = metadata(
         &request(&root),
         &[item(":0", "missing\nname"), item(":0", "line\nbreak")],
@@ -352,15 +333,13 @@ fn missing_index_blob_is_not_reported_as_an_absent_path() {
     }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let repo = Repository::init(&root).unwrap();
+    let repo = TestRepo::init(&root);
     if !supports_object_mode(&request(&root)).unwrap() {
         return;
     }
     fs::write(root.join("file"), b"unpacked object").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("file")).unwrap();
-    index.write().unwrap();
-    let object = index.get_path(Path::new("file"), 0).unwrap().id.to_string();
+    repo.stage_path(Path::new("file"));
+    let object = repo.index_entry_oid("file", 0).unwrap().to_string();
     fs::remove_file(
         root.join(".git/objects")
             .join(&object[..2])
@@ -383,6 +362,9 @@ fn missing_index_blob_is_not_reported_as_an_absent_path() {
 #[test]
 fn old_git_capability_uses_canonical_path_but_other_errors_surface() {
     use std::os::unix::fs::PermissionsExt;
+    use std::str::FromStr;
+
+    use crate::git::ObjectId;
     if !crate::git::git_test_available() {
         return;
     }
@@ -402,30 +384,16 @@ fn old_git_capability_uses_canonical_path_but_other_errors_surface() {
     }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let repo = Repository::init(&root).unwrap();
+    let repo = TestRepo::init(&root);
     fs::write(root.join("file"), b"contents").unwrap();
     let unusual = "line\n:0[?]*";
     fs::write(root.join(unusual), b"newline index").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("file")).unwrap();
-    index.add_path(Path::new(unusual)).unwrap();
-    let template = index.get_path(Path::new("file"), 0).unwrap();
-    let gitlink = IndexEntry {
-        id: git2::Oid::from_str("1111111111111111111111111111111111111111").unwrap(),
-        mode: 0o160000,
-        flags: 7,
-        path: b"gitlink".to_vec(),
-        ..template
-    };
-    index.add(&gitlink).unwrap();
-    index.write().unwrap();
-    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-    let signature = Signature::now("Test", "test@example.invalid").unwrap();
-    let commit = repo
-        .commit(Some("HEAD"), &signature, &signature, "fixture", &tree, &[])
-        .unwrap();
-    let original = index.get_path(Path::new(unusual), 0).unwrap().id;
-    let replacement = repo.blob(b"replacement newline contents").unwrap();
+    repo.stage_paths(&["file", unusual]);
+    let gitlink_oid = ObjectId::from_str("1111111111111111111111111111111111111111").unwrap();
+    repo.stage_entry("gitlink", Mode::COMMIT, gitlink_oid, 0);
+    let commit = repo.commit_index("fixture");
+    let original = repo.index_entry_oid(unusual, 0).unwrap();
+    let replacement = repo.write_blob(b"replacement newline contents");
     run_git(
         &root,
         &["replace", &original.to_string(), &replacement.to_string()],
@@ -459,16 +427,9 @@ fn old_git_capability_uses_canonical_path_but_other_errors_surface() {
     assert_eq!(result["results"][5]["error"]["code"], "content_not_found");
     assert_eq!(result["results"][6]["error"]["code"], "unsupported_content");
     assert_eq!(result["results"][7]["error"]["code"], "unsupported_content");
-    let template = index.get_path(Path::new(unusual), 0).unwrap();
-    index.remove_path(Path::new(unusual)).unwrap();
-    let conflict_oid = repo.blob(b"conflict stage contents").unwrap();
-    let mut conflict = IndexEntry {
-        id: conflict_oid,
-        ..template
-    };
-    conflict.flags = (conflict.flags & !(3 << 12)) | (2 << 12);
-    index.add(&conflict).unwrap();
-    index.write().unwrap();
+    repo.remove_from_index(unusual);
+    let conflict_oid = repo.write_blob(b"conflict stage contents");
+    repo.stage_entry(unusual, Mode::FILE, conflict_oid, 2);
     let stages = metadata(
         &req,
         &[
@@ -485,7 +446,7 @@ fn old_git_capability_uses_canonical_path_but_other_errors_surface() {
     assert_eq!(stages["results"][0]["metadata"]["size"], 23);
     assert_eq!(stages["results"][1]["error"]["code"], "content_not_found");
     assert_eq!(stages["results"][2]["error"]["code"], "content_not_found");
-    let missing_blob = index.get_path(Path::new("file"), 0).unwrap().id.to_string();
+    let missing_blob = repo.index_entry_oid("file", 0).unwrap().to_string();
     fs::remove_file(
         root.join(".git/objects")
             .join(&missing_blob[..2])
@@ -513,7 +474,7 @@ fn fast_metadata_reads_sparse_and_split_indexes() {
     }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let repo = Repository::init(&root).unwrap();
+    let repo = TestRepo::init(&root);
     if !supports_object_mode(&request(&root)).unwrap() {
         return;
     }
@@ -521,15 +482,8 @@ fn fast_metadata_reads_sparse_and_split_indexes() {
         fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
         fs::write(root.join(file), file.as_bytes()).unwrap();
     }
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("keep/a")).unwrap();
-    index.add_path(Path::new("skip/deep/file")).unwrap();
-    index.write().unwrap();
-    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-    let signature = Signature::now("Test", "test@example.invalid").unwrap();
-    repo.commit(Some("HEAD"), &signature, &signature, "fixture", &tree, &[])
-        .unwrap();
-    drop(tree);
+    repo.stage_paths(&["keep/a", "skip/deep/file"]);
+    repo.commit_index("fixture");
     let items = [
         item(":0", "keep/a"),
         item(":0", "skip/deep/file"),
@@ -559,35 +513,12 @@ fn fast_head_tracks_new_commits_while_pinned_commit_stays_fixed() {
     }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let repo = Repository::init(&root).unwrap();
+    let repo = TestRepo::init(&root);
     if !supports_object_mode(&request(&root)).unwrap() {
         return;
     }
-    fs::write(root.join("file"), b"first").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("file")).unwrap();
-    index.write().unwrap();
-    let signature = Signature::now("Test", "test@example.invalid").unwrap();
-    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-    let first = repo
-        .commit(Some("HEAD"), &signature, &signature, "first", &tree, &[])
-        .unwrap();
-    drop(tree);
-    fs::write(root.join("file"), b"second commit").unwrap();
-    index.add_path(Path::new("file")).unwrap();
-    index.write().unwrap();
-    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-    let parent = repo.find_commit(first).unwrap();
-    let second = repo
-        .commit(
-            Some("HEAD"),
-            &signature,
-            &signature,
-            "second",
-            &tree,
-            &[&parent],
-        )
-        .unwrap();
+    let first = repo.commit_file("file", b"first", "first");
+    let second = repo.commit_file("file", b"second commit", "second");
     let items = [item("HEAD", "file"), item(&first.to_string(), "file")];
     let values = mode_results(&request(&root), &items).unwrap();
     assert_eq!(values[0]["metadata"]["head_oid"], second.to_string());

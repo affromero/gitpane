@@ -483,40 +483,47 @@ pub(super) fn plan(
     for path in &paths {
         validate_path(path)?;
     }
-    let repo = git2::Repository::open(repo_path).map_err(error)?;
+    let repo = crate::git::open_gix(repo_path).map_err(error)?;
     let mut hash = Sha256::new();
     update(&mut hash, b"gitpane-file-identity-v1");
     update(&mut hash, repo_path.as_os_str().as_encoded_bytes());
     update(&mut hash, operation_name.as_bytes());
-    let head_ref = repo.find_reference("HEAD").map_err(error)?;
+    let head = crate::git::head::read_head_gix(&repo).map_err(error)?;
     update(
         &mut hash,
-        head_ref
-            .symbolic_target()
-            .map_err(error)?
-            .unwrap_or("detached")
-            .as_bytes(),
+        head.symbolic_target_bytes().unwrap_or(b"detached"),
     );
-    match crate::git::resolve_head(&repo).map_err(error)? {
-        Some(head) => {
-            let oid = head.target().ok_or_else(|| error("HEAD has no commit"))?;
-            update(&mut hash, oid.as_bytes());
-        }
+    match head.target_oid() {
+        Some(oid) => update(&mut hash, oid.as_bytes()),
         None => update(&mut hash, b"unborn"),
     }
-    let status = crate::git::status_file(&repo, selected).map_err(error)?;
+    let status = crate::git::head::status_file_gix(&repo, selected).map_err(error)?;
     update(&mut hash, &status.bits().to_be_bytes());
-    let index = repo.index().map_err(error)?;
+    let index = crate::git::open_index_or_empty(&repo).map_err(error)?;
+    let stages = [
+        gix::index::entry::Stage::Unconflicted,
+        gix::index::entry::Stage::Base,
+        gix::index::entry::Stage::Ours,
+        gix::index::entry::Stage::Theirs,
+    ];
     for path in paths {
-        update(&mut hash, path.as_os_str().as_encoded_bytes());
-        for stage in 0..=3 {
-            match index.get_path(&path, stage) {
+        let raw_path = path.as_os_str().as_encoded_bytes();
+        update(&mut hash, raw_path);
+        let key: Vec<u8> = if cfg!(windows) {
+            raw_path
+                .iter()
+                .map(|&b| if b == b'\\' { b'/' } else { b })
+                .collect()
+        } else {
+            raw_path.to_vec()
+        };
+        for stage in stages {
+            match index.entry_by_path_and_stage(key.as_slice().into(), stage) {
                 Some(entry) => {
                     update(&mut hash, b"index");
-                    update(&mut hash, &entry.mode.to_be_bytes());
+                    update(&mut hash, &entry.mode.bits().to_be_bytes());
                     update(&mut hash, entry.id.as_bytes());
-                    update(&mut hash, &entry.flags.to_be_bytes());
-                    update(&mut hash, &entry.flags_extended.to_be_bytes());
+                    update(&mut hash, &entry.flags.bits().to_be_bytes());
                 }
                 None => update(&mut hash, b"no-index-entry"),
             }
@@ -529,21 +536,12 @@ pub(super) fn plan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use git2::{Repository, Signature};
+    use crate::git::test_fixture::TestRepo;
 
-    fn fixture() -> (tempfile::TempDir, Repository) {
+    fn fixture() -> (tempfile::TempDir, TestRepo) {
         let dir = tempfile::tempdir().unwrap();
-        let repo = Repository::init(dir.path()).unwrap();
-        fs::write(dir.path().join("file"), b"original").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("file")).unwrap();
-        index.write().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let signature = Signature::now("Test", "test@example.com").unwrap();
-        repo.commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-            .unwrap();
-        drop(tree);
+        let repo = TestRepo::init(dir.path());
+        repo.commit_file("file", b"original", "initial");
         (dir, repo)
     }
 
@@ -592,15 +590,11 @@ mod tests {
         fs::write(&path, b"changed2").unwrap();
         let second = identity(dir.path(), "file", FileOperation::Discard);
         assert_ne!(first, second);
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("file")).unwrap();
-        index.write().unwrap();
+        repo.stage_path(Path::new("file"));
         fs::write(&path, b"changed3").unwrap();
         let staged = identity(dir.path(), "file", FileOperation::Discard);
-        let mut entry = index.get_path(Path::new("file"), 0).unwrap();
-        entry.id = repo.blob(b"different staged content").unwrap();
-        index.add(&entry).unwrap();
-        index.write().unwrap();
+        let blob_id = repo.write_blob(b"different staged content");
+        repo.stage_entry("file", gix::index::entry::Mode::FILE, blob_id, 0);
         assert_ne!(staged, identity(dir.path(), "file", FileOperation::Discard));
     }
 
@@ -609,18 +603,9 @@ mod tests {
         let (dir, repo) = fixture();
         fs::write(dir.path().join("file"), b"dirty").unwrap();
         let before = identity(dir.path(), "file", FileOperation::Discard);
-        let head = repo.head().unwrap().peel_to_commit().unwrap();
-        let tree = head.tree().unwrap();
-        let signature = Signature::now("Test", "test@example.com").unwrap();
-        repo.commit(
-            Some("HEAD"),
-            &signature,
-            &signature,
-            "another",
-            &tree,
-            &[&head],
-        )
-        .unwrap();
+        let head = repo.head_oid().unwrap();
+        let tree = repo.head_tree_id().unwrap();
+        repo.commit_tree(Some("HEAD"), "another", tree, &[head]);
         assert_ne!(before, identity(dir.path(), "file", FileOperation::Discard));
     }
 
@@ -717,17 +702,15 @@ mod tests {
     #[test]
     fn placeholder_head_produces_distinct_file_identity_token() {
         let dir = tempfile::TempDir::new().unwrap();
-        let repo = git2::Repository::init(dir.path()).unwrap();
+        let repo = TestRepo::init(dir.path());
         fs::write(dir.path().join("file"), "staged\n").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("file")).unwrap();
-        index.write().unwrap();
+        repo.stage_path(Path::new("file"));
 
-        fs::write(repo.path().join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+        repo.set_head_symbolic("refs/heads/.invalid");
         let placeholder = identity(dir.path(), "file", FileOperation::Discard);
         assert!(!placeholder.is_empty());
 
-        fs::write(repo.path().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        repo.set_head_symbolic("refs/heads/main");
         let unborn_main = identity(dir.path(), "file", FileOperation::Discard);
         assert_ne!(placeholder, unborn_main);
     }

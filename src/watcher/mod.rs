@@ -15,7 +15,7 @@ pub(crate) struct RepoWatcher {
 }
 
 /// The worktree owns its HEAD/index; refs and packed-refs belong to every
-/// tracked worktree sharing the common directory. Resolve through git2 so
+/// tracked worktree sharing the common directory. Resolve through gix so
 /// gitdir pointer files, symlinks, and bare repositories use the same routing.
 #[derive(Debug)]
 struct RepoMetadata {
@@ -26,11 +26,13 @@ struct RepoMetadata {
 
 impl RepoMetadata {
     fn resolve(owner: &Path) -> Option<Self> {
-        let repo = git2::Repository::open(owner).ok()?;
+        // Share the bounded open cache with the first status poll, which
+        // reads the same repository moments later.
+        let repo = crate::git::open_gix_cached(owner).ok()?;
         Some(Self {
             owner: owner.to_path_buf(),
-            git_dir: repo.path().canonicalize().ok()?,
-            common_dir: repo.commondir().canonicalize().ok()?,
+            git_dir: repo.git_dir().canonicalize().ok()?,
+            common_dir: repo.common_dir().canonicalize().ok()?,
         })
     }
 }
@@ -162,7 +164,7 @@ fn is_excluded_or_noisy_git(changed_path: &Path, exclude_set: &HashSet<String>) 
     }
 
     // Allow key .git/ files that change on commit/pull/checkout, but skip
-    // noisy internals that cause feedback loops with git2.
+    // noisy internals that cause feedback loops with in-process Git reads.
     if changed_path.components().any(|c| c.as_os_str() == ".git") {
         let name = changed_path
             .file_name()

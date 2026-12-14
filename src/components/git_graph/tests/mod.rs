@@ -5,10 +5,11 @@ mod scroll_indicator;
 use super::*;
 use crate::components::Component;
 use crate::config::BranchFilter;
+use crate::git::ObjectId as Oid;
 use crate::git::graph::{BranchLabel, DiffStat, GraphRow, LaneSegment};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use git2::Oid;
 use ratatui::layout::Rect;
+use std::str::FromStr;
 
 pub(crate) fn mock_row(short_id: &str, message: &str, author: &str) -> GraphRow {
     GraphRow {

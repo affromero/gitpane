@@ -114,7 +114,7 @@ class ComparisonGraph {
             page.refs.length !== Math.min(256, page.total - offset) ||
             page.next !== (offset + page.refs.length < page.total ? offset + 256 : null) ||
             page.refs.some(ref => !ref || typeof ref.name !== 'string' || !/^refs\/(heads|remotes|tags)\/.+/.test(ref.name) ||
-              (ref.oid !== null && !/^[a-f0-9]{40}$/.test(ref.oid))) ||
+              (ref.oid !== null && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(ref.oid))) ||
             (snapshot && (snapshot.revision !== page.revision || snapshot.total !== page.total || snapshot.repo_identity !== page.repo_identity))) {
           throw new Error('Gitpane returned an invalid or changed ref list.');
         }

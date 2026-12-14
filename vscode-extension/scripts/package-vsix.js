@@ -79,7 +79,7 @@ function main(args) {
   const targetDir = JSON.parse(metadata).target_directory;
   if (glibc !== undefined) {
     command('cargo', ['zigbuild', '--locked', '--release', '--target', `${target.rust}.${glibc}`], {
-      cwd: repository, stdio: 'inherit', env: { ...process.env, LIBZ_SYS_STATIC: '1' }
+      cwd: repository, stdio: 'inherit'
     });
   } else {
     command('cargo', ['build', '--locked', '--release', '--target', target.rust], {

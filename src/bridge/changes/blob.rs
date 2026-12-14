@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -74,34 +75,34 @@ pub(in crate::bridge) fn valid_path(path: &str) -> bool {
 }
 
 fn object(
-    repo: &git2::Repository,
+    repo: &gix::Repository,
     reference: &str,
-    path: &Path,
-    cached_index: Option<&git2::Index>,
-) -> Result<(git2::Oid, u32, Option<git2::Oid>), BridgeError> {
+    path: &str,
+    cached_index: Option<&gix::index::File>,
+) -> Result<(crate::git::ObjectId, u32, Option<crate::git::ObjectId>), BridgeError> {
+    use gix::bstr::ByteSlice;
+
     if reference == "HEAD" || commit_oid(reference) {
         let commit = if reference == "HEAD" {
-            let head = repo.head().map_err(|error| {
-                if error.code() == git2::ErrorCode::NotFound
-                    || crate::git::is_unborn_head_error(repo, &error)
-                {
-                    content_not_found()
-                } else {
-                    repository_error(error)
-                }
-            })?;
-            head.peel_to_commit().map_err(repository_error)?
+            match crate::git::head::read_head_gix(repo).map_err(repository_error)? {
+                crate::git::head::GixHead::Unborn { .. } => return Err(content_not_found()),
+                crate::git::head::GixHead::Attached { oid, .. }
+                | crate::git::head::GixHead::Detached { oid } => repo
+                    .find_object(oid.to_gix())
+                    .map_err(repository_error)?
+                    .peel_to_commit()
+                    .map_err(repository_error)?,
+            }
         } else {
-            let oid = git2::Oid::from_str(reference)
+            let oid = crate::git::ObjectId::from_str(reference)
                 .map_err(|_| invalid("Invalid Git content reference."))?;
-            let object = repo.find_object(oid, None).map_err(|error| {
-                if error.code() == git2::ErrorCode::NotFound {
-                    content_not_found()
-                } else {
-                    repository_error(error)
-                }
-            })?;
-            object.into_commit().map_err(|_| {
+            let Some(object) = repo
+                .try_find_object(oid.to_gix())
+                .map_err(repository_error)?
+            else {
+                return Err(content_not_found());
+            };
+            object.try_into_commit().map_err(|_| {
                 BridgeError::new(
                     "unsupported_content",
                     "Git content reference is not a commit.",
@@ -109,20 +110,21 @@ fn object(
             })?
         };
         let tree = commit.tree().map_err(repository_error)?;
-        let entry = tree.get_path(path).map_err(|error| {
-            if error.code() == git2::ErrorCode::NotFound {
-                content_not_found()
-            } else {
-                repository_error(error)
-            }
-        })?;
-        return Ok((entry.id(), entry.filemode() as u32, Some(commit.id())));
+        let entry = tree
+            .lookup_entry(path.as_bytes().split(|&b| b == b'/'))
+            .map_err(repository_error)?
+            .ok_or_else(content_not_found)?;
+        return Ok((
+            crate::git::ObjectId::from(entry.oid().to_owned()),
+            u32::from(entry.mode().value()),
+            Some(crate::git::ObjectId::from(commit.id)),
+        ));
     }
     let stage = match reference {
-        "" => 0,
-        ":1" => 1,
-        ":2" => 2,
-        ":3" => 3,
+        "" => gix::index::entry::Stage::Unconflicted,
+        ":1" => gix::index::entry::Stage::Base,
+        ":2" => gix::index::entry::Stage::Ours,
+        ":3" => gix::index::entry::Stage::Theirs,
         _ => return Err(invalid("Invalid Git content reference.")),
     };
     let owned_index;
@@ -132,42 +134,47 @@ fn object(
         owned_index = read_index(repo)?;
         &owned_index
     };
-    let entry = index.get_path(path, stage).ok_or_else(content_not_found)?;
-    if entry.path.as_slice() != path.as_os_str().as_encoded_bytes() {
+    let entry = index
+        .entry_by_path_and_stage(path.as_bytes().as_bstr(), stage)
+        .ok_or_else(content_not_found)?;
+    if entry.path(index).as_bytes() != path.as_bytes() {
         return Err(content_not_found());
     }
-    Ok((entry.id, entry.mode, None))
+    Ok((
+        crate::git::ObjectId::from(entry.id),
+        entry.mode.bits(),
+        None,
+    ))
 }
 
-fn read_index(repo: &git2::Repository) -> Result<git2::Index, BridgeError> {
-    let mut index = repo.index().map_err(repository_error)?;
-    index.read(true).map_err(repository_error)?;
-    Ok(index)
+fn read_index(repo: &gix::Repository) -> Result<gix::index::File, BridgeError> {
+    crate::git::open_index_or_empty(repo).map_err(repository_error)
 }
 
 fn blob_value(
-    repo: &git2::Repository,
-    odb: &git2::Odb<'_>,
+    repo: &gix::Repository,
     reference: &str,
     path: &str,
-    cached_index: Option<&git2::Index>,
+    cached_index: Option<&gix::index::File>,
 ) -> Result<Value, BridgeError> {
-    let (oid, mode, head_oid) = object(repo, reference, Path::new(path), cached_index)?;
+    let (oid, mode, head_oid) = object(repo, reference, path, cached_index)?;
     if !matches!(mode & 0o170000, 0o100000 | 0o120000) {
         return Err(BridgeError::new(
             "unsupported_content",
             "Git content is not a file or symlink.",
         ));
     }
-    let (size, kind) = odb.read_header(oid).map_err(repository_error)?;
-    if kind != git2::ObjectType::Blob {
+    let header = repo.find_header(oid.to_gix()).map_err(repository_error)?;
+    if header.kind() != gix::object::Kind::Blob {
         return Err(BridgeError::new(
             "unsupported_content",
             "Git content is not a blob.",
         ));
     }
-    Ok(json!({"oid": oid.to_string(), "mode": mode, "size": size,
-        "head_oid": head_oid.map(|value| value.to_string())}))
+    Ok(
+        json!({"oid": oid.to_string(), "mode": mode, "size": header.size(),
+        "head_oid": head_oid.map(|value| value.to_string())}),
+    )
 }
 
 pub(in crate::bridge) fn metadata(
@@ -185,8 +192,7 @@ pub(in crate::bridge) fn metadata(
     if identity.fingerprint()? != request.expected_repo_identity {
         return Err(stale());
     }
-    let odb = repo.odb().map_err(repository_error)?;
-    let first = match blob_value(&repo, &odb, &request.reference, &request.path, None) {
+    let first = match blob_value(repo.gix(), &request.reference, &request.path, None) {
         Ok(value) => value,
         Err(error) => {
             // A missing entry must not mask a repository replacement while it was
@@ -201,7 +207,7 @@ pub(in crate::bridge) fn metadata(
         }
     };
     let second =
-        blob_value(&repo, &odb, &request.reference, &request.path, None).map_err(|error| {
+        blob_value(repo.gix(), &request.reference, &request.path, None).map_err(|error| {
             if error.code == "content_not_found" {
                 stale()
             } else {
@@ -219,7 +225,7 @@ pub(in crate::bridge) fn metadata(
 }
 
 fn batch_pass(
-    repo: &git2::Repository,
+    repo: &gix::Repository,
     items: &[BatchItem],
 ) -> Result<Vec<Result<Value, BridgeError>>, BridgeError> {
     let index = if items
@@ -230,7 +236,6 @@ fn batch_pass(
     } else {
         None
     };
-    let odb = repo.odb().map_err(repository_error)?;
     Ok(items
         .iter()
         .map(|item| {
@@ -248,7 +253,7 @@ fn batch_pass(
             } else {
                 None
             };
-            blob_value(repo, &odb, &item.reference, &item.path, item_index)
+            blob_value(repo, &item.reference, &item.path, item_index)
         })
         .collect())
 }
@@ -291,8 +296,8 @@ pub(in crate::bridge) fn metadata_batch(
     if identity.fingerprint()? != request.expected_repo_identity {
         return Err(stale());
     }
-    let first = batch_pass(&repo, &request.items)?;
-    let second = batch_pass(&repo, &request.items)?;
+    let first = batch_pass(repo.gix(), &request.items)?;
+    let second = batch_pass(repo.gix(), &request.items)?;
     let (rechecked_path, rechecked_repo) = scope.repository_open(&request.repo)?;
     if rechecked_path != repo_path
         || RepositoryIdentity::read_opened(&repo_path, &rechecked_repo)? != identity
@@ -312,7 +317,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use git2::{IndexEntry, Repository, Signature};
+    use gix::index::entry::Mode;
     use serde_json::{Value, json};
 
     use super::{
@@ -320,11 +325,12 @@ mod tests {
         metadata_batch,
     };
     use crate::bridge::{changes::RepositoryIdentity, scope::Scope};
+    use crate::git::test_fixture::TestRepo;
 
-    fn fixture() -> (tempfile::TempDir, PathBuf, Repository) {
+    fn fixture() -> (tempfile::TempDir, PathBuf, TestRepo) {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
-        let repo = Repository::init(&root).unwrap();
+        let repo = TestRepo::init(&root);
         fs::create_dir(root.join("docs")).unwrap();
         for (path, contents) in [
             ("docs/file[1].txt", b"exact\0binary".as_slice()),
@@ -332,16 +338,8 @@ mod tests {
         ] {
             fs::write(root.join(path), contents).unwrap();
         }
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("docs/file[1].txt")).unwrap();
-        index.add_path(Path::new("docs/file1.txt")).unwrap();
-        index.write().unwrap();
-        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-        let signature = Signature::now("Test", "test@example.invalid").unwrap();
-        repo.commit(Some("HEAD"), &signature, &signature, "fixture", &tree, &[])
-            .unwrap();
-        drop(tree);
-        drop(index);
+        repo.stage_paths(&["docs/file[1].txt", "docs/file1.txt"]);
+        repo.commit_index("fixture");
         (directory, root, repo)
     }
 
@@ -378,13 +376,8 @@ mod tests {
     fn exact_head_and_index_paths_resolve_despite_a_blocking_file() {
         let (_directory, root, repo) = fixture();
         let scope = Scope::new(vec![root.clone()]).unwrap();
-        let head_oid = repo.head().unwrap().target().unwrap();
-        let exact_oid = repo
-            .index()
-            .unwrap()
-            .get_path(Path::new("docs/file[1].txt"), 0)
-            .unwrap()
-            .id;
+        let head_oid = repo.head_oid().unwrap();
+        let exact_oid = repo.index_entry_oid("docs/file[1].txt", 0).unwrap();
         fs::remove_dir_all(root.join("docs")).unwrap();
         fs::write(root.join("docs"), "blocking file").unwrap();
         for reference in ["HEAD", ""] {
@@ -407,28 +400,19 @@ mod tests {
     fn metadata_tracks_staged_contents_and_exact_conflict_stage() {
         let (_directory, root, repo) = fixture();
         let scope = Scope::new(vec![root.clone()]).unwrap();
-        let path = Path::new("docs/file[1].txt");
-        let mut index = repo.index().unwrap();
-        let template = index.get_path(path, 0).unwrap();
-        let staged = repo.blob(b"new staged contents").unwrap();
-        let mut changed = IndexEntry {
-            id: staged,
-            ..template
-        };
-        index.add(&changed).unwrap();
-        index.write().unwrap();
-        let value = metadata(&scope, request(&root, "", "docs/file[1].txt")).unwrap();
+        let path = "docs/file[1].txt";
+        let staged = repo.write_blob(b"new staged contents");
+        repo.stage_entry(path, Mode::FILE, staged, 0);
+        let value = metadata(&scope, request(&root, "", path)).unwrap();
         assert_eq!(value["oid"], staged.to_string());
         assert_eq!(value["size"], 19);
         assert!(value["head_oid"].is_null());
 
-        index.remove_path(path).unwrap();
+        repo.remove_from_index(path);
         for (stage, contents) in [(1, b"base".as_slice()), (3, b"theirs".as_slice())] {
-            changed.id = repo.blob(contents).unwrap();
-            changed.flags = (changed.flags & !(3 << 12)) | (stage << 12);
-            index.add(&changed).unwrap();
+            let oid = repo.write_blob(contents);
+            repo.stage_entry(path, Mode::FILE, oid, stage);
         }
-        index.write().unwrap();
         assert_eq!(
             metadata(&scope, request(&root, ":1", "docs/file[1].txt")).unwrap()["size"],
             4
@@ -451,7 +435,7 @@ mod tests {
     fn batch_returns_ordered_exact_metadata_and_individual_errors() {
         let (_directory, root, repo) = fixture();
         let scope = Scope::new(vec![root.clone()]).unwrap();
-        let commit = repo.head().unwrap().target().unwrap().to_string();
+        let commit = repo.head_oid().unwrap().to_string();
         let output = metadata_batch(
             &scope,
             batch(
@@ -526,16 +510,12 @@ mod tests {
     fn batch_reads_exact_conflict_stages_without_aliasing_missing_sides() {
         let (_directory, root, repo) = fixture();
         let scope = Scope::new(vec![root.clone()]).unwrap();
-        let path = Path::new("docs/file[1].txt");
-        let mut index = repo.index().unwrap();
-        let mut entry = index.get_path(path, 0).unwrap();
-        index.remove_path(path).unwrap();
+        let path = "docs/file[1].txt";
+        repo.remove_from_index(path);
         for (stage, contents) in [(1, b"base".as_slice()), (3, b"theirs".as_slice())] {
-            entry.id = repo.blob(contents).unwrap();
-            entry.flags = (entry.flags & !(3 << 12)) | (stage << 12);
-            index.add(&entry).unwrap();
+            let oid = repo.write_blob(contents);
+            repo.stage_entry(path, Mode::FILE, oid, stage);
         }
-        index.write().unwrap();
         let output = metadata_batch(
             &scope,
             batch(
@@ -577,26 +557,10 @@ mod tests {
     fn immutable_commit_content_survives_head_changes() {
         let (_directory, root, repo) = fixture();
         let scope = Scope::new(vec![root.clone()]).unwrap();
-        let original = repo.head().unwrap().peel_to_commit().unwrap();
-        let original_oid = original.id().to_string();
+        let original_oid = repo.head_oid().unwrap().to_string();
         let old = metadata(&scope, request(&root, &original_oid, "docs/file[1].txt")).unwrap();
 
-        fs::write(root.join("docs/file[1].txt"), b"new commit").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("docs/file[1].txt")).unwrap();
-        index.write().unwrap();
-        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-        let signature = Signature::now("Test", "test@example.invalid").unwrap();
-        let next = repo
-            .commit(
-                Some("HEAD"),
-                &signature,
-                &signature,
-                "next",
-                &tree,
-                &[&original],
-            )
-            .unwrap();
+        let next = repo.commit_file("docs/file[1].txt", b"new commit", "next");
 
         let fixed = metadata(&scope, request(&root, &original_oid, "docs/file[1].txt")).unwrap();
         let head = metadata(&scope, request(&root, "HEAD", "docs/file[1].txt")).unwrap();
@@ -616,15 +580,12 @@ mod tests {
             "content_not_found"
         );
         fs::write(root.join(path), b"new content").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new(path)).unwrap();
-        index.write().unwrap();
+        repo.stage_path(Path::new(path));
         assert_eq!(
             metadata(&scope, request(&root, "", path)).unwrap()["size"],
             11
         );
-        index.remove_path(Path::new(path)).unwrap();
-        index.write().unwrap();
+        repo.remove_from_index(path);
         assert_eq!(
             metadata(&scope, request(&root, "", path)).unwrap_err().code,
             "content_not_found"
@@ -646,7 +607,7 @@ mod tests {
                 .code,
             "content_not_found"
         );
-        let blob = repo.blob(b"not a commit").unwrap().to_string();
+        let blob = repo.write_blob(b"not a commit").to_string();
         assert_eq!(
             metadata(&scope, request(&root, &blob, "docs/file1.txt"))
                 .unwrap_err()
@@ -670,7 +631,7 @@ mod tests {
 
         let unborn_dir = tempfile::tempdir().unwrap();
         let unborn = unborn_dir.path().canonicalize().unwrap();
-        Repository::init(&unborn).unwrap();
+        TestRepo::init(&unborn);
         let unborn_scope = Scope::new(vec![unborn.clone()]).unwrap();
         for reference in ["HEAD", "", ":2"] {
             assert_eq!(
@@ -733,9 +694,7 @@ mod tests {
         );
         let large = vec![0xff; 2 * 1024 * 1024];
         fs::write(root.join("large"), &large).unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("large")).unwrap();
-        index.write().unwrap();
+        repo.stage_path(Path::new("large"));
         assert_eq!(
             metadata(&scope, request(&root, "", "large")).unwrap()["size"],
             large.len()
@@ -745,10 +704,7 @@ mod tests {
     #[test]
     fn refuses_case_insensitive_index_aliases() {
         let (_directory, root, repo) = fixture();
-        repo.config()
-            .unwrap()
-            .set_bool("core.ignorecase", true)
-            .unwrap();
+        repo.set_config_bool("core", None, "ignorecase", true);
         let scope = Scope::new(vec![root.clone()]).unwrap();
         assert_eq!(
             metadata(&scope, request(&root, "", "docs/FILE1.txt"))
@@ -762,14 +718,14 @@ mod tests {
     fn placeholder_head_reports_content_not_found_for_head_blobs() {
         let (_directory, root, repo) = fixture();
         let scope = Scope::new(vec![root.clone()]).unwrap();
-        fs::write(repo.path().join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+        repo.set_head_symbolic("refs/heads/.invalid");
         assert_eq!(
             metadata(&scope, request(&root, "HEAD", "docs/file1.txt"))
                 .unwrap_err()
                 .code,
             "content_not_found"
         );
-        fs::write(repo.path().join("HEAD"), "ref: refs/heads/..bad\n").unwrap();
+        repo.set_head_symbolic("refs/heads/..bad");
         assert_eq!(
             metadata(&scope, request(&root, "HEAD", "docs/file1.txt"))
                 .unwrap_err()

@@ -297,7 +297,7 @@ async fn watcher_refresh_does_not_clear_active_mutating_git_op() {
     let _count = GIT_OP_COUNT.lock().await;
     let tmp = tempfile::TempDir::new().unwrap();
     let repo_dir = tmp.path().join("alpha");
-    git2::Repository::init(&repo_dir).unwrap();
+    crate::git::test_fixture::TestRepo::init(&repo_dir);
     let repo_path = repo_dir.canonicalize().unwrap();
     let config = Config {
         root_dirs: vec![tmp.path().to_path_buf()],

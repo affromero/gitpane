@@ -1,5 +1,6 @@
 use super::super::*;
 use super::test_support::*;
+use crate::git::test_fixture::TestRepo;
 use std::{fs, path::Path};
 use tempfile::TempDir;
 
@@ -15,21 +16,8 @@ fn test_clean_repo_reports_no_changes() {
 fn test_modified_file_detected() {
     let (tmp, repo) = init_temp_repo();
 
-    // Add and commit a file
-    let file_path = tmp.path().join("test.txt");
-    fs::write(&file_path, "hello").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("test.txt")).unwrap();
-    index.write().unwrap();
-    let tree_id = index.write_tree().unwrap();
-    let tree = repo.find_tree(tree_id).unwrap();
-    let head = repo.head().unwrap().peel_to_commit().unwrap();
-    let sig = git2::Signature::now("Test", "test@test.com").unwrap();
-    repo.commit(Some("HEAD"), &sig, &sig, "Add file", &tree, &[&head])
-        .unwrap();
-
-    // Modify it
-    fs::write(&file_path, "world").unwrap();
+    repo.commit_file("test.txt", "hello", "Add file");
+    fs::write(tmp.path().join("test.txt"), "world").unwrap();
 
     let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
     assert!(status.is_dirty);
@@ -76,32 +64,30 @@ fn test_status_queries_keep_untracked_dirs_compact() {
 #[test]
 fn test_default_branch_name_resolves_origin_main() {
     let (_tmp, repo) = init_temp_repo();
-    let oid = repo.head().unwrap().target().unwrap();
-    repo.reference("refs/remotes/origin/main", oid, true, "test")
-        .unwrap();
-    assert_eq!(default_branch_name(&repo).as_deref(), Some("origin/main"));
+    let oid = repo.head_oid().unwrap();
+    repo.set_ref("refs/remotes/origin/main", oid);
+    assert_eq!(
+        default_branch_name_at_path(repo.workdir()).as_deref(),
+        Some("origin/main")
+    );
 }
 
 #[test]
 fn test_default_branch_name_follows_symbolic_head() {
     let (_tmp, repo) = init_temp_repo();
-    let oid = repo.head().unwrap().target().unwrap();
-    repo.reference("refs/remotes/origin/master", oid, true, "test")
-        .unwrap();
-    repo.reference_symbolic(
-        "refs/remotes/origin/HEAD",
-        "refs/remotes/origin/master",
-        true,
-        "test",
-    )
-    .unwrap();
-    assert_eq!(default_branch_name(&repo).as_deref(), Some("origin/master"));
+    let oid = repo.head_oid().unwrap();
+    repo.set_ref("refs/remotes/origin/master", oid);
+    repo.set_symbolic_ref("refs/remotes/origin/HEAD", "refs/remotes/origin/master");
+    assert_eq!(
+        default_branch_name_at_path(repo.workdir()).as_deref(),
+        Some("origin/master")
+    );
 }
 
 #[test]
 fn test_default_branch_name_none_without_remote() {
     let (_tmp, repo) = init_temp_repo();
-    assert_eq!(default_branch_name(&repo), None);
+    assert_eq!(default_branch_name_at_path(repo.workdir()), None);
 }
 
 #[test]
@@ -114,15 +100,12 @@ fn test_worktree_info_empty_for_plain_repo() {
 #[test]
 fn test_worktree_info_reflects_linked_worktrees() {
     let (tmp, repo) = init_temp_repo();
-    let head = repo.head().unwrap().peel_to_commit().unwrap();
-    let branch = repo.branch("wt-branch", &head, false).unwrap();
-    let reference = branch.into_reference();
-    let mut opts = git2::WorktreeAddOptions::new();
-    opts.reference(Some(&reference));
+    let head = repo.head_oid().unwrap();
+    repo.create_branch("wt-branch", head);
 
     let wt_tmp = TempDir::new().unwrap();
     let wt_dir = wt_tmp.path().join("wt1");
-    repo.worktree("wt1", &wt_dir, Some(&opts)).unwrap();
+    repo.add_worktree("wt1", &wt_dir, Some("refs/heads/wt-branch"));
 
     let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
     assert_eq!(status.worktree_info.len(), 1);
@@ -137,37 +120,26 @@ fn test_worktree_info_reflects_linked_worktrees() {
 #[test]
 fn linked_worktree_reports_base_and_default_lag_separately_from_upstream() {
     let (tmp, repo) = init_temp_repo();
-    let head = repo.head().unwrap().peel_to_commit().unwrap();
-    repo.remote("origin", "unused").unwrap();
+    let head = repo.head_oid().unwrap();
+    repo.add_remote("origin", "unused");
     for name in ["main", "topic"] {
-        repo.reference(
-            &format!("refs/remotes/origin/{name}"),
-            head.id(),
-            false,
-            "base",
-        )
-        .unwrap();
+        repo.set_ref(&format!("refs/remotes/origin/{name}"), head);
     }
     let wt_tmp = TempDir::new().unwrap();
     for (name, upstream) in [
-        ("topic", Some("origin/topic")),
+        ("topic", Some("refs/heads/topic")),
         ("untracked", None),
-        ("tracks-main", Some("origin/main")),
+        ("tracks-main", Some("refs/heads/main")),
         ("detached", None),
     ] {
-        let mut branch = repo.branch(name, &head, false).unwrap();
-        if let Some(upstream) = upstream {
-            branch.set_upstream(Some(upstream)).unwrap();
+        repo.create_branch(name, head);
+        if let Some(merge_ref) = upstream {
+            repo.set_branch_upstream(name, "origin", merge_ref);
         }
-        let mut opts = git2::WorktreeAddOptions::new();
-        opts.reference(Some(branch.get()));
         let path = wt_tmp.path().join(name);
-        repo.worktree(name, &path, Some(&opts)).unwrap();
+        let wt = repo.add_worktree(name, &path, Some(&format!("refs/heads/{name}")));
         if name == "detached" {
-            Repository::open(path)
-                .unwrap()
-                .set_head_detached(head.id())
-                .unwrap();
+            wt.set_head_detached(head);
         }
     }
     let cfg = SubmoduleConfig::default();
@@ -179,34 +151,16 @@ fn linked_worktree_reports_base_and_default_lag_separately_from_upstream() {
             .all(|worktree| worktree.default_branch_lag.is_none())
     );
 
-    let sig = git2::Signature::now("Test", "test@example.com").unwrap();
-    let advanced = repo
-        .commit(
-            None,
-            &sig,
-            &sig,
-            "merged work",
-            &head.tree().unwrap(),
-            &[&head],
-        )
-        .unwrap();
-    repo.reference(
-        "refs/remotes/origin/development/project",
-        advanced,
-        true,
-        "push",
-    )
-    .unwrap();
-    let mut config = repo.config().unwrap();
+    let head_tree = repo.head_tree_id().unwrap();
+    let advanced = repo.commit_tree(None, "merged work", head_tree, &[head]);
+    repo.set_ref("refs/remotes/origin/development/project", advanced);
     for (name, base) in [
         ("topic", "refs/remotes/origin/development/project"),
         ("untracked", "refs/remotes/origin/main"),
         ("tracks-main", "refs/remotes/origin/missing"),
         ("detached", "refs/remotes/origin/development/project"),
     ] {
-        config
-            .set_str(&format!("branch.{name}.gitpaneBase"), base)
-            .unwrap();
+        repo.set_config("branch", Some(name), "gitpaneBase", base);
     }
 
     let status = query_status(tmp.path(), &cfg).unwrap();
@@ -222,8 +176,7 @@ fn linked_worktree_reports_base_and_default_lag_separately_from_upstream() {
     assert!(topic.default_branch_lag.is_none());
     assert_eq!(topic.behind, 0);
 
-    repo.reference("refs/remotes/origin/main", advanced, true, "push")
-        .unwrap();
+    repo.set_ref("refs/remotes/origin/main", advanced);
     let status = query_status(tmp.path(), &cfg).unwrap();
     assert!(status.default_branch_lag.is_none());
     for worktree in status.worktree_info {
@@ -254,15 +207,12 @@ fn linked_worktree_reports_base_and_default_lag_separately_from_upstream() {
 #[test]
 fn test_worktree_info_reflects_dirty_linked_worktree() {
     let (tmp, repo) = init_temp_repo();
-    let head = repo.head().unwrap().peel_to_commit().unwrap();
-    let branch = repo.branch("wt-dirty", &head, false).unwrap();
-    let reference = branch.into_reference();
-    let mut opts = git2::WorktreeAddOptions::new();
-    opts.reference(Some(&reference));
+    let head = repo.head_oid().unwrap();
+    repo.create_branch("wt-dirty", head);
 
     let wt_tmp = TempDir::new().unwrap();
     let wt_dir = wt_tmp.path().join("wt-dirty");
-    repo.worktree("wt-dirty", &wt_dir, Some(&opts)).unwrap();
+    repo.add_worktree("wt-dirty", &wt_dir, Some("refs/heads/wt-dirty"));
     fs::write(wt_dir.join("new.txt"), "new").unwrap();
 
     let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
@@ -280,17 +230,14 @@ fn test_worktree_info_reflects_dirty_linked_worktree() {
 
 #[test]
 fn test_worktree_info_reflects_submodule_signals() {
-    let (tmp, _sub_source, _sub_repo) = init_repo_with_submodule();
-    let repo = Repository::open(tmp.path()).unwrap();
-    let head = repo.head().unwrap().peel_to_commit().unwrap();
-    let branch = repo.branch("wt-submodule", &head, false).unwrap();
-    let reference = branch.into_reference();
-    let mut opts = git2::WorktreeAddOptions::new();
-    opts.reference(Some(&reference));
+    let (tmp, sub_source, _sub_repo) = init_repo_with_submodule();
+    let repo = TestRepo::open(tmp.path());
+    let head = repo.head_oid().unwrap();
+    repo.create_branch("wt-submodule", head);
 
     let wt_tmp = TempDir::new().unwrap();
     let wt_dir = wt_tmp.path().join("wt-submodule");
-    repo.worktree("wt-submodule", &wt_dir, Some(&opts)).unwrap();
+    repo.add_worktree("wt-submodule", &wt_dir, Some("refs/heads/wt-submodule"));
 
     let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
     let wt = status
@@ -309,12 +256,8 @@ fn test_worktree_info_reflects_submodule_signals() {
                 && sub.state == Some(SubmoduleState::Uninitialized))
     );
 
-    let linked = Repository::open(&wt_dir).unwrap();
-    linked
-        .find_submodule("my-sub")
-        .unwrap()
-        .update(true, None)
-        .unwrap();
+    fs::remove_dir_all(wt_dir.join("my-sub")).unwrap();
+    TestRepo::clone_local(sub_source.path(), &wt_dir.join("my-sub"));
     let clean = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
     let wt = clean
         .worktree_info
@@ -371,10 +314,10 @@ fn test_status_maps_correctly() {
 #[test]
 fn test_file_entry_submodule_fields() {
     let (tmp, _source, _repo) = init_repo_with_submodule();
-    let inner = Repository::open(tmp.path().join("my-sub")).unwrap();
-    let head = inner.head().unwrap().peel_to_commit().unwrap();
-    inner.branch("feature", &head, false).unwrap();
-    inner.set_head("refs/heads/feature").unwrap();
+    let inner = TestRepo::open(&tmp.path().join("my-sub"));
+    let head = inner.head_oid().unwrap();
+    inner.create_branch("feature", head);
+    inner.set_head_symbolic("refs/heads/feature");
     fs::write(tmp.path().join("my-sub/lib.rs"), "changed").unwrap();
     fs::write(tmp.path().join("plain.txt"), "ordinary file").unwrap();
     let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
@@ -406,28 +349,13 @@ fn test_file_entry_submodule_fields() {
 fn test_staged_and_unstaged_flags_distinguished() {
     let (tmp, repo) = init_temp_repo();
 
-    // Commit an initial file.
-    let file_path = tmp.path().join("test.txt");
-    fs::write(&file_path, "one").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("test.txt")).unwrap();
-    index.write().unwrap();
-    let tree_id = index.write_tree().unwrap();
-    let tree = repo.find_tree(tree_id).unwrap();
-    let head = repo.head().unwrap().peel_to_commit().unwrap();
-    let sig = git2::Signature::now("Test", "test@test.com").unwrap();
-    repo.commit(Some("HEAD"), &sig, &sig, "Add file", &tree, &[&head])
-        .unwrap();
+    repo.commit_file("test.txt", "one", "Add file");
 
-    // Stage a change, then modify again on disk: the index differs from HEAD
-    // (staged) and the worktree differs from the index (unstaged).
+    let file_path = tmp.path().join("test.txt");
     fs::write(&file_path, "two").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("test.txt")).unwrap();
-    index.write().unwrap();
+    repo.stage_path(Path::new("test.txt"));
     fs::write(&file_path, "three").unwrap();
 
-    // An untracked file is unstaged-only.
     fs::write(tmp.path().join("new.txt"), "new").unwrap();
 
     let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
@@ -450,7 +378,6 @@ fn test_staged_and_unstaged_flags_distinguished() {
 
 #[test]
 fn test_ignore_dirty_subs_on_clean_repo() {
-    // ignore_dirty_subs = true should work fine on repos without submodules
     let (tmp, _repo) = init_temp_repo();
     let status = query_status(
         tmp.path(),
@@ -486,7 +413,6 @@ fn test_ignore_dirty_subs_still_detects_regular_changes() {
             .iter()
             .any(|f| f.status == FileStatus::Untracked)
     );
-    // Submodule fields should be empty when ignored
     assert!(status.submodules.is_empty());
     assert!(!status.has_dirty_submodules);
 }
@@ -497,15 +423,8 @@ fn test_uninitialized_submodule_with_staged_pointer_has_no_head_or_push_warning(
     add_unpushed_commit_in_sub(tmp.path(), "my-sub");
     stage_submodule_pointer(tmp.path(), "my-sub");
     fs::remove_dir_all(tmp.path().join("my-sub")).unwrap();
-    // A deinitialized submodule leaves an empty directory. A missing directory
-    // instead represents deletion in libgit2's status model.
+    // A deinitialized submodule leaves an empty directory.
     fs::create_dir(tmp.path().join("my-sub")).unwrap();
-    let repo = Repository::open(tmp.path()).unwrap();
-    let flags = repo
-        .submodule_status("my-sub", git2::SubmoduleIgnore::None)
-        .unwrap();
-    assert!(flags.is_wd_uninitialized());
-    assert!(flags.is_index_modified());
     let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
     let sub = status
         .submodules
@@ -536,42 +455,27 @@ fn test_submodule_state_priority_dirty_over_modified() {
 
 #[test]
 fn test_default_branch_name_uses_non_origin_remote() {
-    // Gerrit/mirror workspace: no origin, remote named `gerrit`.
     let (_tmp, repo) = init_temp_repo();
-    repo.remote("gerrit", "https://example.com/repo.git")
-        .unwrap();
-    let oid = repo.head().unwrap().target().unwrap();
-    repo.reference("refs/remotes/gerrit/main", oid, true, "test")
-        .unwrap();
-    assert_eq!(default_branch_name(&repo).as_deref(), Some("gerrit/main"));
+    repo.add_remote("gerrit", "https://example.com/repo.git");
+    let oid = repo.head_oid().unwrap();
+    repo.set_ref("refs/remotes/gerrit/main", oid);
+    assert_eq!(
+        default_branch_name_at_path(repo.workdir()).as_deref(),
+        Some("gerrit/main")
+    );
 }
 
 #[test]
 fn test_submodule_needs_merge_uses_non_origin_remote_default() {
     let (tmp, _source, _repo) = init_repo_with_submodule();
-    let sub_repo = Repository::open(tmp.path().join("my-sub")).unwrap();
-    // Rename origin to gerrit so no refs/remotes/origin/* exists.
-    sub_repo.remote_rename("origin", "gerrit").unwrap();
-    let base_oid = sub_repo.head().unwrap().target().unwrap();
-    sub_repo
-        .reference("refs/remotes/gerrit/main", base_oid, true, "base")
-        .unwrap();
+    let sub_repo = TestRepo::open(&tmp.path().join("my-sub"));
+    sub_repo.rename_remote("origin", "gerrit");
+    let base_oid = sub_repo.head_oid().unwrap();
+    sub_repo.set_ref("refs/remotes/gerrit/main", base_oid);
     let feature_oid = add_unpushed_commit_in_sub(tmp.path(), "my-sub");
-    sub_repo
-        .reference("refs/remotes/gerrit/feature", feature_oid, true, "feature")
-        .unwrap();
-    // Delete any leftover origin refs so only gerrit remains.
-    let origin_refs: Vec<String> = sub_repo
-        .references_glob("refs/remotes/origin/*")
-        .unwrap()
-        .flatten()
-        .filter_map(|r| r.name().ok().map(str::to_owned))
-        .collect();
-    for name in origin_refs {
-        let _ = sub_repo.find_reference(&name).and_then(|mut r| r.delete());
-    }
+    sub_repo.set_ref("refs/remotes/gerrit/feature", feature_oid);
     stage_submodule_pointer(tmp.path(), "my-sub");
-    let parent = Repository::open(tmp.path()).unwrap();
+    let parent = TestRepo::open(tmp.path());
     commit_index(&parent, "Pin feature submodule commit");
 
     let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
@@ -587,33 +491,19 @@ fn test_submodule_needs_merge_uses_non_origin_remote_default() {
 #[test]
 fn test_clean_linked_worktree_with_warning_only_submodule_reports_zero_file_count() {
     let (tmp, _source, _sub) = init_repo_with_submodule();
-    let parent = Repository::open(tmp.path()).unwrap();
+    let parent = TestRepo::open(tmp.path());
     let wt_tmp = TempDir::new().unwrap();
     let wt_dir = wt_tmp.path().join("linked-wt-warn");
-    parent.worktree("linked-wt-warn", &wt_dir, None).unwrap();
-    // Initialize the submodule checkout inside the linked worktree with a
-    // detached HEAD at the recorded commit and no remote refs.
-    let recorded = parent
-        .head()
-        .unwrap()
-        .peel_to_tree()
-        .unwrap()
-        .get_name("my-sub")
-        .unwrap()
-        .id();
+    parent.add_worktree("linked-wt-warn", &wt_dir, None);
+    let recorded = parent.index_entry_oid("my-sub", 0).unwrap();
     let wt_sub_dir = wt_dir.join("my-sub");
-    let cloned =
-        Repository::clone(tmp.path().join("my-sub").to_str().unwrap(), &wt_sub_dir).unwrap();
-    cloned.set_head_detached(recorded).unwrap();
-    cloned.checkout_head(None).unwrap();
-    let remote_refs: Vec<String> = cloned
-        .references_glob("refs/remotes/*")
-        .unwrap()
-        .flatten()
-        .filter_map(|r| r.name().ok().map(str::to_owned))
-        .collect();
-    for name in remote_refs {
-        let _ = cloned.find_reference(&name).and_then(|mut r| r.delete());
+    fs::remove_dir_all(&wt_sub_dir).unwrap();
+    let cloned = TestRepo::clone_local(&tmp.path().join("my-sub"), &wt_sub_dir);
+    cloned.set_head_detached(recorded);
+    cloned.checkout_head_force();
+    let remotes_dir = cloned.common_dir().join("refs/remotes");
+    if remotes_dir.exists() {
+        fs::remove_dir_all(&remotes_dir).unwrap();
     }
 
     let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();

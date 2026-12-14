@@ -2,7 +2,7 @@
 name = "gitpane"
 version = "0.21.1"
 edition = "2024"
-rust-version = "1.91.0"
+rust-version = "1.95.0"
 description = "Multi-repo Git workspace dashboard TUI"
 license = "MIT"
 repository = "https://github.com/affromero/gitpane"
@@ -37,7 +37,19 @@ directories = "6"
 futures-util = { version = "0.3", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
-git2 = { version = "0.21", features = ["vendored-libgit2"] }
+gix = { version = "0.91.0", default-features = false, features = [
+    "sha1",
+    "sha256",
+    "max-performance",
+    "status",
+    "revision",
+    "blob-diff",
+    "index",
+    "dirwalk",
+    "attributes",
+    "excludes",
+    "revparse-regex",
+] }
 walkdir = "2"
 ignore = "0.4"
 notify = "9"
@@ -63,6 +75,42 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Securi
 
 [dev-dependencies]
 tokio = { version = "1.23.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "test-util"] }
+
+[profile.dev.package.gix-pack]
+opt-level = 3
+
+[profile.dev.package.gix-odb]
+opt-level = 3
+
+[profile.dev.package.gix-object]
+opt-level = 3
+
+[profile.dev.package.gix-diff]
+opt-level = 3
+
+[profile.dev.package.gix-status]
+opt-level = 3
+
+[profile.dev.package.gix-index]
+opt-level = 3
+
+[profile.dev.package.gix-dir]
+opt-level = 3
+
+[profile.dev.package.gix-hash]
+opt-level = 3
+
+[profile.dev.package.gix-traverse]
+opt-level = 3
+
+[profile.dev.package.gix-revwalk]
+opt-level = 3
+
+[profile.dev.package.gix-imara-diff]
+opt-level = 3
+
+[profile.dev.package.zlib-rs]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

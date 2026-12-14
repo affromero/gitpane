@@ -3,10 +3,9 @@ use std::path::PathBuf;
 
 use color_eyre::Result;
 use color_eyre::eyre::{bail, eyre};
-use git2::Repository;
 use serde::Deserialize;
 
-use super::{parse_github_owner_repo, process, safe_repository_pair};
+use super::{parse_github_owner_repo, process, remote_url, safe_repository_pair};
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PullRequest {
@@ -73,15 +72,17 @@ pub(crate) fn list(paths: &[PathBuf], reviews: bool) -> Result<Vec<PullRequest>,
         return Ok(rows);
     }
     let mut counts = HashMap::new();
-    for repo in paths.iter().filter_map(|path| Repository::open(path).ok()) {
-        let Ok(remotes) = repo.remotes() else {
-            continue;
-        };
-        let unique: HashSet<_> = remotes
-            .iter()
+    for repo in paths
+        .iter()
+        .filter_map(|path| crate::git::open_gix(path).ok())
+    {
+        let unique: HashSet<_> = repo
+            .remote_names()
+            .into_iter()
             .filter_map(|name| {
-                let remote = repo.find_remote(name.ok().flatten()?).ok()?;
-                let (owner, repo) = parse_github_owner_repo(remote.url().ok()?)?;
+                let name = std::str::from_utf8(name.as_ref()).ok()?;
+                let url = remote_url(&repo, name)?;
+                let (owner, repo) = parse_github_owner_repo(&url)?;
                 Some(format!("{owner}/{repo}").to_ascii_lowercase())
             })
             .collect();
@@ -98,28 +99,23 @@ pub(crate) fn list(paths: &[PathBuf], reviews: bool) -> Result<Vec<PullRequest>,
     Ok(rows)
 }
 
-fn has_any_remote(repo: &Repository, targets: &[&str]) -> bool {
-    repo.remotes().is_ok_and(|names| {
-        names
-            .iter()
-            .filter_map(|name| name.ok().flatten())
-            .any(|name| {
-                repo.find_remote(name)
-                    .ok()
-                    .and_then(|remote| parse_github_owner_repo(remote.url().ok()?))
-                    .is_some_and(|(owner, repo_name)| {
-                        targets
-                            .iter()
-                            .any(|target| slug_matches(&owner, &repo_name, target))
-                    })
+fn has_any_remote(repo: &gix::Repository, targets: &[&str]) -> bool {
+    repo.remote_names().into_iter().any(|name| {
+        std::str::from_utf8(name.as_ref())
+            .ok()
+            .and_then(|name| remote_url(repo, name))
+            .and_then(|url| parse_github_owner_repo(&url))
+            .is_some_and(|(owner, repo_name)| {
+                targets
+                    .iter()
+                    .any(|target| slug_matches(&owner, &repo_name, target))
             })
     })
 }
 
-fn remote_matches(repo: &Repository, name: &str, target: &str) -> bool {
-    repo.find_remote(name)
-        .ok()
-        .and_then(|remote| parse_github_owner_repo(remote.url().ok()?))
+fn remote_matches(repo: &gix::Repository, name: &str, target: &str) -> bool {
+    remote_url(repo, name)
+        .and_then(|url| parse_github_owner_repo(&url))
         .is_some_and(|(owner, repo_name)| slug_matches(&owner, &repo_name, target))
 }
 
@@ -181,28 +177,32 @@ fn matching_worktrees(paths: &[PathBuf], base: &str, remote: &str, branch: &str)
     let expected = format!("refs/heads/{branch}");
     let mut matches = Vec::new();
     for path in paths {
-        let Ok(repo) = Repository::open(path) else {
+        let Ok(repo) = crate::git::open_gix(path) else {
             continue;
         };
         if !has_any_remote(&repo, &[base, remote]) {
             continue;
         }
-        let Ok(names) = repo.worktrees() else {
+        let Ok(worktrees) = repo.worktrees() else {
             continue;
         };
-        for name in names.iter().filter_map(|name| name.ok().flatten()) {
-            let candidate = repo.find_worktree(name).ok().and_then(|worktree| {
-                let checkout = Repository::open(worktree.path()).ok()?;
-                let head = checkout.head().ok()?;
-                let local_ref = head.name().ok()?;
-                let upstream = checkout.branch_upstream_remote(local_ref).ok()?;
-                let merge = checkout.branch_upstream_merge(local_ref).ok()?;
-                if merge.as_str().ok()? != expected
-                    || !remote_matches(&checkout, upstream.as_str().ok()?, remote)
-                {
+        for worktree in worktrees {
+            let candidate = worktree.base().ok().and_then(|wt_path| {
+                let checkout = crate::git::open_gix(&wt_path).ok()?;
+                let head_name = checkout.head_name().ok()??;
+                let short_branch = head_name
+                    .as_bstr()
+                    .strip_prefix(b"refs/heads/")
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())?;
+                let config = checkout.config_snapshot();
+                let upstream = config.string_by("branch", Some(short_branch.into()), "remote")?;
+                let merge = config.string_by("branch", Some(short_branch.into()), "merge")?;
+                let upstream = std::str::from_utf8(upstream.as_ref()).ok()?;
+                let merge = std::str::from_utf8(merge.as_ref()).ok()?;
+                if merge != expected || !remote_matches(&checkout, upstream, remote) {
                     return None;
                 }
-                Some(worktree.path().to_path_buf())
+                Some(wt_path)
             });
             matches.extend(candidate);
         }

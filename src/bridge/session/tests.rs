@@ -2,15 +2,12 @@ use super::*;
 use std::fs;
 use std::path::Path;
 
+use crate::git::test_fixture::TestRepo;
+
 fn repo(path: &Path) {
-    let repository = git2::Repository::init(path).unwrap();
-    let mut index = repository.index().unwrap();
-    let tree_id = index.write_tree().unwrap();
-    let tree = repository.find_tree(tree_id).unwrap();
-    let signature = git2::Signature::now("Test", "test@example.com").unwrap();
-    repository
-        .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-        .unwrap();
+    let repository = TestRepo::init(path);
+    let tree_id = repository.write_tree(&[]);
+    repository.commit_tree(Some("HEAD"), "initial", tree_id, &[]);
 }
 
 fn request(repos: Vec<PathBuf>) -> LivenessRequest {
@@ -250,7 +247,7 @@ fn scope_and_repository_replacement_are_checked_around_probe() {
         || Ok(Multiplexer::Tmux),
         |_| {
             fs::rename(workspace.join(".git"), workspace.join(".old-git")).unwrap();
-            git2::Repository::init(&workspace).unwrap();
+            TestRepo::init(&workspace);
             Ok(Vec::new())
         },
     )

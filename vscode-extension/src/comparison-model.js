@@ -1,7 +1,7 @@
 'use strict';
 
 const { relativeFile } = require('./change-pager');
-const oid = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+const oid = value => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 const identity = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
 class ComparisonModel {

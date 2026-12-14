@@ -1,11 +1,20 @@
-use crate::config::SubmoduleConfig;
-use git2::{Repository, Status, StatusOptions, SubmoduleStatus};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use crate::config::SubmoduleConfig;
+use crate::git::cli_status::{CliFallbackReason, fallback_reason, query_cli_status};
+use crate::git::head::{
+    FileStatusFlags, WorktreeScanOptions, bytes_to_path, collect_index_changes_gix,
+    collect_worktree_changes_gix,
+};
+use crate::git::{open_index_or_empty, status_thread_limit};
+
 use super::submodule::{
-    SubmoduleRegistration, diff_submodule_ignore, less_restrictive_ignore, mask_submodule_status,
-    observe_child_with_canonical, open_verified_submodule_repo, regular_submodule_blocker,
-    submodule_head_and_warn, submodule_registrations_with_index, validate_relative_submodule_path,
+    SubmoduleIgnore, SubmoduleRegistration, SubmoduleStatusFlags, diff_submodule_ignore,
+    less_restrictive_ignore, mask_submodule_status, observe_child_with_canonical,
+    open_verified_submodule_repo, regular_submodule_blocker, submodule_head_and_warn,
+    submodule_registrations_with_index, validate_relative_submodule_path,
     working_submodule_modified,
 };
 use super::{FileEntry, FileStatus, SubmoduleInfo, SubmoduleState, SubmoduleWarn};
@@ -19,24 +28,10 @@ pub(super) struct ChangeSummary {
     pub(super) checkout_submodules: Vec<SubmoduleInfo>,
     pub(super) has_dirty_submodules: bool,
     pub(super) has_unpushed_submodules: bool,
+    pub(super) cli_branch_info: Option<(String, Option<String>, usize, usize)>,
 }
 
-pub(super) fn status_options(
-    recurse_untracked_dirs: bool,
-    sub_cfg: &SubmoduleConfig,
-) -> StatusOptions {
-    let mut options = StatusOptions::new();
-    options
-        .include_untracked(true)
-        .recurse_untracked_dirs(recurse_untracked_dirs)
-        .renames_head_to_index(true);
-    if sub_cfg.ignore_dirty {
-        options.exclude_submodules(true);
-    }
-    options
-}
-
-pub(super) fn file_entry(path: PathBuf, s: Status) -> Option<FileEntry> {
+pub(super) fn file_entry(path: PathBuf, s: FileStatusFlags) -> Option<FileEntry> {
     let status = if s.is_conflicted() {
         FileStatus::Conflicted
     } else if s.is_index_new() || s.is_wt_new() {
@@ -82,14 +77,14 @@ pub(super) fn file_entry(path: PathBuf, s: Status) -> Option<FileEntry> {
 pub(super) struct SubmoduleObservation {
     pub(super) path: PathBuf,
     pub(super) in_index: bool,
-    pub(super) status: SubmoduleStatus,
+    pub(super) status: SubmoduleStatusFlags,
     pub(super) details: Option<SubmoduleInfo>,
     pub(super) listing: Option<SubmoduleInfo>,
 }
 
 pub(super) fn collect_submodule_observations(
-    repo: &Repository,
-    index: &git2::Index,
+    repo: &gix::Repository,
+    index: &gix::index::State,
     path: &Path,
     sub_cfg: &SubmoduleConfig,
     strict: bool,
@@ -148,13 +143,11 @@ pub(super) fn collect_submodule_observations(
             let working_inspection = !sub_cfg.ignore_dirty
                 && !matches!(
                     diff_ignore,
-                    git2::SubmoduleIgnore::Unspecified | git2::SubmoduleIgnore::All
+                    SubmoduleIgnore::Unspecified | SubmoduleIgnore::All
                 );
             let mut missing_checkout = false;
             let inner = if uninitialized
-                || (ignore == git2::SubmoduleIgnore::All
-                    && !sub_cfg.warn_unpushed
-                    && !working_inspection)
+                || (ignore == SubmoduleIgnore::All && !sub_cfg.warn_unpushed && !working_inspection)
             {
                 None
             } else {
@@ -175,12 +168,12 @@ pub(super) fn collect_submodule_observations(
                 }
             };
             let inspect = if sub_cfg.ignore_dirty && !strict {
-                git2::SubmoduleIgnore::Dirty
+                SubmoduleIgnore::Dirty
             } else {
                 ignore
             };
             let needs_diff_view = !sub_cfg.ignore_dirty
-                && diff_ignore != git2::SubmoduleIgnore::Unspecified
+                && diff_ignore != SubmoduleIgnore::Unspecified
                 && diff_ignore != inspect;
             let observe_level = if needs_diff_view {
                 less_restrictive_ignore(inspect, diff_ignore)
@@ -199,18 +192,18 @@ pub(super) fn collect_submodule_observations(
                 })
                 .transpose()?;
             let status = if !sub_cfg.ignore_dirty || (strict && sub_cfg.warn_unpushed) {
-                if replaced_link && ignore == git2::SubmoduleIgnore::All {
-                    Some(SubmoduleStatus::empty())
+                if replaced_link && ignore == SubmoduleIgnore::All {
+                    Some(SubmoduleStatusFlags::empty())
                 } else if uninitialized {
-                    Some(SubmoduleStatus::WD_UNINITIALIZED)
+                    Some(SubmoduleStatusFlags::WD_UNINITIALIZED)
                 } else if let Some(observation) = &raw_observation {
                     Some(mask_submodule_status(observation.status, inspect))
-                } else if ignore == git2::SubmoduleIgnore::All {
-                    Some(SubmoduleStatus::empty())
+                } else if ignore == SubmoduleIgnore::All {
+                    Some(SubmoduleStatusFlags::empty())
                 } else if child_path.is_dir() && !child_path.join(".git").exists() {
-                    Some(SubmoduleStatus::WD_UNINITIALIZED)
+                    Some(SubmoduleStatusFlags::WD_UNINITIALIZED)
                 } else {
-                    Some(SubmoduleStatus::WD_DELETED)
+                    Some(SubmoduleStatusFlags::WD_DELETED)
                 }
             } else {
                 None
@@ -218,15 +211,15 @@ pub(super) fn collect_submodule_observations(
             let state = if sub_cfg.ignore_dirty {
                 None
             } else {
-                let status = status.unwrap_or(SubmoduleStatus::empty());
+                let status = status.unwrap_or(SubmoduleStatusFlags::empty());
                 if status.is_wd_uninitialized() {
                     Some(SubmoduleState::Uninitialized)
                 } else if status.is_wd_wd_modified()
-                    || status.contains(SubmoduleStatus::WD_UNTRACKED)
+                    || status.contains(SubmoduleStatusFlags::WD_UNTRACKED)
                 {
                     Some(SubmoduleState::Dirty)
                 } else if status.is_wd_modified()
-                    || status.contains(SubmoduleStatus::WD_INDEX_MODIFIED)
+                    || status.contains(SubmoduleStatusFlags::WD_INDEX_MODIFIED)
                 {
                     Some(SubmoduleState::Modified)
                 } else {
@@ -234,8 +227,6 @@ pub(super) fn collect_submodule_observations(
                 }
             };
 
-            // Read branch and warning details only for initialized checkouts
-            // with a dirty or warning signal to display.
             let is_uninit = state == Some(SubmoduleState::Uninitialized)
                 || status.is_some_and(|status| status.is_wd_uninitialized());
             let (head, warn) = if !is_uninit
@@ -260,9 +251,9 @@ pub(super) fn collect_submodule_observations(
                 raw_observation
                     .as_ref()
                     .map(|observed| mask_submodule_status(observed.status, diff_ignore))
-                    .unwrap_or(SubmoduleStatus::empty())
+                    .unwrap_or(SubmoduleStatusFlags::empty())
             } else {
-                status.unwrap_or(SubmoduleStatus::empty())
+                status.unwrap_or(SubmoduleStatusFlags::empty())
             };
 
             let (details, listing) = if display_details {
@@ -300,38 +291,19 @@ pub(super) fn collect_submodule_observations(
     Ok(submodules)
 }
 
-pub(super) fn working_diff<'repo>(
-    repo: &'repo Repository,
-    index: &git2::Index,
-    recurse: bool,
-) -> Result<git2::Diff<'repo>, git2::Error> {
-    let mut options = git2::DiffOptions::new();
-    options
-        .include_untracked(true)
-        .recurse_untracked_dirs(recurse)
-        .include_typechange(true)
-        .ignore_submodules(true);
-    repo.diff_index_to_workdir(Some(index), Some(&mut options))
-}
-
-pub(super) fn working_status(delta: &git2::DiffDelta<'_>) -> Status {
-    match delta.status() {
-        git2::Delta::Added | git2::Delta::Untracked => Status::WT_NEW,
-        git2::Delta::Deleted => Status::WT_DELETED,
-        git2::Delta::Modified => Status::WT_MODIFIED,
-        git2::Delta::Renamed => Status::WT_RENAMED,
-        git2::Delta::Typechange => Status::WT_TYPECHANGE,
-        git2::Delta::Conflicted => Status::CONFLICTED,
-        _ => Status::empty(),
-    }
+fn path_key_from_bytes(bytes: &[u8]) -> color_eyre::Result<OsString> {
+    bytes_to_path(bytes)
+        .map(PathBuf::into_os_string)
+        .map_err(|message| color_eyre::eyre::eyre!(message))
 }
 
 pub(super) fn collect_change_summary(
-    repo: &Repository,
+    repo: &gix::Repository,
     path: &Path,
     recurse_untracked_dirs: bool,
     sub_cfg: &SubmoduleConfig,
     strict: bool,
+    concurrent_poll: bool,
 ) -> color_eyre::Result<ChangeSummary> {
     if repo.is_bare() {
         return Ok(ChangeSummary {
@@ -343,101 +315,93 @@ pub(super) fn collect_change_summary(
             checkout_submodules: Vec::new(),
             has_dirty_submodules: false,
             has_unpushed_submodules: false,
+            cli_branch_info: None,
         });
     }
-    let mut index = repo.index()?;
-    index.read(false)?;
-    let mut opts = status_options(recurse_untracked_dirs, sub_cfg);
-    opts.no_refresh(true);
-    if !sub_cfg.ignore_dirty {
-        opts.show(git2::StatusShow::Index);
-    }
+    let index = open_index_or_empty(repo)?;
     // Preserve Git's distinct `child` staged deletion and `child/`
     // untracked-directory entries. Path equality normalizes that separator.
-    let mut flags = std::collections::BTreeMap::<std::ffi::OsString, Status>::new();
-    let mut recorded_commits = std::collections::BTreeMap::new();
-    match repo.statuses(Some(&mut opts)) {
-        Ok(statuses) => {
-            for entry in statuses.iter() {
-                if let Some(staged) = entry.head_to_index() {
-                    let old = staged.old_file();
-                    let new = staged.new_file();
-                    if old.mode() == git2::FileMode::Commit
-                        && new.mode() == git2::FileMode::Commit
-                        && old.id() != new.id()
-                        && let Some(path) = new.path()
-                    {
-                        recorded_commits.insert(path.as_os_str().to_owned(), (old.id(), new.id()));
-                    }
-                }
-                let delta = entry
-                    .index_to_workdir()
-                    .or_else(|| entry.head_to_index())
-                    .ok_or_else(|| color_eyre::eyre::eyre!("Git status entry has no delta"))?;
-                let path = delta
-                    .new_file()
-                    .path()
-                    .map(|path| path.as_os_str().to_owned())
-                    .ok_or_else(|| color_eyre::eyre::eyre!("Git status entry has no path"))?;
-                *flags.entry(path).or_insert(Status::empty()) |= entry.status();
-            }
+    let mut flags = BTreeMap::<OsString, FileStatusFlags>::new();
+    let mut recorded_commits = BTreeMap::new();
+    let mut cli_branch_info = None;
+
+    let fallback = fallback_reason(repo, Some(&index));
+    if let Some(reason) = fallback {
+        let report = query_cli_status(
+            path,
+            recurse_untracked_dirs,
+            sub_cfg.ignore_dirty,
+            false,
+            &[],
+        )?;
+        if reason == CliFallbackReason::Reftable {
+            cli_branch_info = Some((report.branch, report.head_oid, report.ahead, report.behind));
         }
-        Err(error) if crate::git::is_invalid_head_placeholder_error(repo, &error) => {
-            let unborn_opts = crate::git::UnbornStatusOptions {
-                show: if sub_cfg.ignore_dirty {
-                    git2::StatusShow::IndexAndWorkdir
-                } else {
-                    git2::StatusShow::Index
-                },
-                exclude_submodules: sub_cfg.ignore_dirty,
+        for entry in report.entries {
+            let key = OsString::from(&entry.path);
+            *flags.entry(key).or_insert(FileStatusFlags::empty()) |= entry.flags;
+        }
+    } else {
+        let index_changes = collect_index_changes_gix(repo, &index, &[], true)?;
+        let worktree_changes = collect_worktree_changes_gix(
+            repo,
+            &index,
+            &[],
+            WorktreeScanOptions {
                 include_untracked: true,
                 recurse_untracked_dirs,
                 include_ignored: false,
                 recurse_ignored_dirs: false,
-                include_unmodified: false,
-                disable_pathspec_match: false,
-                pathspecs: &[],
-            };
-            crate::git::for_each_unborn_status::<color_eyre::Report, _>(
-                repo,
-                &index,
-                &unborn_opts,
-                |status, h2i, i2w| {
-                    let delta = i2w
-                        .or(h2i)
-                        .ok_or_else(|| color_eyre::eyre::eyre!("Git status entry has no delta"))?;
-                    let path = delta
-                        .new_file()
-                        .path()
-                        .map(|path| path.as_os_str().to_owned())
-                        .ok_or_else(|| color_eyre::eyre::eyre!("Git status entry has no path"))?;
-                    *flags.entry(path).or_insert(Status::empty()) |= status;
-                    Ok(())
-                },
-            )?;
+                emit_tracked: false,
+                exclude_submodules: sub_cfg.ignore_dirty,
+                thread_limit: status_thread_limit(concurrent_poll),
+            },
+        )?;
+        let non_pure_wt_paths: HashSet<&[u8]> = if sub_cfg.ignore_dirty {
+            worktree_changes
+                .iter()
+                .filter(|change| !change.is_pure_gitlink)
+                .map(|change| change.path.as_slice())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        for change in index_changes {
+            if sub_cfg.ignore_dirty
+                && change.is_pure_gitlink
+                && !non_pure_wt_paths.contains(change.path.as_slice())
+            {
+                continue;
+            }
+            let key = path_key_from_bytes(&change.path)?;
+            if let Some(commits) = change.recorded_commits {
+                recorded_commits.insert(key.clone(), commits);
+            }
+            *flags.entry(key).or_insert(FileStatusFlags::empty()) |= change.flags;
         }
-        Err(error) => return Err(error.into()),
-    }
-    if !sub_cfg.ignore_dirty {
-        for delta in working_diff(repo, &index, recurse_untracked_dirs)?.deltas() {
-            let path = delta
-                .new_file()
-                .path()
-                .map(|path| path.as_os_str().to_owned())
-                .ok_or_else(|| color_eyre::eyre::eyre!("Git working delta has no path"))?;
-            *flags.entry(path).or_insert(Status::empty()) |= working_status(&delta);
+        for change in worktree_changes {
+            let mut raw = change.path;
+            if !recurse_untracked_dirs && change.is_untracked_dir && !raw.ends_with(b"/") {
+                raw.push(b'/');
+            }
+            let key = path_key_from_bytes(&raw)?;
+            *flags.entry(key).or_insert(FileStatusFlags::empty()) |= change.flags;
         }
     }
+
     // Detect submodules once by checking for .gitmodules
     let has_submodules = path.join(".gitmodules").is_file();
-    let observations =
-        collect_submodule_observations(repo, &index, path, sub_cfg, strict, None, has_submodules)?;
+    let observations = if fallback == Some(CliFallbackReason::Reftable) {
+        Vec::new()
+    } else {
+        collect_submodule_observations(repo, &index, path, sub_cfg, strict, None, has_submodules)?
+    };
     if !sub_cfg.ignore_dirty {
         for module in &observations {
             if module.in_index && working_submodule_modified(module.status) {
                 *flags
                     .entry(module.path.as_os_str().to_owned())
-                    .or_insert(Status::empty()) |= Status::WT_MODIFIED;
+                    .or_insert(FileStatusFlags::empty()) |= FileStatusFlags::WT_MODIFIED;
             }
         }
     }
@@ -468,7 +432,7 @@ pub(super) fn collect_change_summary(
     let mut has_dirty_submodules = false;
     let mut has_unpushed_submodules = false;
     if !submodules.is_empty() {
-        let file_index: std::collections::HashMap<PathBuf, usize> = files
+        let file_index: HashMap<PathBuf, usize> = files
             .iter()
             .enumerate()
             .map(|(i, file)| (file.path.clone(), i))
@@ -512,6 +476,7 @@ pub(super) fn collect_change_summary(
         checkout_submodules,
         has_dirty_submodules,
         has_unpushed_submodules,
+        cli_branch_info,
     })
 }
 

@@ -1,9 +1,9 @@
-use git2::{Oid, Repository, Sort};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use crate::config::BranchFilter;
+use crate::git::{ObjectId, RepoHandle, open_gix, open_gix_for_graph};
 
 mod refs;
 mod segments;
@@ -11,6 +11,8 @@ mod segments;
 mod tests;
 #[cfg(test)]
 mod tests_filters;
+#[cfg(test)]
+mod tests_segments;
 
 use refs::{merge_stash_labels, resolve_refs};
 
@@ -120,7 +122,7 @@ pub(crate) struct GraphRow {
     )]
     pub commit_col: usize,
     pub lanes: Vec<LaneSegment>,
-    pub oid: Oid,
+    pub oid: ObjectId,
     pub short_id: String,
     pub message: String,
     pub author: String,
@@ -128,7 +130,7 @@ pub(crate) struct GraphRow {
     pub labels: Vec<BranchLabel>,
     pub is_merge: bool,
     pub horizontal_spans: Vec<(usize, usize, usize)>,
-    pub parent_oids: Vec<Oid>,
+    pub parent_oids: Vec<ObjectId>,
     pub diff_stat: Option<DiffStat>,
     /// If set, this row is a collapsed-branch placeholder: (branch_name, hidden_count).
     pub collapsed: Option<(String, usize)>,
@@ -151,7 +153,7 @@ pub(crate) enum LaneSegment {
 
 #[derive(Clone, Debug)]
 pub(crate) struct GraphBuilder {
-    active_lanes: Vec<Option<Oid>>,
+    active_lanes: Vec<Option<ObjectId>>,
 }
 
 impl GraphBuilder {
@@ -181,25 +183,15 @@ impl GraphBuilder {
             }
         }
 
-        let mut repo = Repository::open(path)?;
-        let head = repo.find_reference("HEAD")?;
+        let repo = open_gix(path)?;
+        let head = crate::git::head::read_head_gix(&repo)?;
         let symbolic = head.symbolic_target_bytes().map(|value| value.to_vec());
-        let direct = head.target();
-        let resolved = match head.resolve() {
-            Ok(resolved) => resolved.target(),
-            Err(error)
-                if error.code() == git2::ErrorCode::NotFound
-                    || crate::git::is_unborn_head_error(&repo, &error) =>
-            {
-                None
-            }
-            Err(error) => return Err(error.into()),
-        };
-        drop(head);
+        let direct = head.direct_oid();
+        let resolved = head.target_oid();
 
         let mut refs = resolve_refs(&repo, branch_filter, Some(allow_worktree), true)?;
-        merge_stash_labels(&mut repo, &mut refs, true)?;
-        let mut entries: Vec<(Oid, String, String, u8)> = Vec::new();
+        merge_stash_labels(&repo, &mut refs, true)?;
+        let mut entries: Vec<(ObjectId, String, String, u8)> = Vec::new();
         for (oid, labels) in refs {
             for label in labels {
                 let flags = u8::from(label.is_head)
@@ -211,7 +203,7 @@ impl GraphBuilder {
             }
         }
         entries.sort_unstable();
-        let shallow = match std::fs::read(repo.commondir().join("shallow")) {
+        let shallow = match std::fs::read(repo.common_dir().join("shallow")) {
             Ok(boundary) => boundary,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(error.into()),
@@ -226,8 +218,8 @@ impl GraphBuilder {
         };
         hasher.update([filter_tag]);
         update_opt_bytes(&mut hasher, symbolic.as_deref());
-        update_opt_bytes(&mut hasher, direct.as_ref().map(Oid::as_bytes));
-        update_opt_bytes(&mut hasher, resolved.as_ref().map(Oid::as_bytes));
+        update_opt_bytes(&mut hasher, direct.as_ref().map(ObjectId::as_bytes));
+        update_opt_bytes(&mut hasher, resolved.as_ref().map(ObjectId::as_bytes));
         hasher.update((entries.len() as u64).to_le_bytes());
         for (oid, name, catalog_name, flags) in &entries {
             hasher.update(oid.as_bytes());
@@ -251,7 +243,7 @@ impl GraphBuilder {
         self,
         path: &Path,
         options: &GraphOptions,
-    ) -> color_eyre::Result<(Repository, Vec<String>, Vec<GraphRow>)> {
+    ) -> color_eyre::Result<(RepoHandle, Vec<String>, Vec<GraphRow>)> {
         self.build_inner(path, options, None)
     }
 
@@ -262,7 +254,7 @@ impl GraphBuilder {
         path: &Path,
         options: &GraphOptions,
         allow_worktree: &dyn Fn(&Path) -> bool,
-    ) -> color_eyre::Result<(Repository, Vec<String>, Vec<GraphRow>)> {
+    ) -> color_eyre::Result<(RepoHandle, Vec<String>, Vec<GraphRow>)> {
         self.build_inner(path, options, Some(allow_worktree))
     }
 
@@ -271,8 +263,8 @@ impl GraphBuilder {
         path: &Path,
         options: &GraphOptions,
         allow_worktree: Option<&dyn Fn(&Path) -> bool>,
-    ) -> color_eyre::Result<(Repository, Vec<String>, Vec<GraphRow>)> {
-        let mut repo = Repository::open(path)?;
+    ) -> color_eyre::Result<(RepoHandle, Vec<String>, Vec<GraphRow>)> {
+        let repo = open_gix_for_graph(path)?;
         let mut ref_map = resolve_refs(&repo, &options.branch_filter, allow_worktree, false)?;
         let branch_names: Vec<String> = ref_map
             .values()
@@ -282,7 +274,7 @@ impl GraphBuilder {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        merge_stash_labels(&mut repo, &mut ref_map, false)?;
+        merge_stash_labels(&repo, &mut ref_map, false)?;
 
         // A branch selection is the graph's root set. Keep this separate from
         // label visibility: tags/stashes may decorate selected commits, but
@@ -302,7 +294,7 @@ impl GraphBuilder {
                 .collect::<HashSet<_>>()
         });
         if selected_branch_oids.as_ref().is_some_and(HashSet::is_empty) {
-            return Ok((repo, branch_names, Vec::new()));
+            return Ok((RepoHandle::from_gix(repo), branch_names, Vec::new()));
         }
 
         for labels in ref_map.values_mut() {
@@ -319,35 +311,60 @@ impl GraphBuilder {
             ref_map.retain(|_, labels| !labels.is_empty());
         }
 
-        let mut revwalk = repo.revwalk()?;
+        let mut seen_tips: HashSet<gix::ObjectId> = HashSet::new();
+        let mut tips: Vec<gix::ObjectId> = Vec::new();
+        let mut push_commit_tip = |oid: gix::ObjectId| {
+            if seen_tips.insert(oid)
+                && repo
+                    .find_header(oid)
+                    .ok()
+                    .is_some_and(|header| header.kind() == gix::object::Kind::Commit)
+            {
+                tips.push(oid);
+            }
+        };
+
         // An explicit branch selection owns the walk roots. Otherwise retain
         // the usual HEAD root so detached HEAD and unborn repositories behave
         // exactly as before.
-        if options.filters.branches.is_none() && options.filters.refs.local {
-            revwalk.push_head().ok(); // ok: handles unborn HEAD
+        if options.filters.branches.is_none()
+            && options.filters.refs.local
+            && let Ok(head_id) = repo.head_id()
+        {
+            push_commit_tip(head_id.detach());
         }
         if let Some(oids) = &selected_branch_oids {
             for &oid in oids {
-                revwalk.push(oid).ok(); // git2 deduplicates
+                push_commit_tip(oid.to_gix());
             }
         } else {
             for &oid in ref_map.keys() {
-                revwalk.push(oid).ok(); // git2 deduplicates
+                push_commit_tip(oid.to_gix());
             }
         }
-        revwalk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
+
+        if tips.is_empty() {
+            return Ok((RepoHandle::from_gix(repo), branch_names, Vec::new()));
+        }
+
+        let mut walk = repo
+            .rev_walk(tips)
+            .sorting(gix::revision::walk::Sorting::DateOrder);
         if options.first_parent {
-            revwalk.simplify_first_parent()?;
+            walk = walk.first_parent_only();
         }
 
         let mut rows = Vec::new();
 
-        for oid_result in revwalk.take(MAX_COMMITS) {
-            let oid = oid_result?;
-            let commit = repo.find_commit(oid)?;
-
-            let parent_oids: Vec<Oid> = commit.parent_ids().collect();
-            let is_merge = commit.parent_count() > 1;
+        for info_result in walk.all()?.take(MAX_COMMITS) {
+            let info = info_result?;
+            let commit = info.object()?;
+            let oid = ObjectId::from(info.id);
+            let parent_oids: Vec<ObjectId> = commit
+                .parent_ids()
+                .map(|id| ObjectId::from(id.detach()))
+                .collect();
+            let is_merge = parent_oids.len() > 1;
             let labels = ref_map.remove(&oid).unwrap_or_default();
             let (commit_col, lanes, horizontal_spans) = self.process_commit(oid, &parent_oids);
 
@@ -359,9 +376,25 @@ impl GraphBuilder {
                 bytes[2],
                 bytes[3] >> 4
             );
-            let message = commit.summary().ok().flatten().unwrap_or("").to_string();
-            let author = commit.author().name().unwrap_or("").to_string();
-            let time = commit.time().seconds();
+            let message = commit
+                .message()
+                .ok()
+                .and_then(|msg| {
+                    std::str::from_utf8(msg.summary().as_ref())
+                        .ok()
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+            let author = commit
+                .author()
+                .ok()
+                .and_then(|sig| {
+                    std::str::from_utf8(sig.name.as_ref())
+                        .ok()
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+            let time = commit.time().map(|t| t.seconds).unwrap_or(0);
 
             // Still process excluded commits above so the lane state for later
             // visible commits remains consistent with the repository DAG.
@@ -391,7 +424,7 @@ impl GraphBuilder {
             });
         }
 
-        Ok((repo, branch_names, rows))
+        Ok((RepoHandle::from_gix(repo), branch_names, rows))
     }
 
     /// Branch names available to the filter picker, independent of the active
@@ -402,7 +435,7 @@ impl GraphBuilder {
         path: &Path,
         branch_filter: &BranchFilter,
     ) -> color_eyre::Result<Vec<String>> {
-        let repo = Repository::open(path)?;
+        let repo = open_gix(path)?;
         let refs = resolve_refs(&repo, branch_filter, None, false)?;
         let names = refs
             .values()
@@ -415,8 +448,8 @@ impl GraphBuilder {
 
     fn process_commit(
         &mut self,
-        oid: Oid,
-        parent_oids: &[Oid],
+        oid: ObjectId,
+        parent_oids: &[ObjectId],
     ) -> (usize, Vec<LaneSegment>, Vec<(usize, usize, usize)>) {
         // Find which lane this commit occupies
         let commit_col = self

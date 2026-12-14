@@ -97,9 +97,9 @@ fn lone_linked_root_can_be_removed_only_with_current_identity_and_git_safety() {
         "git_error"
     );
     git(&main, &["worktree", "unlock", linked.to_str().unwrap()]);
-    let gitdir = Repository::open(&linked)
+    let gitdir = crate::git::open_gix(&linked)
         .unwrap()
-        .path()
+        .git_dir()
         .canonicalize()
         .unwrap();
     let backup = temp.path().join("backup");

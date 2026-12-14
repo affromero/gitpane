@@ -1,4 +1,5 @@
 use super::*;
+use crate::git::test_fixture::TestRepo;
 
 #[cfg(target_os = "macos")]
 #[test]
@@ -104,51 +105,34 @@ fn ordinary_windows_events_keep_canonical_repository_identity() {
     );
 }
 
-fn commit_empty(repo: &git2::Repository, message: &str) -> git2::Oid {
-    let sig = git2::Signature::now("Test", "test@example.test").unwrap();
-    let tree_id = repo.index().unwrap().write_tree().unwrap();
-    let tree = repo.find_tree(tree_id).unwrap();
-    let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
-    repo.commit(
-        Some("HEAD"),
-        &sig,
-        &sig,
-        message,
-        &tree,
-        &parent.iter().collect::<Vec<_>>(),
-    )
-    .unwrap()
-}
-
-fn linked_repos() -> (tempfile::TempDir, git2::Repository, git2::Repository) {
+fn linked_repos() -> (tempfile::TempDir, TestRepo, TestRepo) {
     let tmp = tempfile::TempDir::new().unwrap();
     let root = tmp.path().canonicalize().unwrap();
-    let main = git2::Repository::init(root.join("main")).unwrap();
-    commit_empty(&main, "Initial");
+    let main = TestRepo::init(&root.join("main"));
+    main.commit_index("Initial");
     let linked_path = root.join("linked");
-    main.worktree("linked", &linked_path, None).unwrap();
-    let linked = git2::Repository::open(linked_path).unwrap();
+    let linked = main.add_worktree("linked", &linked_path, None);
     (tmp, main, linked)
 }
 
 #[test]
 fn worktree_private_metadata_refreshes_its_owner() {
     let (_tmp, main, linked) = linked_repos();
-    let main_path = main.workdir().unwrap().to_path_buf();
-    let linked_path = linked.workdir().unwrap().to_path_buf();
+    let main_path = main.workdir().to_path_buf();
+    let linked_path = linked.workdir().to_path_buf();
     let metadata = vec![
         RepoMetadata::resolve(&main_path).unwrap(),
         RepoMetadata::resolve(&linked_path).unwrap(),
     ];
     for name in ["HEAD", "index", "MERGE_HEAD", "refs/worktree/private"] {
         assert_eq!(
-            metadata_owners(&linked.path().join(name), &metadata),
+            metadata_owners(&linked.git_dir().join(name), &metadata),
             Some(HashSet::from([linked_path.clone()])),
             "private {name} must refresh the linked worktree"
         );
     }
     assert_eq!(
-        metadata_owners(&main.path().join("HEAD"), &metadata),
+        metadata_owners(&main.git_dir().join("HEAD"), &metadata),
         Some(HashSet::from([main_path]))
     );
 }
@@ -156,7 +140,7 @@ fn worktree_private_metadata_refreshes_its_owner() {
 #[test]
 fn shared_refs_refresh_every_tracked_worktree() {
     let (_tmp, main, linked) = linked_repos();
-    let paths = [main.workdir().unwrap(), linked.workdir().unwrap()];
+    let paths = [main.workdir(), linked.workdir()];
     let metadata: Vec<_> = paths
         .iter()
         .map(|path| RepoMetadata::resolve(path).unwrap())
@@ -164,14 +148,14 @@ fn shared_refs_refresh_every_tracked_worktree() {
     let expected: HashSet<_> = paths.iter().map(|path| path.to_path_buf()).collect();
     for name in ["refs/heads/main", "refs/tags/v1", "packed-refs"] {
         assert_eq!(
-            metadata_owners(&main.commondir().join(name), &metadata),
+            metadata_owners(&main.common_dir().join(name), &metadata),
             Some(expected.clone()),
             "shared {name} must refresh all owners"
         );
     }
     for name in ["objects/ab/object", "logs/HEAD", "index.lock"] {
         assert_eq!(
-            metadata_owners(&main.commondir().join(name), &metadata),
+            metadata_owners(&main.common_dir().join(name), &metadata),
             Some(HashSet::new()),
             "metadata noise {name} must not become a worktree edit"
         );
@@ -185,10 +169,10 @@ fn shared_refs_refresh_every_tracked_worktree() {
 #[tokio::test]
 async fn pinned_worktree_refreshes_after_private_head_and_shared_ref_changes() {
     let (_tmp, main, linked) = linked_repos();
-    let first = main.head().unwrap().target().unwrap();
-    let second = commit_empty(&main, "Second");
-    let main_path = main.workdir().unwrap().to_path_buf();
-    let linked_path = linked.workdir().unwrap().to_path_buf();
+    let first = main.head_oid().unwrap();
+    let second = main.commit_index("Second");
+    let main_path = main.workdir().to_path_buf();
+    let linked_path = linked.workdir().to_path_buf();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let watcher =
         RepoWatcher::new(std::slice::from_ref(&linked_path), &[], 20, tx, &[], false).unwrap();
@@ -203,7 +187,7 @@ async fn pinned_worktree_refreshes_after_private_head_and_shared_ref_changes() {
             tokio::select! {
                 _ = writes.tick() => {
                     target = if target == first { second } else { first };
-                    linked.set_head_detached(target).unwrap();
+                    linked.set_head_detached(target);
                 }
                 event = rx.recv() => {
                     if matches!(event, Some(Event::RepoChanged(path)) if path == linked_path) {
@@ -228,7 +212,7 @@ async fn pinned_worktree_refreshes_after_private_head_and_shared_ref_changes() {
             tokio::select! {
                 _ = writes.tick() => {
                     target = if target == first { second } else { first };
-                    main.reference("refs/heads/shared", target, true, "update").unwrap();
+                    main.set_ref("refs/heads/shared", target);
                 }
                 event = rx.recv() => {
                     if let Some(Event::RepoChanged(path)) = event {
@@ -472,8 +456,8 @@ fn router_routes_nested_pinned_repo_and_worktree_metadata_regardless_of_order() 
     );
 
     let (_tmp, main, linked) = linked_repos();
-    let main_path = main.workdir().unwrap().to_path_buf();
-    let linked_path = linked.workdir().unwrap().to_path_buf();
+    let main_path = main.workdir().to_path_buf();
+    let linked_path = linked.workdir().to_path_buf();
     let metadata = vec![
         RepoMetadata::resolve(&main_path).unwrap(),
         RepoMetadata::resolve(&linked_path).unwrap(),
@@ -502,7 +486,7 @@ fn router_routes_nested_pinned_repo_and_worktree_metadata_regardless_of_order() 
 
     affected.clear();
     router.route(
-        &linked.path().join("HEAD"),
+        &linked.git_dir().join("HEAD"),
         &mut affected,
         &mut roots_changed,
     );
@@ -510,7 +494,7 @@ fn router_routes_nested_pinned_repo_and_worktree_metadata_regardless_of_order() 
 
     affected.clear();
     router.route(
-        &main.commondir().join("refs/heads/main"),
+        &main.common_dir().join("refs/heads/main"),
         &mut affected,
         &mut roots_changed,
     );
@@ -518,7 +502,7 @@ fn router_routes_nested_pinned_repo_and_worktree_metadata_regardless_of_order() 
 
     affected.clear();
     router.route(
-        &main.commondir().join("objects/ab/cd"),
+        &main.common_dir().join("objects/ab/cd"),
         &mut affected,
         &mut roots_changed,
     );

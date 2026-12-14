@@ -83,7 +83,7 @@ enum Command {
 /// with `shutdown_background` so quitting never waits for in-flight
 /// `spawn_blocking` status queries to finish.
 ///
-/// On a large workspace a poll can leave several libgit2 status queries
+/// On a large workspace a poll can leave several in-process status queries
 /// queued in the blocking pool; tokio's `Runtime` Drop waits forever for
 /// `spawn_blocking` tasks to return, which made pressing `q` hang for tens
 /// of seconds while the last poll drained. `shutdown_background` unblocks
@@ -128,7 +128,6 @@ fn main() -> Result<()> {
             }
             let mut config = config::Config::load_read_only()?;
             config.runtime_theme_override = cli.theme;
-            apply_libgit2_limits(&config.git2);
             return bridge::run(&config, mutation_once, liveness_worker);
         }
         Some(Command::Update { check, from_source }) => {
@@ -169,6 +168,7 @@ fn main() -> Result<()> {
     // ssh connection open until the remote gives up. Runs before shutdown so
     // the blocking-pool threads reap the dead children and return promptly
     // instead of waiting out their timeouts.
+    crate::git::request_shutdown();
     crate::git::process::kill_in_flight_git_ops();
 
     // Do not wait for in-flight blocking-pool tasks (see doc above).
@@ -180,41 +180,12 @@ fn main() -> Result<()> {
     }
 }
 
-/// Apply the configured libgit2 memory bounds. Each knob is in MiB and `0`
-/// keeps the library default for it (see [`config::Git2Config`]). The window
-/// size is clamped to the mapped limit so a misconfigured value can never
-/// ask libgit2 to map a window it is not allowed to keep.
-fn apply_libgit2_limits(cfg: &config::Git2Config) {
-    unsafe {
-        let limit_bytes = if cfg.window_mapped_limit_mib > 0 {
-            cfg.window_mapped_limit_mib * 1024 * 1024
-        } else {
-            usize::MAX
-        };
-        if cfg.window_size_mib > 0 {
-            let size = (cfg.window_size_mib * 1024 * 1024).min(limit_bytes);
-            let _ = git2::opts::set_mwindow_size(size);
-        }
-        if cfg.window_mapped_limit_mib > 0 {
-            let limit = cfg.window_mapped_limit_mib * 1024 * 1024;
-            let _ = git2::opts::set_mwindow_mapped_limit(limit);
-        }
-        if cfg.cache_max_size_mib > 0 {
-            let size = (cfg.cache_max_size_mib * 1024 * 1024) as isize;
-            let _ = git2::opts::set_cache_max_size(size);
-        }
-    }
-}
-
 async fn run(cli: Cli) -> Result<()> {
     install_tracing()?;
 
     let mut config = config::Config::load()?;
     config.runtime_no_sync_repos = cli.no_sync_repos;
 
-    // Bound libgit2 before any repository is opened; must run before the
-    // first git2 call (status polls, graph builds).
-    apply_libgit2_limits(&config.git2);
     if let Some(root) = cli.root {
         config.override_root(root);
     }

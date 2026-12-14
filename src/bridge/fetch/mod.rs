@@ -44,21 +44,19 @@ fn valid_token(token: &str) -> bool {
 }
 
 fn symbolic_head(repo: &Path) -> Result<Option<String>, BridgeError> {
-    let repository = git2::Repository::open(repo)
+    let repository = crate::git::open_gix(repo)
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
-    let head = repository
-        .find_reference("HEAD")
-        .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
-    match head
-        .symbolic_target()
+    match crate::git::head::read_head_gix(&repository)
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?
     {
-        Some(target) => Ok(Some(target.to_owned())),
-        None if head.target().is_some() => Ok(None),
-        None => Err(BridgeError::new(
-            "repository_error",
-            "Cannot determine the repository HEAD",
-        )),
+        crate::git::head::GixHead::Attached { ref_name, .. }
+        | crate::git::head::GixHead::Unborn { ref_name } => {
+            let target = String::from_utf8(ref_name).map_err(|_| {
+                BridgeError::new("repository_error", "HEAD target is not valid UTF-8")
+            })?;
+            Ok(Some(target))
+        }
+        crate::git::head::GixHead::Detached { .. } => Ok(None),
     }
 }
 

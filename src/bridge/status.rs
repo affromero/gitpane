@@ -68,7 +68,7 @@ pub(super) fn query(
 
 pub(super) fn query_opened(
     repo: &Path,
-    common_repo: &git2::Repository,
+    common_repo: &crate::git::RepoHandle,
     scope: &Scope,
     sub_cfg: &SubmoduleConfig,
     include_worktrees: bool,
@@ -101,9 +101,9 @@ pub(super) fn query_opened(
         }
     }
     validate_submodules_opened(scope, repo, common_repo)?;
-    let is_linked_worktree = is_registered_linked_worktree(common_repo, repo)?;
+    let is_linked_worktree = is_registered_linked_worktree(common_repo.gix(), repo)?;
     let common_dir = common_repo
-        .commondir()
+        .common_dir()
         .canonicalize()
         .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
     let failure = RefCell::new(None);
@@ -186,7 +186,7 @@ pub(super) fn query_opened(
             }
         }
         let symlink_set: HashSet<&Path> = symlinks.iter().copied().collect();
-        let batch = watched_symlinks(common_repo, &symlinks);
+        let batch = watched_symlinks(common_repo.gix(), &symlinks);
         for path in paths {
             let entry = (|| {
                 if let Some(error) = initial_errors.remove(path) {
@@ -200,14 +200,14 @@ pub(super) fn query_opened(
                             BridgeError::new("repository_error", error.to_string())
                         })?;
                         if batch_status.fallback.contains(path) {
-                            watched_file(common_repo, path).map_err(|error| {
+                            watched_file(common_repo.gix(), path).map_err(|error| {
                                 BridgeError::new("repository_error", error.to_string())
                             })?
                         } else {
                             batch_status.files.get(path).cloned().flatten()
                         }
                     } else {
-                        watched_file(common_repo, path).map_err(|error| {
+                        watched_file(common_repo.gix(), path).map_err(|error| {
                             BridgeError::new("repository_error", error.to_string())
                         })?
                     }
@@ -270,7 +270,7 @@ pub(super) fn query_opened(
     let mut incomplete_submodules = Vec::new();
     let mut incomplete_submodules_omitted = 0usize;
     if result.has_submodules {
-        let registrations = submodule_registrations(common_repo)
+        let registrations = submodule_registrations(common_repo.gix())
             .map_err(|error| BridgeError::new("repository_error", error.to_string()))?;
         for entry in registrations {
             if !entry.configured_path || entry.configured_index_oid.is_some() {
@@ -331,7 +331,7 @@ pub(super) fn query_opened(
     let (rechecked_path, rechecked_repo) = scope.repository_open(repo)?;
     if rechecked_path != repo
         || RepositoryIdentity::read_opened(repo, &rechecked_repo)? != repo_identity
-        || is_registered_linked_worktree(common_repo, repo)? != is_linked_worktree
+        || is_registered_linked_worktree(common_repo.gix(), repo)? != is_linked_worktree
     {
         return Err(BridgeError::new(
             "stale_target",
@@ -344,10 +344,10 @@ pub(super) fn query_opened(
 fn validate_submodules_opened(
     scope: &Scope,
     repo: &Path,
-    opened: &git2::Repository,
+    opened: &crate::git::RepoHandle,
 ) -> Result<(), BridgeError> {
     scope.validate_status_submodules_opened(repo, opened, |child, child_repo| {
-        validate_initialized_submodule_repo(child_repo).map_err(|error| {
+        validate_initialized_submodule_repo(child_repo.gix()).map_err(|error| {
             BridgeError::new(
                 "repository_error",
                 format!("submodule {}: {error}", child.display()),
@@ -360,12 +360,13 @@ fn validate_submodules_opened(
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use git2::Repository;
+    use gix::index::entry::Mode;
     use serde_json::Value;
     use tempfile::TempDir;
 
     use crate::bridge::scope::Scope;
     use crate::config::SubmoduleConfig;
+    use crate::git::test_fixture::TestRepo;
 
     use super::query;
 
@@ -373,7 +374,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let repo = temp.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
-        Repository::init(&repo).unwrap();
+        TestRepo::init(&repo);
         let repo = repo.canonicalize().unwrap();
         let scope = Scope::new(vec![repo.clone()]).unwrap();
         (temp, repo, scope)
@@ -394,8 +395,8 @@ mod tests {
     #[test]
     fn status_reports_configured_paths_without_stage_zero_gitlinks() {
         let (_temp, repo, scope) = fixture();
-        let repository = Repository::open(&repo).unwrap();
-        Repository::init(repo.join("child")).unwrap();
+        let repository = TestRepo::open(&repo);
+        TestRepo::init(&repo.join("child"));
         std::fs::write(
             repo.join(".gitmodules"),
             "[submodule \"child\"]\n path = ./child\n url = ./child\n[submodule \"url-only\"]\n url = ./other\n",
@@ -405,34 +406,14 @@ mod tests {
             status(&repo, &scope, &[])["incomplete_submodules"],
             serde_json::json!(["child"])
         );
-        let mut index = repository.index().unwrap();
-        let tree = repository.find_tree(index.write_tree().unwrap()).unwrap();
-        let signature = git2::Signature::now("Test", "test@example.invalid").unwrap();
-        let commit = repository
-            .commit(None, &signature, &signature, "initial", &tree, &[])
-            .unwrap();
-        let entry = git2::IndexEntry {
-            ctime: git2::IndexTime::new(0, 0),
-            mtime: git2::IndexTime::new(0, 0),
-            dev: 0,
-            ino: 0,
-            mode: 0o160000,
-            uid: 0,
-            gid: 0,
-            file_size: 0,
-            id: commit,
-            flags: 0,
-            flags_extended: 0,
-            path: b"child".to_vec(),
-        };
-        index.add(&entry).unwrap();
-        index.write().unwrap();
+        let tree = repository.write_tree(&[]);
+        let commit = repository.commit_tree(None, "initial", tree, &[]);
+        repository.stage_entry("child", Mode::COMMIT, commit, 0);
         assert_eq!(
             status(&repo, &scope, &[])["incomplete_submodules"],
             serde_json::json!([])
         );
-        index.remove_path(Path::new("child")).unwrap();
-        index.write().unwrap();
+        repository.remove_from_index("child");
         assert_eq!(
             status(&repo, &scope, &[])["incomplete_submodules"],
             serde_json::json!(["child"])
@@ -472,15 +453,9 @@ mod tests {
             }
         }
         let (temp, repo, scope) = fixture();
-        let repository = Repository::open(&repo).unwrap();
-        let mut index = repository.index().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repository.find_tree(tree_id).unwrap();
-        let signature = git2::Signature::now("Test", "test@example.invalid").unwrap();
-        repository
-            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-            .unwrap();
-        drop(tree);
+        let repository = TestRepo::open(&repo);
+        let tree_id = repository.write_tree(&[]);
+        repository.commit_tree(Some("HEAD"), "initial", tree_id, &[]);
         drop(repository);
         let linked = repo.join("linked");
         let output = crate::git::process::git_command(&repo)
@@ -509,17 +484,17 @@ mod tests {
             before["worktrees"][0]["repo_identity"],
             before_linked["repo_identity"]
         );
-        let linked_repo = Repository::open(&linked).unwrap();
-        let head = linked_repo.head().unwrap().target().unwrap();
-        let gitdir = linked_repo.path().canonicalize().unwrap();
-        let common = linked_repo.commondir().canonicalize().unwrap();
+        let linked_repo = TestRepo::open(&linked);
+        let head = linked_repo.head_oid().unwrap();
+        let gitdir = linked_repo.git_dir().canonicalize().unwrap();
+        let common = linked_repo.common_dir().canonicalize().unwrap();
         drop(linked_repo);
         let backup = temp.path().join("old-gitdir");
         std::fs::rename(&gitdir, &backup).unwrap();
         copy_directory(&backup, &gitdir);
-        let replacement = Repository::open(&linked).unwrap();
-        assert_eq!(replacement.head().unwrap().target(), Some(head));
-        assert_eq!(replacement.commondir().canonicalize().unwrap(), common);
+        let replacement = TestRepo::open(&linked);
+        assert_eq!(replacement.head_oid(), Some(head));
+        assert_eq!(replacement.common_dir().canonicalize().unwrap(), common);
         drop(replacement);
         let after = query_full();
         let after_linked = query(
@@ -584,10 +559,8 @@ mod tests {
         std::fs::write(repo.join(".gitignore"), "new/link\n").unwrap();
         let ignored = status(&repo, &scope, &watched);
         assert!(ignored["files"].as_array().unwrap().is_empty());
-        let repository = Repository::open(&repo).unwrap();
-        let mut index = repository.index().unwrap();
-        index.add_path(Path::new("new/link")).unwrap();
-        index.write().unwrap();
+        let repository = TestRepo::open(&repo);
+        repository.stage_path(Path::new("new/link"));
         let staged = status(&repo, &scope, &watched);
         assert_eq!(staged["files"][0]["status"], "added");
         assert_eq!(staged["files"][0]["staged"], true);
@@ -629,30 +602,16 @@ mod tests {
         let (_temp, repo_path, scope) = fixture();
         std::fs::create_dir(repo_path.join("new")).unwrap();
         symlink("target", repo_path.join("new/Link")).unwrap();
-        let repo = Repository::open(&repo_path).unwrap();
-        repo.config()
-            .unwrap()
-            .set_bool("core.ignorecase", true)
-            .unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("new/Link")).unwrap();
-        index.write().unwrap();
-        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-        let signature = git2::Signature::now("Test", "test@example.invalid").unwrap();
-        repo.commit(
-            Some("HEAD"),
-            &signature,
-            &signature,
-            "track link",
-            &tree,
-            &[],
-        )
-        .unwrap();
+        let repo = TestRepo::open(&repo_path);
+        repo.set_config_bool("core", None, "ignorecase", true);
+        repo.stage_path(Path::new("new/Link"));
+        repo.commit_index("track link");
         std::fs::remove_file(repo_path.join("new/Link")).unwrap();
         symlink("changed", repo_path.join("new/Link")).unwrap();
         let alias = Path::new("new/link");
+        let gix_repo = crate::git::open_gix(&repo_path).unwrap();
         assert!(
-            watched_file(&repo, Path::new("new/Link"))
+            watched_file(&gix_repo, Path::new("new/Link"))
                 .unwrap()
                 .is_some()
         );
@@ -663,7 +622,7 @@ mod tests {
             }
             panic!("reading case-alias fixture failed: {error}");
         }
-        assert!(watched_file(&repo, alias).unwrap().is_some());
+        assert!(watched_file(&gix_repo, alias).unwrap().is_some());
         let response = status(&repo_path, &scope, &[alias.to_path_buf()]);
         assert_eq!(
             response["files"],
@@ -787,28 +746,18 @@ mod tests {
     #[test]
     fn status_treats_invalid_head_placeholder_as_unborn_for_worktrees_and_submodules() {
         let (_temp, repo, _scope) = fixture();
-        let repository = Repository::open(&repo).unwrap();
-        let signature = git2::Signature::now("Test", "test@example.invalid").unwrap();
-        let tree_id = repository.index().unwrap().write_tree().unwrap();
-        let tree = repository.find_tree(tree_id).unwrap();
-        let commit_oid = repository
-            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-            .unwrap();
-        let commit = repository.find_commit(commit_oid).unwrap();
-        repository.branch("wt", &commit, false).unwrap();
+        let repository = TestRepo::open(&repo);
+        let tree_id = repository.write_tree(&[]);
+        let commit_oid = repository.commit_tree(Some("HEAD"), "initial", tree_id, &[]);
+        repository.create_branch("wt", commit_oid);
 
         let linked = repo.parent().unwrap().join("linked-wt");
-        let mut add_opts = git2::WorktreeAddOptions::new();
-        let wt_ref = repository.find_reference("refs/heads/wt").unwrap();
-        add_opts.reference(Some(&wt_ref));
-        repository
-            .worktree("linked-wt", &linked, Some(&add_opts))
-            .unwrap();
+        repository.add_worktree("linked-wt", &linked, Some("refs/heads/wt"));
         let linked = linked.canonicalize().unwrap();
 
         // Simulate Git's transient clone/init HEAD placeholder in the linked worktree.
         let wt_head = repository
-            .commondir()
+            .common_dir()
             .join("worktrees")
             .join("linked-wt")
             .join("HEAD");
@@ -819,7 +768,7 @@ mod tests {
 
         // Also simulate an initialized submodule in `repo` whose HEAD is `.invalid`.
         let sub_dir = repo.join("sub");
-        Repository::init(&sub_dir).unwrap();
+        TestRepo::init(&sub_dir);
         std::fs::write(sub_dir.join(".git/HEAD"), "ref: refs/heads/.invalid\n").unwrap();
         std::fs::write(
             repo.join(".gitmodules"),
@@ -876,23 +825,13 @@ mod tests {
     fn status_skips_deleted_but_registered_in_workspace_worktree() {
         let (_temp, repo, _scope) = fixture();
         let workspace = repo.parent().unwrap().canonicalize().unwrap();
-        let repository = Repository::open(&repo).unwrap();
-        let signature = git2::Signature::now("Test", "test@example.invalid").unwrap();
-        let tree_id = repository.index().unwrap().write_tree().unwrap();
-        let tree = repository.find_tree(tree_id).unwrap();
-        let commit_oid = repository
-            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-            .unwrap();
-        let commit = repository.find_commit(commit_oid).unwrap();
-        repository.branch("deleted-wt", &commit, false).unwrap();
+        let repository = TestRepo::open(&repo);
+        let tree_id = repository.write_tree(&[]);
+        let commit_oid = repository.commit_tree(Some("HEAD"), "initial", tree_id, &[]);
+        repository.create_branch("deleted-wt", commit_oid);
 
         let linked = workspace.join("deleted-wt");
-        let mut add_opts = git2::WorktreeAddOptions::new();
-        let wt_ref = repository.find_reference("refs/heads/deleted-wt").unwrap();
-        add_opts.reference(Some(&wt_ref));
-        repository
-            .worktree("deleted-wt", &linked, Some(&add_opts))
-            .unwrap();
+        repository.add_worktree("deleted-wt", &linked, Some("refs/heads/deleted-wt"));
         std::fs::remove_dir_all(&linked).unwrap();
 
         let scope = Scope::new(vec![workspace]).unwrap();

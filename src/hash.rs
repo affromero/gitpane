@@ -13,14 +13,15 @@ pub(crate) fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && is_lower_hex(value)
 }
 
-/// Whether `value` is a 40-character lowercase Git SHA-1 object ID.
+/// Whether `value` is a full lowercase Git object ID (40-character SHA-1 or
+/// 64-character SHA-256).
 pub(crate) fn is_lower_oid_hex(value: &str) -> bool {
-    value.len() == 40 && is_lower_hex(value)
+    matches!(value.len(), 40 | 64) && is_lower_hex(value)
 }
 
-/// Whether `value` is a 40-character ASCII hex Git SHA-1 object ID (any case).
+/// Whether `value` is a full ASCII hex Git object ID (SHA-1 or SHA-256, any case).
 pub(crate) fn is_oid_hex(value: &str) -> bool {
-    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn is_lower_hex(value: &str) -> bool {
@@ -52,5 +53,11 @@ mod tests {
         assert!(!is_lower_oid_hex(&"A".repeat(40)));
         assert!(is_oid_hex(&"A".repeat(40)));
         assert!(!is_oid_hex(&"g".repeat(40)));
+        assert!(is_lower_oid_hex(&"a".repeat(64)));
+        assert!(is_oid_hex(&"A".repeat(64)));
+        for length in [39, 41, 63, 65] {
+            assert!(!is_lower_oid_hex(&"a".repeat(length)));
+            assert!(!is_oid_hex(&"a".repeat(length)));
+        }
     }
 }

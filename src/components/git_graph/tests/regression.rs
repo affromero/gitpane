@@ -1,23 +1,12 @@
 use super::super::*;
 use crate::components::Component;
-use git2::{Oid, Repository, Signature};
+use crate::git::ObjectId;
+use crate::git::test_fixture::TestRepo;
 use ratatui::{Terminal, backend::TestBackend};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-fn commit(repo: &Repository, message: &str) -> Oid {
-    let signature = Signature::now("Alice", "alice@example.com").unwrap();
-    let tree_id = repo.index().unwrap().write_tree().unwrap();
-    let tree = repo.find_tree(tree_id).unwrap();
-    let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
-    repo.commit(
-        Some("HEAD"),
-        &signature,
-        &signature,
-        message,
-        &tree,
-        &parent.iter().collect::<Vec<_>>(),
-    )
-    .unwrap()
+fn commit(repo: &TestRepo, message: &str) -> ObjectId {
+    repo.commit_index_as("Alice", "alice@example.com", 1_700_000_000, message)
 }
 
 async fn next_rows(rx: &mut UnboundedReceiver<Action>) -> (u64, Vec<GraphRow>) {
@@ -36,7 +25,7 @@ async fn next_rows(rx: &mut UnboundedReceiver<Action>) -> (u64, Vec<GraphRow>) {
 
 fn row(id: u8, message: &str) -> GraphRow {
     let mut row = super::tests::mock_row("abcdef0", message, "Alice");
-    row.oid = Oid::from_bytes(&[id; 20]).unwrap();
+    row.oid = ObjectId::from_bytes(&[id; 20]).unwrap();
     row
 }
 
@@ -103,7 +92,7 @@ fn closing_commit_details_rejects_pending_reopens() {
 #[tokio::test]
 async fn changing_filters_during_load_applies_the_latest_filter() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = Repository::init(dir.path()).unwrap();
+    let repo = TestRepo::init(dir.path());
     commit(&repo, "Alice commit");
     let mut graph = GitGraph::new(Arc::new(Theme::default()));
     graph.graph_options.show_stats = false;
@@ -135,7 +124,7 @@ async fn changing_filters_during_load_applies_the_latest_filter() {
 #[tokio::test]
 async fn refresh_requested_during_build_reads_new_commits() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = Repository::init(dir.path()).unwrap();
+    let repo = TestRepo::init(dir.path());
     commit(&repo, "original");
     let mut graph = GitGraph::new(Arc::new(Theme::default()));
     graph.graph_options.show_stats = false;
@@ -188,7 +177,7 @@ async fn refresh_requested_during_failed_build_retries_the_repository() {
     let Action::GraphError { message, .. } = action else {
         panic!("an uninitialized repository should report a graph error");
     };
-    let repo = Repository::init(dir.path()).unwrap();
+    let repo = TestRepo::init(dir.path());
     commit(&repo, "repository available");
     graph.force_reload_repo(dir.path().into(), "repo");
     graph.set_error(message);

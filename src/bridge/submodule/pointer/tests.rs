@@ -1,58 +1,38 @@
 mod diagnostic_tests;
 
 use super::*;
-use git2::{Repository, Signature};
+use std::str::FromStr;
 
-fn setup() -> (tempfile::TempDir, PathBuf, Repository, Scope) {
+use crate::git::ObjectId;
+use crate::git::test_fixture::TestRepo;
+use gix::index::entry::Mode;
+
+fn setup() -> (tempfile::TempDir, PathBuf, TestRepo, Scope) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("repo");
     std::fs::create_dir(&path).unwrap();
-    let repo = Repository::init(&path).unwrap();
-    std::fs::write(path.join("seed"), "seed").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("seed")).unwrap();
-    index.write().unwrap();
-    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-    let sig = Signature::now("Test", "test@example.invalid").unwrap();
-    repo.commit(Some("HEAD"), &sig, &sig, "initial", &tree, &[])
-        .unwrap();
-    drop(tree);
+    let repo = TestRepo::init(&path);
+    repo.commit_file("seed", "seed", "initial");
     let scope = Scope::new(vec![path.clone()]).unwrap();
     (temp, path, repo, scope)
 }
 
-fn put(repo: &Repository, path: &str, mode: u32, oid: git2::Oid, stage: u16) {
-    let mut index = repo.index().unwrap();
-    let template = index.get_path(Path::new("seed"), 0).unwrap();
-    let entry = git2::IndexEntry {
-        ctime: template.ctime,
-        mtime: template.mtime,
-        dev: template.dev,
-        ino: template.ino,
-        mode,
-        uid: template.uid,
-        gid: template.gid,
-        file_size: 0,
-        id: oid,
-        flags: (template.flags & !(3 << 12)) | (stage << 12),
-        flags_extended: template.flags_extended,
-        path: path.as_bytes().to_vec(),
+fn put(repo: &TestRepo, path: &str, mode: u32, oid: ObjectId, stage: u8) {
+    let mode = match mode {
+        0o160000 => Mode::COMMIT,
+        0o100644 => Mode::FILE,
+        other => panic!("unexpected mode {other:#o}"),
     };
-    index.add(&entry).unwrap();
-    index.write().unwrap();
+    repo.stage_entry(path, mode, oid, stage);
 }
 
-fn commit(repo: &Repository) {
-    let tree_id = repo.index().unwrap().write_tree().unwrap();
-    let tree = repo.find_tree(tree_id).unwrap();
-    let parent = repo.head().unwrap().peel_to_commit().unwrap();
-    let sig = Signature::now("Test", "test@example.invalid").unwrap();
-    repo.commit(Some("HEAD"), &sig, &sig, "update", &tree, &[&parent])
-        .unwrap();
+fn commit(repo: &TestRepo) {
+    repo.commit_index("update");
 }
 
-fn request(repo: &Repository, path: &Path, name: &str, group: &str) -> CompareRequest {
-    let record = changes::current_record(repo, &SubmoduleConfig::default(), name, group)
+fn request(path: &Path, name: &str, group: &str) -> CompareRequest {
+    let gix_repo = crate::git::open_gix(path).unwrap();
+    let record = changes::current_record(&gix_repo, &SubmoduleConfig::default(), name, group)
         .unwrap()
         .unwrap();
     assert_eq!(record["is_submodule"], true, "{record:?}");
@@ -89,16 +69,16 @@ fn read(
 #[test]
 fn staged_gitlinks_use_head_and_index_and_reject_same_status_oid_changes() {
     let (_temp, path, repo, scope) = setup();
-    let first = repo.head().unwrap().target().unwrap();
+    let first = repo.head_oid().unwrap();
     put(&repo, "child", 0o160000, first, 0);
-    let added = request(&repo, &path, "child", "index");
+    let added = request(&path, "child", "index");
     let added_snapshot = compare(&scope, added, &SubmoduleConfig::default()).unwrap();
     assert!(added_snapshot["sides"]["base"].is_null());
     assert_eq!(added_snapshot["sides"]["index"]["oid"], first.to_string());
     commit(&repo);
-    let second = repo.head().unwrap().target().unwrap();
+    let second = repo.head_oid().unwrap();
     put(&repo, "child", 0o160000, second, 0);
-    let selected = request(&repo, &path, "child", "index");
+    let selected = request(&path, "child", "index");
     let snapshot = compare(
         &scope,
         CompareRequest {
@@ -115,12 +95,17 @@ fn staged_gitlinks_use_head_and_index_and_reject_same_status_oid_changes() {
         read(&scope, &selected, &snapshot, "index").unwrap()["content"],
         format!("Subproject commit {second}\n")
     );
-    let third = git2::Oid::from_str("1111111111111111111111111111111111111111").unwrap();
+    let third = ObjectId::from_str("1111111111111111111111111111111111111111").unwrap();
     put(&repo, "child", 0o160000, third, 0);
     assert_eq!(
-        changes::current_record(&repo, &SubmoduleConfig::default(), "child", "index")
-            .unwrap()
-            .unwrap(),
+        changes::current_record(
+            &crate::git::open_gix(&path).unwrap(),
+            &SubmoduleConfig::default(),
+            "child",
+            "index"
+        )
+        .unwrap()
+        .unwrap(),
         selected.record
     );
     assert_eq!(
@@ -129,10 +114,8 @@ fn staged_gitlinks_use_head_and_index_and_reject_same_status_oid_changes() {
             .code,
         "stale_target"
     );
-    let mut index = repo.index().unwrap();
-    index.remove_path(Path::new("child")).unwrap();
-    index.write().unwrap();
-    let deleted = request(&repo, &path, "child", "index");
+    repo.remove_from_index("child");
+    let deleted = request(&path, "child", "index");
     let snapshot = compare(&scope, deleted, &SubmoduleConfig::default()).unwrap();
     assert_eq!(snapshot["sides"]["base"]["kind"], "gitlink");
     assert!(snapshot["sides"]["index"].is_null());
@@ -141,12 +124,12 @@ fn staged_gitlinks_use_head_and_index_and_reject_same_status_oid_changes() {
 #[test]
 fn conflicted_stages_include_blob_and_gitlink_and_guard_changed_blob() {
     let (_temp, path, repo, scope) = setup();
-    let oid = repo.head().unwrap().target().unwrap();
-    let blob = repo.blob(b"first version\n").unwrap();
+    let oid = repo.head_oid().unwrap();
+    let blob = repo.write_blob(b"first version\n");
     put(&repo, "child", 0o160000, oid, 1);
     put(&repo, "child", 0o100644, blob, 2);
     put(&repo, "child", 0o160000, oid, 3);
-    let selected = request(&repo, &path, "child", "merge");
+    let selected = request(&path, "child", "merge");
     let snapshot = compare(
         &scope,
         CompareRequest {
@@ -163,16 +146,16 @@ fn conflicted_stages_include_blob_and_gitlink_and_guard_changed_blob() {
         read(&scope, &selected, &snapshot, "ours").unwrap()["content"],
         "first version\n"
     );
-    let replacement = repo.blob(b"second version\n").unwrap();
+    let replacement = repo.write_blob(b"second version\n");
     put(&repo, "child", 0o100644, replacement, 2);
     assert_eq!(
         read(&scope, &selected, &snapshot, "ours").unwrap_err().code,
         "stale_target"
     );
     for bytes in [vec![b'x'; MAX_CONTENT + 1], b"binary\0data".to_vec()] {
-        let blob = repo.blob(&bytes).unwrap();
+        let blob = repo.write_blob(&bytes);
         put(&repo, "child", 0o100644, blob, 2);
-        let selected = request(&repo, &path, "child", "merge");
+        let selected = request(&path, "child", "merge");
         let snapshot = compare(
             &scope,
             CompareRequest {
@@ -193,12 +176,12 @@ fn conflicted_stages_include_blob_and_gitlink_and_guard_changed_blob() {
 #[test]
 fn staged_gitlink_typechange_exposes_both_real_parent_sides() {
     let (_temp, path, repo, scope) = setup();
-    let oid = repo.head().unwrap().target().unwrap();
+    let oid = repo.head_oid().unwrap();
     put(&repo, "child", 0o160000, oid, 0);
     commit(&repo);
-    let blob = repo.blob(b"replacement\n").unwrap();
+    let blob = repo.write_blob(b"replacement\n");
     put(&repo, "child", 0o100644, blob, 0);
-    let selected = request(&repo, &path, "child", "index");
+    let selected = request(&path, "child", "index");
     let snapshot = compare(
         &scope,
         CompareRequest {
@@ -222,15 +205,13 @@ fn unborn_addition_and_missing_conflict_stage_remain_empty() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("unborn");
     std::fs::create_dir(&path).unwrap();
-    let repo = Repository::init(&path).unwrap();
+    let repo = TestRepo::init(&path);
     std::fs::write(path.join("seed"), "seed").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("seed")).unwrap();
-    index.write().unwrap();
-    let arbitrary = git2::Oid::from_str("1111111111111111111111111111111111111111").unwrap();
+    repo.stage_path(Path::new("seed"));
+    let arbitrary = ObjectId::from_str("1111111111111111111111111111111111111111").unwrap();
     put(&repo, "child", 0o160000, arbitrary, 0);
     let scope = Scope::new(vec![path.clone()]).unwrap();
-    let selected = request(&repo, &path, "child", "index");
+    let selected = request(&path, "child", "index");
     let snapshot = compare(
         &scope,
         CompareRequest {
@@ -247,11 +228,9 @@ fn unborn_addition_and_missing_conflict_stage_remain_empty() {
         read(&scope, &selected, &snapshot, "base").unwrap()["content"],
         ""
     );
-    let mut index = repo.index().unwrap();
-    index.remove_path(Path::new("child")).unwrap();
-    index.write().unwrap();
+    repo.remove_from_index("child");
     put(&repo, "child", 0o160000, arbitrary, 2);
-    let selected = request(&repo, &path, "child", "merge");
+    let selected = request(&path, "child", "merge");
     let snapshot = compare(
         &scope,
         CompareRequest {
@@ -270,9 +249,9 @@ fn unborn_addition_and_missing_conflict_stage_remain_empty() {
 #[test]
 fn content_rejects_untrusted_snapshots_and_outside_scope() {
     let (_temp, path, repo, scope) = setup();
-    let oid = repo.head().unwrap().target().unwrap();
+    let oid = repo.head_oid().unwrap();
     put(&repo, "child", 0o160000, oid, 0);
-    let selected = request(&repo, &path, "child", "index");
+    let selected = request(&path, "child", "index");
     let mut snapshot = compare(
         &scope,
         CompareRequest {
@@ -311,11 +290,11 @@ fn expected(snapshot: &Value) -> ExpectedSnapshot {
 #[test]
 fn batch_validates_many_snapshots_and_identifies_one_changed_pointer() {
     let (_temp, path, repo, scope) = setup();
-    let oid = repo.head().unwrap().target().unwrap();
+    let oid = repo.head_oid().unwrap();
     put(&repo, "one", 0o160000, oid, 0);
     put(&repo, "two", 0o160000, oid, 0);
-    let one = request(&repo, &path, "one", "index");
-    let two = request(&repo, &path, "two", "index");
+    let one = request(&path, "one", "index");
+    let two = request(&path, "two", "index");
     let one_snapshot = compare(
         &scope,
         CompareRequest {
@@ -357,12 +336,17 @@ fn batch_validates_many_snapshots_and_identifies_one_changed_pointer() {
             .iter()
             .all(|result| result["valid"] == true)
     );
-    let replacement = git2::Oid::from_str("1111111111111111111111111111111111111111").unwrap();
+    let replacement = ObjectId::from_str("1111111111111111111111111111111111111111").unwrap();
     put(&repo, "two", 0o160000, replacement, 0);
     assert_eq!(
-        changes::current_record(&repo, &SubmoduleConfig::default(), "two", "index")
-            .unwrap()
-            .unwrap(),
+        changes::current_record(
+            &crate::git::open_gix(&path).unwrap(),
+            &SubmoduleConfig::default(),
+            "two",
+            "index"
+        )
+        .unwrap()
+        .unwrap(),
         two.record
     );
     let response = validate_batch(&scope, make_request(), &SubmoduleConfig::default()).unwrap();

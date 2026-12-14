@@ -625,22 +625,7 @@ async fn worktree_refresh_shows_new_commits_after_closing_details() {
     };
     let mut app = App::new(config).unwrap();
     let wt = tmp.path().join("live-wt");
-    let repo = git2::Repository::init(&wt).unwrap();
-    let commit = |message: &str| {
-        let signature = git2::Signature::now("Test", "test@example.com").unwrap();
-        let tree_id = repo.index().unwrap().write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
-        repo.commit(
-            Some("HEAD"),
-            &signature,
-            &signature,
-            message,
-            &tree,
-            &parent.iter().collect::<Vec<_>>(),
-        )
-        .unwrap()
-    };
+    let repo = crate::git::test_fixture::TestRepo::init(&wt);
     async fn finish_graph(app: &mut App) {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -658,7 +643,7 @@ async fn worktree_refresh_shows_new_commits_after_closing_details() {
         .await
         .expect("graph did not finish loading");
     }
-    let initial = commit("INITIAL_COMMIT");
+    let initial = repo.commit_index_at("INITIAL_COMMIT", 1_700_000_000);
     app.active_worktree = Some(ActiveWorktree {
         path: wt.clone(),
         repo_id: RepoId(wt.clone()),
@@ -677,7 +662,7 @@ async fn worktree_refresh_shows_new_commits_after_closing_details() {
     let _ = app
         .git_graph
         .set_commit_files(initial.to_string(), "INITIAL_COMMIT".into(), vec![]);
-    commit("NEW_WORKTREE_COMMIT");
+    repo.commit_index_at("NEW_WORKTREE_COMMIT", 1_700_000_001);
     app.refresh_active_worktree(false);
     assert!(
         app.git_graph.has_detail(),

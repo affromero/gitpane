@@ -1,11 +1,12 @@
 use super::*;
+use crate::git::test_fixture::TestRepo;
 
 #[tokio::test]
 async fn local_poll_removes_deleted_repositories_without_watcher_events() {
     for delete_metadata_only in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("repo");
-        git2::Repository::init(&path).unwrap();
+        TestRepo::init(&path);
         let path = path.canonicalize().unwrap();
         let mut config = Config {
             root_dirs: vec![],
@@ -86,7 +87,7 @@ async fn drain_buffered_events(rx: &mut UnboundedReceiver<Event>) {
 async fn manually_added_repo_refreshes_in_doze_and_removal_stops_its_events() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("pinned");
-    git2::Repository::init(&path).unwrap();
+    TestRepo::init(&path);
     let path = path.canonicalize().unwrap();
     let mut config = Config {
         root_dirs: vec![],
@@ -134,8 +135,8 @@ async fn older_watcher_completion_cannot_replace_newer_membership() {
     let dir = tempfile::tempdir().unwrap();
     let old_path = dir.path().join("old");
     let new_path = dir.path().join("new");
-    git2::Repository::init(&old_path).unwrap();
-    git2::Repository::init(&new_path).unwrap();
+    TestRepo::init(&old_path);
+    TestRepo::init(&new_path);
     let old_path = old_path.canonicalize().unwrap();
     let new_path = new_path.canonicalize().unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();

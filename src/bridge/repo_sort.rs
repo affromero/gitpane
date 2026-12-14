@@ -97,6 +97,7 @@ pub(super) fn sort(scope: &Scope, request: Request) -> Result<Value, BridgeError
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::test_fixture::TestRepo;
 
     #[test]
     fn sorting_preserves_nested_gitlink_groups_and_rejects_outside_repositories() {
@@ -106,26 +107,13 @@ mod tests {
         let other_path = workspace.join("a-other");
         std::fs::create_dir_all(&parent_path).unwrap();
         std::fs::create_dir_all(&other_path).unwrap();
-        let parent = git2::Repository::init(&parent_path).unwrap();
-        git2::Repository::init(&other_path).unwrap();
-        let tree = parent
-            .find_tree(parent.index().unwrap().write_tree().unwrap())
-            .unwrap();
-        let signature = git2::Signature::now("Test", "test@example.invalid").unwrap();
-        parent
-            .commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-            .unwrap();
+        let parent = TestRepo::init(&parent_path);
+        TestRepo::init(&other_path);
+        let tree = parent.write_tree(&[]);
+        let head = parent.commit_tree(Some("HEAD"), "initial", tree, &[]);
         let child_path = parent_path.join("a-child");
-        let head = parent.head().unwrap().peel_to_commit().unwrap();
-        let reference = parent
-            .branch("child", &head, false)
-            .unwrap()
-            .into_reference();
-        let mut options = git2::WorktreeAddOptions::new();
-        options.reference(Some(&reference));
-        parent
-            .worktree("child", &child_path, Some(&options))
-            .unwrap();
+        parent.create_branch("child", head);
+        parent.add_worktree("child", &child_path, Some("refs/heads/child"));
         let scope = Scope::new(vec![workspace]).unwrap();
         let make = |order: &str| Request {
             order: order.into(),
@@ -161,7 +149,7 @@ mod tests {
         );
         let outside = temporary.path().join("outside");
         std::fs::create_dir(&outside).unwrap();
-        git2::Repository::init(&outside).unwrap();
+        TestRepo::init(&outside);
         let mut request = make("alphabetical");
         request.repositories.push(Entry {
             path: outside,

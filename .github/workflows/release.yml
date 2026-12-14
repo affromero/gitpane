@@ -105,8 +105,6 @@ jobs:
 
       - name: Build (Linux glibc baseline)
         if: matrix.glibc != ''
-        env:
-          LIBZ_SYS_STATIC: "1"
         run: cargo zigbuild --locked --release --target ${{ matrix.target }}.${{ matrix.glibc }}
 
       - name: Build

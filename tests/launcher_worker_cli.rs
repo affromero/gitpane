@@ -34,7 +34,13 @@ fn check_probe_cancellation(signal: bool) {
     let root = temporary.path().canonicalize().unwrap();
     let repo = root.join("repo");
     std::fs::create_dir(&repo).unwrap();
-    git2::Repository::init(&repo).unwrap();
+    gix::ThreadSafeRepository::init_opts(
+        &repo,
+        gix::create::Kind::WithWorktree,
+        gix::create::Options::default(),
+        gix::open::Options::isolated(),
+    )
+    .unwrap();
     let config = root.join("config.toml");
     std::fs::write(
         &config,

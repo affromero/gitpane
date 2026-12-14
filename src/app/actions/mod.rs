@@ -579,16 +579,12 @@ mod tests {
     async fn selecting_a_worktree_submodule_uses_its_checkout_and_status() {
         let temp = tempfile::tempdir().unwrap();
         let parent = temp.path().join("parent");
-        let repo = git2::Repository::init(&parent).unwrap();
-        let tree_id = repo.index().unwrap().write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let signature = git2::Signature::now("Test", "test@example.invalid").unwrap();
-        repo.commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-            .unwrap();
+        let repo = crate::git::test_fixture::TestRepo::init(&parent);
+        repo.commit_index("initial");
         let linked = temp.path().join("linked");
-        repo.worktree("linked", &linked, None).unwrap();
+        repo.add_worktree("linked", &linked, None);
         let linked = linked.canonicalize().unwrap();
-        git2::Repository::init(linked.join("child")).unwrap();
+        crate::git::test_fixture::TestRepo::init(&linked.join("child"));
         let info = |state| SubmoduleInfo {
             name: "child".into(),
             path: "child".into(),

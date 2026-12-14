@@ -1,21 +1,20 @@
+use std::str::FromStr;
+
+use gix::index::entry::Mode;
+
 use super::super::*;
 use super::test_support::{
     add_commit_on_head, commit_index, init_repo_with_submodule, init_temp_repo,
     stage_submodule_pointer,
 };
+use crate::git::ObjectId;
+use crate::git::test_fixture::{TestRepo, set_config_file};
 
 #[test]
 fn staged_and_working_gitlink_changes_are_independent() {
     let (tmp, _source, _child) = init_repo_with_submodule();
-    let repo = Repository::open(tmp.path()).unwrap();
-    let committed = repo
-        .head()
-        .unwrap()
-        .peel_to_tree()
-        .unwrap()
-        .get_name("my-sub")
-        .unwrap()
-        .id();
+    let repo = TestRepo::open(tmp.path());
+    let committed = repo.index_entry_oid("my-sub", 0).unwrap();
     let staged = super::test_support::add_unpushed_commit_in_sub(tmp.path(), "my-sub");
     assert_ne!(staged, committed);
     stage_submodule_pointer(tmp.path(), "my-sub");
@@ -27,7 +26,8 @@ fn staged_and_working_gitlink_changes_are_independent() {
             .find(|entry| entry.path == Path::new("my-sub"))
             .unwrap();
         assert_eq!(pointer.recorded_commits, Some((committed, staged)));
-        let records = collect_changes(&repo, &SubmoduleConfig::default(), 100).unwrap();
+        let gix_repo = crate::git::open_gix(tmp.path()).unwrap();
+        let records = collect_changes(&gix_repo, &SubmoduleConfig::default(), 100).unwrap();
         let records = serde_json::to_value(records).unwrap();
         records
             .as_array()
@@ -46,17 +46,10 @@ fn staged_and_working_gitlink_changes_are_independent() {
         record_kinds(),
         vec![("index".to_owned(), "index_modified".to_owned())]
     );
-    let child = Repository::open(tmp.path().join("my-sub")).unwrap();
+    let child = TestRepo::open(&tmp.path().join("my-sub"));
     let working = add_commit_on_head(&child, "next.rs", "next change");
     assert_ne!(working, staged);
-    assert_eq!(
-        repo.index()
-            .unwrap()
-            .get_path(Path::new("my-sub"), 0)
-            .unwrap()
-            .id,
-        staged
-    );
+    assert_eq!(repo.index_entry_oid("my-sub", 0), Some(staged));
     assert_eq!(
         record_kinds(),
         vec![
@@ -68,13 +61,8 @@ fn staged_and_working_gitlink_changes_are_independent() {
 
 #[test]
 fn nested_child_observations_preserve_git_ignore_and_state_rules() {
-    use git2::{SubmoduleIgnore, SubmoduleStatus};
-    let mask = SubmoduleStatus::WD_ADDED
-        | SubmoduleStatus::WD_DELETED
-        | SubmoduleStatus::WD_MODIFIED
-        | SubmoduleStatus::WD_INDEX_MODIFIED
-        | SubmoduleStatus::WD_WD_MODIFIED
-        | SubmoduleStatus::WD_UNTRACKED;
+    use super::super::submodule::{SubmoduleIgnore, SubmoduleStatusFlags as F};
+
     for (nested_ignore, diff_ignore) in [
         ("none", None),
         ("untracked", None),
@@ -84,6 +72,7 @@ fn nested_child_observations_preserve_git_ignore_and_state_rules() {
         ("none", Some("dirty")),
         ("none", Some("all")),
     ] {
+        let effective = diff_ignore.unwrap_or(nested_ignore);
         for scenario in [
             "untracked",
             "working",
@@ -94,58 +83,41 @@ fn nested_child_observations_preserve_git_ignore_and_state_rules() {
             "removed-from-index",
         ] {
             let (tmp, _source, _repo) = init_repo_with_submodule();
-            let parent = Repository::open(tmp.path()).unwrap();
-            let child = Repository::open(tmp.path().join("my-sub")).unwrap();
+            let parent = TestRepo::open(tmp.path());
+            let child = TestRepo::open(&tmp.path().join("my-sub"));
             if let Some(value) = diff_ignore {
-                child
-                    .config()
-                    .unwrap()
-                    .set_str("diff.ignoreSubmodules", value)
-                    .unwrap();
+                child.set_config("diff", None, "ignoreSubmodules", value);
             }
             let (source, nested) = init_temp_repo();
             add_commit_on_head(&nested, "nested.txt", "initial");
-            let mut link = child
-                .submodule(source.path().to_str().unwrap(), Path::new("nested"), true)
-                .unwrap();
-            link.clone(None).unwrap();
-            link.add_finalize().unwrap();
-            drop(link);
-            git2::Config::open(&tmp.path().join("my-sub/.gitmodules"))
-                .unwrap()
-                .set_str("submodule.nested.ignore", nested_ignore)
-                .unwrap();
-            let mut index = child.index().unwrap();
-            index.add_path(Path::new(".gitmodules")).unwrap();
-            index.write().unwrap();
+            child.add_submodule(source.path(), "nested");
+            set_config_file(
+                &tmp.path().join("my-sub/.gitmodules"),
+                "submodule",
+                Some("nested"),
+                "ignore",
+                nested_ignore,
+            );
+            child.stage_path(Path::new(".gitmodules"));
             commit_index(&child, "Add nested submodule");
             stage_submodule_pointer(tmp.path(), "my-sub");
             commit_index(&parent, "Record nested child");
-            let recorded = parent
-                .index()
-                .unwrap()
-                .get_path(Path::new("my-sub"), 0)
-                .unwrap()
-                .id;
+            let recorded = parent.index_entry_oid("my-sub", 0).unwrap();
             let nested_path = tmp.path().join("my-sub/nested");
             match scenario {
                 "untracked" => std::fs::write(nested_path.join("new.txt"), "new").unwrap(),
                 "working" | "staged" => {
                     std::fs::write(nested_path.join("nested.txt"), "changed").unwrap();
                     if scenario == "staged" {
-                        let inner = Repository::open(&nested_path).unwrap();
-                        let mut index = inner.index().unwrap();
-                        index.add_path(Path::new("nested.txt")).unwrap();
-                        index.write().unwrap();
+                        let inner = TestRepo::open(&nested_path);
+                        inner.stage_path(Path::new("nested.txt"));
                     }
                 }
                 "pointer" => {
-                    add_commit_on_head(&Repository::open(&nested_path).unwrap(), "new.txt", "new");
+                    add_commit_on_head(&TestRepo::open(&nested_path), "new.txt", "new");
                 }
                 "removed-from-index" => {
-                    let mut index = child.index().unwrap();
-                    index.remove_path(Path::new("nested")).unwrap();
-                    index.write().unwrap();
+                    child.remove_from_index("nested");
                 }
                 "missing" | "uninitialized" => {
                     std::fs::remove_dir_all(&nested_path).unwrap();
@@ -155,19 +127,57 @@ fn nested_child_observations_preserve_git_ignore_and_state_rules() {
                 }
                 _ => unreachable!(),
             }
-            for ignore in [
+            for gix_ignore in [
                 SubmoduleIgnore::None,
                 SubmoduleIgnore::Untracked,
                 SubmoduleIgnore::Dirty,
                 SubmoduleIgnore::All,
             ] {
-                let expected = parent.submodule_status("my-sub", ignore).unwrap();
+                let expected =
+                    if matches!(gix_ignore, SubmoduleIgnore::Dirty | SubmoduleIgnore::All) {
+                        F::empty()
+                    } else {
+                        match scenario {
+                            "removed-from-index" => {
+                                if gix_ignore == SubmoduleIgnore::None {
+                                    F::WD_INDEX_MODIFIED | F::WD_UNTRACKED
+                                } else {
+                                    F::WD_INDEX_MODIFIED
+                                }
+                            }
+                            "missing" => F::WD_WD_MODIFIED,
+                            "uninitialized" => F::empty(),
+                            "untracked" => {
+                                if effective == "none" {
+                                    F::WD_WD_MODIFIED
+                                } else {
+                                    F::empty()
+                                }
+                            }
+                            "working" | "staged" => {
+                                if matches!(effective, "none" | "untracked") {
+                                    F::WD_WD_MODIFIED
+                                } else {
+                                    F::empty()
+                                }
+                            }
+                            "pointer" => {
+                                if effective != "all" {
+                                    F::WD_WD_MODIFIED
+                                } else {
+                                    F::empty()
+                                }
+                            }
+                            _ => unreachable!(),
+                        }
+                    };
+                let gix_child = crate::git::open_gix(&tmp.path().join("my-sub")).unwrap();
                 let observed =
-                    super::super::submodule::observe_child(&child, Some(recorded), ignore).unwrap();
+                    super::super::submodule::observe_child(&gix_child, Some(recorded), gix_ignore)
+                        .unwrap();
                 assert_eq!(
-                    observed.status & mask,
-                    expected & mask,
-                    "{scenario} {ignore:?} nested={nested_ignore} diff={diff_ignore:?}"
+                    observed.status, expected,
+                    "{scenario} {gix_ignore:?} nested={nested_ignore} diff={diff_ignore:?}"
                 );
             }
         }
@@ -178,23 +188,28 @@ fn nested_child_observations_preserve_git_ignore_and_state_rules() {
 fn working_submodule_records_follow_repository_diff_ignore_configuration() {
     for registration_ignore in ["none", "untracked", "dirty", "all"] {
         for ignore in ["none", "untracked", "dirty", "all", "invalid", "valueless"] {
+            let effective = match ignore {
+                "valueless" => "all",
+                "invalid" => "none",
+                other => other,
+            };
             for scenario in ["working", "untracked", "pointer"] {
                 let (tmp, _source, _child) = init_repo_with_submodule();
-                let repo = Repository::open(tmp.path()).unwrap();
-                git2::Config::open(&tmp.path().join(".gitmodules"))
-                    .unwrap()
-                    .set_str("submodule.my-sub.ignore", registration_ignore)
-                    .unwrap();
+                let repo = TestRepo::open(tmp.path());
+                set_config_file(
+                    &tmp.path().join(".gitmodules"),
+                    "submodule",
+                    Some("my-sub"),
+                    "ignore",
+                    registration_ignore,
+                );
                 if ignore == "valueless" {
-                    let config = repo.path().join("config");
+                    let config = repo.git_dir().join("config");
                     let original = std::fs::read_to_string(&config).unwrap();
                     std::fs::write(config, format!("{original}\n[diff]\nignoreSubmodules\n"))
                         .unwrap();
                 } else {
-                    repo.config()
-                        .unwrap()
-                        .set_str("diff.ignoreSubmodules", ignore)
-                        .unwrap();
+                    repo.set_config("diff", None, "ignoreSubmodules", ignore);
                 }
                 match scenario {
                     "working" => {
@@ -203,7 +218,7 @@ fn working_submodule_records_follow_repository_diff_ignore_configuration() {
                     "untracked" => std::fs::write(tmp.path().join("my-sub/new.rs"), "new").unwrap(),
                     "pointer" => {
                         add_commit_on_head(
-                            &Repository::open(tmp.path().join("my-sub")).unwrap(),
+                            &TestRepo::open(&tmp.path().join("my-sub")),
                             "new.rs",
                             "new",
                         );
@@ -214,17 +229,16 @@ fn working_submodule_records_follow_repository_diff_ignore_configuration() {
                     ignore_dirty: false,
                     warn_unpushed: false,
                 };
-                let mut options = super::super::change_summary::status_options(true, &config);
-                let expected = repo
-                    .statuses(Some(&mut options))
-                    .unwrap()
-                    .iter()
-                    .any(|entry| {
-                        entry.path().is_ok_and(|path| path == "my-sub")
-                            && entry.status().is_wt_modified()
-                    });
+                let expected = match scenario {
+                    "untracked" => effective == "none",
+                    "working" => matches!(effective, "none" | "untracked"),
+                    "pointer" => effective != "all",
+                    _ => unreachable!(),
+                };
+                let gix_repo = crate::git::open_gix(tmp.path()).unwrap();
                 let records =
-                    serde_json::to_value(collect_changes(&repo, &config, 100).unwrap()).unwrap();
+                    serde_json::to_value(collect_changes(&gix_repo, &config, 100).unwrap())
+                        .unwrap();
                 let actual = records
                     .as_array()
                     .unwrap()
@@ -244,10 +258,8 @@ fn compact_gitlink_changes_match_git_after_removal_from_index_or_config() {
     for remove_config in [false, true] {
         for checkout in ["initialized", "missing", "uninitialized", "file"] {
             let (tmp, _source, _child) = init_repo_with_submodule();
-            let repo = Repository::open(tmp.path()).unwrap();
-            let mut index = repo.index().unwrap();
-            index.remove_path(Path::new("my-sub")).unwrap();
-            index.write().unwrap();
+            let repo = TestRepo::open(tmp.path());
+            repo.remove_from_index("my-sub");
             if remove_config {
                 std::fs::remove_file(tmp.path().join(".gitmodules")).unwrap();
             }
@@ -264,32 +276,34 @@ fn compact_gitlink_changes_match_git_after_removal_from_index_or_config() {
                 ignore_dirty: false,
                 warn_unpushed: false,
             };
-            let mut options = super::super::change_summary::status_options(false, &config);
-            let expected: Vec<_> = repo
-                .statuses(Some(&mut options))
-                .unwrap()
-                .iter()
-                .map(|entry| {
-                    let path = entry
-                        .index_to_workdir()
-                        .or_else(|| entry.head_to_index())
-                        .unwrap()
-                        .new_file()
-                        .path()
-                        .unwrap()
-                        .to_path_buf();
-                    let file =
-                        super::super::change_summary::file_entry(path, entry.status()).unwrap();
-                    (file.path, file.status, file.staged, file.unstaged)
-                })
-                .collect();
+            let mut expected = Vec::new();
+            if remove_config {
+                expected.push((
+                    PathBuf::from(".gitmodules"),
+                    FileStatus::Deleted,
+                    false,
+                    true,
+                ));
+            }
+            match checkout {
+                "initialized" => {
+                    expected.push((PathBuf::from("my-sub"), FileStatus::Deleted, true, false));
+                    expected.push((PathBuf::from("my-sub/"), FileStatus::Untracked, false, true));
+                }
+                "missing" | "uninitialized" => {
+                    expected.push((PathBuf::from("my-sub"), FileStatus::Deleted, true, false));
+                }
+                "file" => {
+                    expected.push((PathBuf::from("my-sub"), FileStatus::Untracked, true, true));
+                }
+                _ => unreachable!(),
+            }
             let actual = query_status(tmp.path(), &config).unwrap();
             let mut actual: Vec<_> = actual
                 .files
                 .into_iter()
                 .map(|file| (file.path, file.status, file.staged, file.unstaged))
                 .collect();
-            let mut expected = expected;
             actual.sort_by(|a, b| a.0.cmp(&b.0));
             expected.sort_by(|a, b| a.0.cmp(&b.0));
             assert_eq!(
@@ -304,23 +318,20 @@ fn compact_gitlink_changes_match_git_after_removal_from_index_or_config() {
 fn staged_rename_keeps_its_working_edit_or_deletion_as_a_separate_change() {
     for deleted in [false, true] {
         let (tmp, repo) = init_temp_repo();
-        std::fs::write(tmp.path().join("old"), "original\n").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("old")).unwrap();
-        index.write().unwrap();
-        commit_index(&repo, "Original file");
+        repo.commit_file("old", "original\n", "Original file");
         std::fs::rename(tmp.path().join("old"), tmp.path().join("new")).unwrap();
-        index.remove_path(Path::new("old")).unwrap();
-        index.add_path(Path::new("new")).unwrap();
-        index.write().unwrap();
+        repo.remove_from_index("old");
+        repo.stage_path(Path::new("new"));
         if deleted {
             std::fs::remove_file(tmp.path().join("new")).unwrap();
         } else {
             std::fs::write(tmp.path().join("new"), "working edit\n").unwrap();
         }
-        let records =
-            serde_json::to_value(collect_changes(&repo, &SubmoduleConfig::default(), 100).unwrap())
-                .unwrap();
+        let gix_repo = crate::git::open_gix(tmp.path()).unwrap();
+        let records = serde_json::to_value(
+            collect_changes(&gix_repo, &SubmoduleConfig::default(), 100).unwrap(),
+        )
+        .unwrap();
         let records = records.as_array().unwrap();
         assert_eq!(records.len(), 2);
         let staged = records
@@ -349,7 +360,7 @@ fn staged_rename_keeps_its_working_edit_or_deletion_as_a_separate_change() {
 #[test]
 fn bare_repository_reports_head_without_worktree_changes() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let repo = Repository::init_bare(tmp.path()).unwrap();
+    let repo = TestRepo::init_bare(tmp.path());
     let oid = commit_index(&repo, "bare commit");
     let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
     assert_eq!(status.head_oid, Some(oid.to_string()));
@@ -361,17 +372,12 @@ fn bare_repository_reports_head_without_worktree_changes() {
 #[test]
 fn file_type_changes_remain_visible_before_and_after_staging() {
     let (tmp, repo) = init_temp_repo();
-    std::fs::write(tmp.path().join("file"), "original").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("file")).unwrap();
-    index.write().unwrap();
-    commit_index(&repo, "regular file");
+    repo.commit_file("file", "original", "regular file");
     std::fs::remove_file(tmp.path().join("file")).unwrap();
     std::os::unix::fs::symlink("target", tmp.path().join("file")).unwrap();
     for staged in [false, true] {
         if staged {
-            index.add_path(Path::new("file")).unwrap();
-            index.write().unwrap();
+            repo.stage_path(Path::new("file"));
         }
         let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
         assert!(status.is_dirty);
@@ -385,15 +391,10 @@ fn file_type_changes_remain_visible_before_and_after_staging() {
 #[test]
 fn staged_rename_displays_its_current_path() {
     let (tmp, repo) = init_temp_repo();
-    std::fs::write(tmp.path().join("old"), "original").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("old")).unwrap();
-    index.write().unwrap();
-    commit_index(&repo, "original");
+    repo.commit_file("old", "original", "original");
     std::fs::rename(tmp.path().join("old"), tmp.path().join("new")).unwrap();
-    index.remove_path(Path::new("old")).unwrap();
-    index.add_path(Path::new("new")).unwrap();
-    index.write().unwrap();
+    repo.remove_from_index("old");
+    repo.stage_path(Path::new("new"));
     let status = query_status(tmp.path(), &SubmoduleConfig::default()).unwrap();
     assert_eq!(status.files.len(), 1);
     assert_eq!(status.files[0].path, Path::new("new"));
@@ -403,30 +404,15 @@ fn staged_rename_displays_its_current_path() {
 #[test]
 fn placeholder_head_collects_summary_and_changes_including_ignore_dirty_submodules() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let repo = Repository::init(tmp.path()).unwrap();
+    let repo = TestRepo::init(tmp.path());
     std::fs::write(tmp.path().join("staged.txt"), "staged\n").unwrap();
     std::fs::write(tmp.path().join("untracked.txt"), "new\n").unwrap();
-    let mut index = repo.index().unwrap();
-    index.add_path(Path::new("staged.txt")).unwrap();
-    let make_gitlink = |path: &[u8]| git2::IndexEntry {
-        ctime: git2::IndexTime::new(0, 0),
-        mtime: git2::IndexTime::new(0, 0),
-        dev: 0,
-        ino: 0,
-        mode: 0o160000,
-        uid: 0,
-        gid: 0,
-        file_size: 0,
-        id: git2::Oid::from_str("1111111111111111111111111111111111111111").unwrap(),
-        flags: 0,
-        flags_extended: 0,
-        path: path.to_vec(),
-    };
-    index.add(&make_gitlink(b"pure-sub")).unwrap();
-    index.add(&make_gitlink(b"replaced-sub")).unwrap();
-    index.write().unwrap();
+    repo.stage_path(Path::new("staged.txt"));
+    let gitlink_oid = ObjectId::from_str("1111111111111111111111111111111111111111").unwrap();
+    repo.stage_entry("pure-sub", Mode::COMMIT, gitlink_oid, 0);
+    repo.stage_entry("replaced-sub", Mode::COMMIT, gitlink_oid, 0);
     std::fs::write(tmp.path().join("replaced-sub"), "now a regular file\n").unwrap();
-    std::fs::write(repo.path().join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+    std::fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
 
     let default_cfg = SubmoduleConfig::default();
     let default_status = query_status(tmp.path(), &default_cfg).unwrap();
@@ -439,7 +425,8 @@ fn placeholder_head_collects_summary_and_changes_including_ignore_dirty_submodul
             .any(|f| f.path == Path::new("pure-sub"))
     );
 
-    let default_changes = collect_changes(&repo, &default_cfg, 100).unwrap();
+    let gix_repo = crate::git::open_gix(tmp.path()).unwrap();
+    let default_changes = collect_changes(&gix_repo, &default_cfg, 100).unwrap();
     assert!(
         default_changes
             .iter()
@@ -461,10 +448,7 @@ fn placeholder_head_collects_summary_and_changes_including_ignore_dirty_submodul
         warn_unpushed: false,
     };
     for filemode in [true, false] {
-        repo.config()
-            .unwrap()
-            .set_bool("core.filemode", filemode)
-            .unwrap();
+        repo.set_config_bool("core", None, "filemode", filemode);
         let ignored_status = query_status(tmp.path(), &ignored_cfg).unwrap();
         assert!(
             !ignored_status
@@ -479,7 +463,8 @@ fn placeholder_head_collects_summary_and_changes_including_ignore_dirty_submodul
                 .any(|f| f.path == Path::new("replaced-sub"))
         );
 
-        let ignored_changes = collect_changes(&repo, &ignored_cfg, 100).unwrap();
+        let gix_repo = crate::git::open_gix(tmp.path()).unwrap();
+        let ignored_changes = collect_changes(&gix_repo, &ignored_cfg, 100).unwrap();
         assert!(
             !ignored_changes
                 .iter()

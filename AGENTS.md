@@ -6,7 +6,7 @@ human-facing overview, see [README.md](README.md).
 
 ## Setup
 
-- Rust edition 2024, MSRV **1.91.0**. Install a matching toolchain (rustup recommended).
+- Rust edition 2024, MSRV **1.95.0**. Install a matching toolchain (rustup recommended).
 - No services or network access are needed to build, run, or test.
 - Full integration coverage requires `git` on PATH, plus `sh` and `sleep` on
   Unix. CLI tests use `crate::git::git_test_available()` to skip only missing
@@ -82,7 +82,7 @@ map in [README.md#architecture](README.md#architecture). Key areas:
 - `src/app/` main loop and action dispatch (`handle_action` / `handle_action_rest`),
   launching, input handling, and rendering.
 - `src/components/` ratatui widgets, each implementing the `Component` trait.
-- `src/git/` libgit2 (`git2`) status, graph, and commit diffs, run inside
+- `src/git/` gitoxide (`gix`) status, graph, and commit diffs, run inside
   `tokio::task::spawn_blocking` to keep the UI responsive.
 - `src/session/` tmux and terminal session integration (launcher and liveness).
 - `src/config/` TOML config load/save and the terminal auto-detect table.

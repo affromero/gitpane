@@ -1,15 +1,20 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
-use git2::{Delta, FileMode, Index, IndexEntry, IndexEntryExtendedFlag, Repository, Status};
+use gix::bstr::ByteSlice;
+use gix::index::entry::Mode as IndexMode;
 use serde::Serialize;
 
 use crate::config::SubmoduleConfig;
-
-use super::change_summary::{
-    collect_submodule_observations, status_options, working_diff, working_status,
+use crate::git::cli_status::{CliFallbackReason, fallback_reason, query_cli_status};
+use crate::git::head::{
+    GixHead, IndexChange, WorktreeChange, WorktreeScanOptions, collect_index_changes_gix,
+    collect_worktree_changes_gix, read_head_gix,
 };
-use super::submodule::working_submodule_modified;
+use crate::git::{ObjectId, open_index_or_empty, status_thread_limit};
+
+use super::change_summary::collect_submodule_observations;
+use super::submodule::{SubmoduleError, working_submodule_modified};
 use super::{SubmoduleHead, SubmoduleInfo, SubmoduleState, SubmoduleWarn};
 
 #[derive(Debug, Serialize)]
@@ -82,15 +87,21 @@ impl ChangeRecord {
 
 #[derive(Debug)]
 pub(crate) enum ChangeError {
-    Git(git2::Error),
+    Git(String),
     Repository(String),
     InvalidPath,
     Limit,
 }
 
-impl From<git2::Error> for ChangeError {
-    fn from(error: git2::Error) -> Self {
-        Self::Git(error)
+impl From<gix::Error> for ChangeError {
+    fn from(error: gix::Error) -> Self {
+        Self::Git(error.to_string())
+    }
+}
+
+impl From<SubmoduleError> for ChangeError {
+    fn from(error: SubmoduleError) -> Self {
+        Self::Git(error.to_string())
     }
 }
 
@@ -107,19 +118,9 @@ fn path_string(path: &Path) -> Result<String, ChangeError> {
         .ok_or(ChangeError::InvalidPath)
 }
 
-fn index_path(entry: &IndexEntry) -> Result<String, ChangeError> {
-    let path = std::str::from_utf8(&entry.path).map_err(|_| ChangeError::InvalidPath)?;
-    path_string(Path::new(path))
-}
-
-fn selected_path(delta: &git2::DiffDelta<'_>, deleted: bool) -> Result<String, ChangeError> {
-    let file = if deleted {
-        delta.old_file()
-    } else {
-        delta.new_file()
-    };
-    let path = file.path().ok_or(ChangeError::InvalidPath)?;
-    path_string(path)
+fn bytes_path_string(bytes: &[u8]) -> Result<String, ChangeError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| ChangeError::InvalidPath)?;
+    path_string(Path::new(text))
 }
 
 fn add(
@@ -135,42 +136,45 @@ fn add(
 }
 
 fn collect_conflicts(
-    index: &Index,
+    index: &gix::index::State,
     records: &mut Vec<ChangeRecord>,
     max_records: usize,
     submodules: &HashSet<PathBuf>,
 ) -> Result<(), ChangeError> {
-    if !index.has_conflicts() {
-        return Ok(());
-    }
-    for conflict in index.conflicts()? {
-        let conflict = conflict?;
-        let base = conflict.ancestor.as_ref().map(index_path).transpose()?;
-        let ours = conflict.our.as_ref().map(index_path).transpose()?;
-        let theirs = conflict.their.as_ref().map(index_path).transpose()?;
-        let path = ours
-            .as_ref()
-            .or(theirs.as_ref())
-            .or(base.as_ref())
-            .ok_or(ChangeError::InvalidPath)?
-            .clone();
-        let is_submodule = [&base, &ours, &theirs]
-            .into_iter()
-            .flatten()
-            .any(|value| submodules.contains(Path::new(value)))
-            || [
-                conflict.ancestor.as_ref(),
-                conflict.our.as_ref(),
-                conflict.their.as_ref(),
-            ]
-            .into_iter()
-            .flatten()
-            .any(|entry| entry.mode & 0o170000 == 0o160000);
+    let entries = index.entries();
+    let mut i = 0usize;
+    while i < entries.len() {
+        if entries[i].stage_raw() == 0 {
+            i += 1;
+            continue;
+        }
+        let path_bytes = entries[i].path(index);
+        let mut base = None;
+        let mut ours = None;
+        let mut theirs = None;
+        let mut has_gitlink = false;
+        let path_str = bytes_path_string(path_bytes.as_ref())?;
+        while i < entries.len()
+            && entries[i].stage_raw() != 0
+            && entries[i].path(index) == path_bytes
+        {
+            if entries[i].mode == IndexMode::COMMIT {
+                has_gitlink = true;
+            }
+            match entries[i].stage_raw() {
+                1 => base = Some(path_str.clone()),
+                2 => ours = Some(path_str.clone()),
+                3 => theirs = Some(path_str.clone()),
+                _ => {}
+            }
+            i += 1;
+        }
+        let is_submodule = has_gitlink || submodules.contains(Path::new(&path_str));
         add(
             records,
             max_records,
             ChangeRecord {
-                path,
+                path: path_str,
                 group: "merge",
                 kind: "conflicted",
                 original_path: None,
@@ -183,35 +187,26 @@ fn collect_conflicts(
     Ok(())
 }
 
-fn intent_to_add(index: &Index, path: &str) -> bool {
-    index.get_path(Path::new(path), 0).is_some_and(|entry| {
-        IndexEntryExtendedFlag::from_bits_truncate(entry.flags_extended).is_intent_to_add()
-    })
-}
-
-fn delta_is_submodule(
-    delta: &git2::DiffDelta<'_>,
-    index: &Index,
-    path: &str,
-    submodules: &HashSet<PathBuf>,
-) -> bool {
-    submodules.contains(Path::new(path))
-        || delta.old_file().mode() == FileMode::Commit
-        || delta.new_file().mode() == FileMode::Commit
-        || index
-            .get_path(Path::new(path), 0)
-            .is_some_and(|entry| entry.mode & 0o170000 == 0o160000)
+fn index_entry_is_gitlink(index: &gix::index::State, path: &str) -> bool {
+    index
+        .entry_by_path_and_stage(
+            path.as_bytes().as_bstr(),
+            gix::index::entry::Stage::Unconflicted,
+        )
+        .is_some_and(|entry| entry.mode == IndexMode::COMMIT)
 }
 
 fn add_index(
-    status: Status,
-    delta: Option<git2::DiffDelta<'_>>,
-    index: &Index,
+    change: &IndexChange,
+    index: &gix::index::State,
     records: &mut Vec<ChangeRecord>,
     max_records: usize,
     submodules: &HashSet<PathBuf>,
 ) -> Result<(), ChangeError> {
-    let kind = if status.is_index_new() {
+    let status = change.flags;
+    let kind = if change.is_copy {
+        "index_copied"
+    } else if status.is_index_new() {
         "index_added"
     } else if status.is_index_deleted() {
         "index_deleted"
@@ -224,22 +219,15 @@ fn add_index(
     } else {
         return Ok(());
     };
-    let delta = delta.ok_or(ChangeError::InvalidPath)?;
-    let path = selected_path(&delta, status.is_index_deleted())?;
-    if status.is_index_new() && intent_to_add(index, &path) {
-        return Ok(());
-    }
-    let original = if matches!(delta.status(), Delta::Renamed | Delta::Copied) {
-        Some(selected_path(&delta, true)?)
-    } else {
-        None
-    };
-    let kind = if delta.status() == Delta::Copied {
-        "index_copied"
-    } else {
-        kind
-    };
-    let is_submodule = delta_is_submodule(&delta, index, &path, submodules);
+    let path = bytes_path_string(&change.path)?;
+    let original = change
+        .original_path
+        .as_deref()
+        .map(bytes_path_string)
+        .transpose()?;
+    let is_submodule = change.is_submodule_side
+        || submodules.contains(Path::new(&path))
+        || index_entry_is_gitlink(index, &path);
     add(
         records,
         max_records,
@@ -256,35 +244,28 @@ fn add_index(
 }
 
 fn add_working(
-    status: Status,
-    delta: Option<git2::DiffDelta<'_>>,
-    index: &Index,
+    change: &WorktreeChange,
+    index: &gix::index::State,
     records: &mut Vec<ChangeRecord>,
     max_records: usize,
     submodules: &HashSet<PathBuf>,
 ) -> Result<(), ChangeError> {
-    if !(status.is_wt_new()
-        || status.is_wt_deleted()
-        || status.is_wt_renamed()
-        || status.is_wt_typechange()
-        || status.is_wt_modified())
+    let status = change.flags;
+    if status.is_conflicted()
+        || !(status.is_wt_new()
+            || status.is_wt_deleted()
+            || status.is_wt_renamed()
+            || status.is_wt_typechange()
+            || status.is_wt_modified())
     {
         return Ok(());
     }
-    let delta = delta.ok_or(ChangeError::InvalidPath)?;
-    let path = selected_path(&delta, status.is_wt_deleted())?;
-    // libgit2 does not recurse into an untracked directory containing a
-    // `.git` entry. It reports that directory with a trailing slash, even
-    // when recursive untracked-file enumeration is enabled.
-    let directory = status.is_wt_new() && path.ends_with('/');
-    let path = if directory {
-        path.trim_end_matches('/').to_owned()
-    } else {
-        path
-    };
+    let raw = change.path.strip_suffix(b"/").unwrap_or(&change.path);
+    let path = bytes_path_string(raw)?;
+    let directory = status.is_wt_new() && (change.is_untracked_dir || change.path.ends_with(b"/"));
     let kind = if status.is_wt_deleted() {
         "working_deleted"
-    } else if intent_to_add(index, &path) {
+    } else if change.is_intent_to_add {
         "intent_to_add"
     } else if directory {
         "untracked_directory"
@@ -297,17 +278,14 @@ fn add_working(
     } else {
         "working_modified"
     };
-    let original = if kind == "working_renamed" {
-        Some(selected_path(&delta, true)?)
-    } else {
-        None
-    };
     let group = if matches!(kind, "untracked" | "untracked_directory") {
         "untracked"
     } else {
         "working"
     };
-    let is_submodule = delta_is_submodule(&delta, index, &path, submodules);
+    let is_submodule = change.is_submodule_side
+        || submodules.contains(Path::new(&path))
+        || index_entry_is_gitlink(index, &path);
     add(
         records,
         max_records,
@@ -315,7 +293,7 @@ fn add_working(
             path,
             group,
             kind,
-            original_path: original,
+            original_path: None,
             conflict_stages: None,
             is_submodule,
             submodule: None,
@@ -323,31 +301,17 @@ fn add_working(
     )
 }
 
-/// Read a status pass without refreshing the captured in-memory index.
-fn captured_statuses<'repo>(
-    repo: &'repo Repository,
-    sub_cfg: &SubmoduleConfig,
-    show: git2::StatusShow,
-) -> Result<git2::Statuses<'repo>, git2::Error> {
-    let mut options = status_options(true, sub_cfg);
-    options.show(show).no_refresh(true);
-    repo.statuses(Some(&mut options))
-}
-
-fn current_head(repo: &Repository) -> Result<Option<git2::Oid>, ChangeError> {
-    match repo.head().and_then(|head| head.peel_to_commit()) {
-        Ok(commit) => Ok(Some(commit.id())),
-        Err(error)
-            if error.code() == git2::ErrorCode::NotFound
-                || crate::git::is_unborn_head_error(repo, &error) =>
-        {
-            Ok(None)
+fn current_head(repo: &gix::Repository) -> Result<Option<ObjectId>, ChangeError> {
+    match read_head_gix(repo)? {
+        GixHead::Unborn { .. } => Ok(None),
+        GixHead::Attached { oid, .. } | GixHead::Detached { oid } => {
+            let commit = repo.find_object(oid.to_gix())?.peel_to_commit()?;
+            Ok(Some(ObjectId::from(commit.id)))
         }
-        Err(error) => Err(error.into()),
     }
 }
 
-fn require_head(repo: &Repository, expected: Option<git2::Oid>) -> Result<(), ChangeError> {
+fn require_head(repo: &gix::Repository, expected: Option<ObjectId>) -> Result<(), ChangeError> {
     if current_head(repo)? != expected {
         return Err(ChangeError::Repository(
             "Repository HEAD changed while collecting changes.".into(),
@@ -356,15 +320,153 @@ fn require_head(repo: &Repository, expected: Option<git2::Oid>) -> Result<(), Ch
     Ok(())
 }
 
+fn collect_changes_cli(
+    workdir: &Path,
+    sub_cfg: &SubmoduleConfig,
+    max_records: usize,
+    submodules: &HashSet<PathBuf>,
+) -> Result<Vec<ChangeRecord>, ChangeError> {
+    let report = query_cli_status(workdir, true, sub_cfg.ignore_dirty, false, &[])
+        .map_err(|error| ChangeError::Repository(error.to_string()))?;
+    let mut records = Vec::new();
+    for entry in report.entries {
+        let trimmed = entry.path.trim_end_matches('/');
+        let path = path_string(Path::new(trimmed))?;
+        let is_submodule = entry.is_submodule || submodules.contains(Path::new(&path));
+        if entry.flags.is_conflicted() {
+            let (has_base, has_ours, has_theirs) =
+                entry.conflict_stages.unwrap_or((false, false, false));
+            add(
+                &mut records,
+                max_records,
+                ChangeRecord {
+                    path: path.clone(),
+                    group: "merge",
+                    kind: "conflicted",
+                    original_path: None,
+                    conflict_stages: Some(ConflictStages {
+                        base: has_base.then(|| path.clone()),
+                        ours: has_ours.then(|| path.clone()),
+                        theirs: has_theirs.then(|| path.clone()),
+                    }),
+                    is_submodule,
+                    submodule: None,
+                },
+            )?;
+            continue;
+        }
+        let s = entry.flags;
+        let index_kind = if entry.is_copied {
+            Some("index_copied")
+        } else if s.is_index_new() {
+            Some("index_added")
+        } else if s.is_index_deleted() {
+            Some("index_deleted")
+        } else if s.is_index_renamed() {
+            Some("index_renamed")
+        } else if s.is_index_typechange() {
+            Some("index_type_changed")
+        } else if s.is_index_modified() {
+            Some("index_modified")
+        } else {
+            None
+        };
+        if let Some(kind) = index_kind {
+            let original_path = entry
+                .original_path
+                .as_deref()
+                .map(|orig| path_string(Path::new(orig)))
+                .transpose()?;
+            add(
+                &mut records,
+                max_records,
+                ChangeRecord {
+                    path: path.clone(),
+                    group: "index",
+                    kind,
+                    original_path,
+                    conflict_stages: None,
+                    is_submodule,
+                    submodule: None,
+                },
+            )?;
+        }
+        if s.is_wt_new()
+            || s.is_wt_deleted()
+            || s.is_wt_renamed()
+            || s.is_wt_typechange()
+            || s.is_wt_modified()
+        {
+            let kind = if s.is_wt_deleted() {
+                "working_deleted"
+            } else if entry.is_intent_to_add {
+                "intent_to_add"
+            } else if entry.is_untracked_dir {
+                "untracked_directory"
+            } else if s.is_wt_new() {
+                "untracked"
+            } else if s.is_wt_renamed() {
+                "working_renamed"
+            } else if s.is_wt_typechange() {
+                "type_changed"
+            } else {
+                "working_modified"
+            };
+            let group = if matches!(kind, "untracked" | "untracked_directory") {
+                "untracked"
+            } else {
+                "working"
+            };
+            add(
+                &mut records,
+                max_records,
+                ChangeRecord {
+                    path,
+                    group,
+                    kind,
+                    original_path: None,
+                    conflict_stages: None,
+                    is_submodule,
+                    submodule: None,
+                },
+            )?;
+        }
+    }
+    Ok(records)
+}
+
 /// Collect independent index and worktree changes for consumers that need
 /// individual files. The TUI continues using its compact summary.
 pub(crate) fn collect_changes(
-    repo: &Repository,
+    repo: &gix::Repository,
     sub_cfg: &SubmoduleConfig,
     max_records: usize,
 ) -> Result<Vec<ChangeRecord>, ChangeError> {
-    let mut index = repo.index()?;
-    index.read(false)?;
+    let index = open_index_or_empty(repo)?;
+    let fallback = fallback_reason(repo, Some(&index));
+    if let Some(reason) = fallback {
+        let workdir = repo.workdir().ok_or_else(|| {
+            ChangeError::Repository("Repository has no working directory.".to_owned())
+        })?;
+        let registrations = if reason == CliFallbackReason::Reftable {
+            Vec::new()
+        } else {
+            super::submodule::submodule_registrations_with_index(repo, &index)?
+        };
+        let submodules: HashSet<_> = registrations
+            .iter()
+            .map(|module| module.path.clone())
+            .collect();
+        let mut records = collect_changes_cli(workdir, sub_cfg, max_records, &submodules)?;
+        records.sort_by(|a, b| {
+            a.path
+                .cmp(&b.path)
+                .then(a.group.cmp(b.group))
+                .then(a.kind.cmp(b.kind))
+        });
+        return Ok(records);
+    }
+
     let baseline = current_head(repo)?;
     let registrations = super::submodule::submodule_registrations_with_index(repo, &index)?;
     let submodules: HashSet<_> = registrations
@@ -373,126 +475,47 @@ pub(crate) fn collect_changes(
         .collect();
     let mut records = Vec::new();
     collect_conflicts(&index, &mut records, max_records, &submodules)?;
-    // Staged gitlinks belong to the HEAD-to-index comparison independently
-    // of checkout state.
-    if !sub_cfg.ignore_dirty {
-        match captured_statuses(repo, sub_cfg, git2::StatusShow::Index) {
-            Ok(staged) => {
-                for entry in staged.iter() {
-                    if !entry.status().is_conflicted() {
-                        add_index(
-                            entry.status(),
-                            entry.head_to_index(),
-                            &index,
-                            &mut records,
-                            max_records,
-                            &submodules,
-                        )?;
-                    }
-                }
-            }
-            Err(error) if crate::git::is_invalid_head_placeholder_error(repo, &error) => {
-                let unborn_opts = crate::git::UnbornStatusOptions {
-                    show: git2::StatusShow::Index,
-                    exclude_submodules: false,
-                    include_untracked: true,
-                    recurse_untracked_dirs: true,
-                    include_ignored: false,
-                    recurse_ignored_dirs: false,
-                    include_unmodified: false,
-                    disable_pathspec_match: false,
-                    pathspecs: &[],
-                };
-                crate::git::for_each_unborn_status::<ChangeError, _>(
-                    repo,
-                    &index,
-                    &unborn_opts,
-                    |status, h2i, _| {
-                        if !status.is_conflicted() {
-                            add_index(status, h2i, &index, &mut records, max_records, &submodules)?;
-                        }
-                        Ok(())
-                    },
-                )?;
-            }
-            Err(error) => return Err(error.into()),
-        }
-    }
-    // Keep worktree renames as the deletion and untracked addition Git's
-    // file actions operate on. Staged rename detection remains enabled.
+
+    let index_changes = collect_index_changes_gix(repo, &index, &[], true)?;
     require_head(repo, baseline)?;
-    if sub_cfg.ignore_dirty {
-        match captured_statuses(repo, sub_cfg, git2::StatusShow::IndexAndWorkdir) {
-            Ok(statuses) => {
-                for entry in statuses.iter() {
-                    let status = entry.status();
-                    if status.is_conflicted() {
-                        continue;
-                    }
-                    // Ignore rules apply to the paired deltas. A non-gitlink type change
-                    // can retain the staged side even when a pure gitlink is hidden.
-                    add_index(
-                        status,
-                        entry.head_to_index(),
-                        &index,
-                        &mut records,
-                        max_records,
-                        &submodules,
-                    )?;
-                    add_working(
-                        status,
-                        entry.index_to_workdir(),
-                        &index,
-                        &mut records,
-                        max_records,
-                        &submodules,
-                    )?;
-                }
-            }
-            Err(error) if crate::git::is_invalid_head_placeholder_error(repo, &error) => {
-                let unborn_opts = crate::git::UnbornStatusOptions {
-                    show: git2::StatusShow::IndexAndWorkdir,
-                    exclude_submodules: true,
-                    include_untracked: true,
-                    recurse_untracked_dirs: true,
-                    include_ignored: false,
-                    recurse_ignored_dirs: false,
-                    include_unmodified: false,
-                    disable_pathspec_match: false,
-                    pathspecs: &[],
-                };
-                crate::git::for_each_unborn_status::<ChangeError, _>(
-                    repo,
-                    &index,
-                    &unborn_opts,
-                    |status, h2i, i2w| {
-                        if status.is_conflicted() {
-                            return Ok(());
-                        }
-                        add_index(status, h2i, &index, &mut records, max_records, &submodules)?;
-                        add_working(status, i2w, &index, &mut records, max_records, &submodules)?;
-                        Ok(())
-                    },
-                )?;
-                require_head(repo, baseline)?;
-            }
-            Err(error) => return Err(error.into()),
-        }
+    let worktree_changes = collect_worktree_changes_gix(
+        repo,
+        &index,
+        &[],
+        WorktreeScanOptions {
+            include_untracked: true,
+            recurse_untracked_dirs: true,
+            include_ignored: false,
+            recurse_ignored_dirs: false,
+            emit_tracked: false,
+            exclude_submodules: sub_cfg.ignore_dirty,
+            thread_limit: status_thread_limit(false),
+        },
+    )?;
+
+    let non_pure_wt_paths: HashSet<&[u8]> = if sub_cfg.ignore_dirty {
+        worktree_changes
+            .iter()
+            .filter(|change| !change.is_pure_gitlink)
+            .map(|change| change.path.as_slice())
+            .collect()
     } else {
-        for delta in working_diff(repo, &index, true)?.deltas() {
-            let status = working_status(&delta);
-            if !status.is_conflicted() {
-                add_working(
-                    status,
-                    Some(delta),
-                    &index,
-                    &mut records,
-                    max_records,
-                    &submodules,
-                )?;
-            }
+        HashSet::new()
+    };
+
+    for change in &index_changes {
+        if sub_cfg.ignore_dirty
+            && change.is_pure_gitlink
+            && !non_pure_wt_paths.contains(change.path.as_slice())
+        {
+            continue;
         }
+        add_index(change, &index, &mut records, max_records, &submodules)?;
     }
+    for change in &worktree_changes {
+        add_working(change, &index, &mut records, max_records, &submodules)?;
+    }
+
     if !submodules.is_empty() {
         let workdir = repo.workdir().ok_or_else(|| {
             ChangeError::Repository("Repository has no working directory.".to_owned())
@@ -577,109 +600,96 @@ pub(crate) fn collect_changes(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
     use std::path::Path;
 
-    use git2::{FileMode, IndexEntry, IndexTime, Repository, Signature};
+    use gix::index::entry::Mode;
     use tempfile::TempDir;
 
     use crate::config::SubmoduleConfig;
-    use crate::git::status::change_summary::status_options;
-
-    use super::delta_is_submodule;
+    use crate::git::head::{
+        WorktreeScanOptions, collect_index_changes_gix, collect_worktree_changes_gix,
+    };
+    use crate::git::test_fixture::TestRepo;
+    use crate::git::{open_gix, open_index_or_empty};
 
     #[test]
     fn status_passes_keep_the_captured_index_when_another_process_stages() {
         use crate::git::status::test_support::{commit_index, init_temp_repo};
         let (temporary, repo) = init_temp_repo();
-        let path = std::path::Path::new("file");
+        let path = Path::new("file");
         std::fs::write(temporary.path().join(path), "original\n").unwrap();
-        let mut captured = repo.index().unwrap();
-        captured.add_path(path).unwrap();
-        captured.write().unwrap();
+        repo.stage_path(path);
         commit_index(&repo, "Original");
-        let original = captured.get_path(path, 0).unwrap().id;
-        let config = SubmoduleConfig::default();
+
+        let gix_repo = open_gix(temporary.path()).unwrap();
+        let captured = open_index_or_empty(&gix_repo).unwrap();
+        let original = captured
+            .entry_by_path_and_stage("file".into(), gix::index::entry::Stage::Unconflicted)
+            .unwrap()
+            .id;
         assert!(
-            super::captured_statuses(&repo, &config, git2::StatusShow::Index)
+            collect_index_changes_gix(&gix_repo, &captured, &[], true)
                 .unwrap()
                 .is_empty()
         );
+
         std::fs::write(temporary.path().join(path), "new staged content\n").unwrap();
-        let external = Repository::open(temporary.path()).unwrap();
-        let mut external_index = external.index().unwrap();
-        external_index.add_path(path).unwrap();
-        external_index.write().unwrap();
-        assert_ne!(external_index.get_path(path, 0).unwrap().id, original);
-        let working = super::captured_statuses(&repo, &config, git2::StatusShow::Workdir).unwrap();
+        let external = TestRepo::open(temporary.path());
+        external.stage_path(path);
+
+        let working = collect_worktree_changes_gix(
+            &gix_repo,
+            &captured,
+            &[],
+            WorktreeScanOptions {
+                include_untracked: true,
+                recurse_untracked_dirs: true,
+                include_ignored: false,
+                recurse_ignored_dirs: false,
+                emit_tracked: false,
+                exclude_submodules: true,
+                thread_limit: Some(1),
+            },
+        )
+        .unwrap();
         assert_eq!(working.len(), 1);
-        assert!(working.get(0).unwrap().status().is_wt_modified());
-        assert_eq!(captured.get_path(path, 0).unwrap().id, original);
+        assert!(working[0].flags.is_wt_modified());
+        assert_eq!(
+            captured
+                .entry_by_path_and_stage("file".into(), gix::index::entry::Stage::Unconflicted)
+                .unwrap()
+                .id,
+            original
+        );
     }
 
     #[test]
     fn a_changed_head_is_rejected_even_when_the_tree_is_unchanged() {
         use crate::git::status::test_support::{commit_index, init_temp_repo};
-        let (_temporary, repo) = init_temp_repo();
-        let original = super::current_head(&repo).unwrap();
-        let tree = repo.head().unwrap().peel_to_tree().unwrap().id();
+        let (temporary, repo) = init_temp_repo();
+        let gix_repo = open_gix(temporary.path()).unwrap();
+        let original = super::current_head(&gix_repo).unwrap();
+        let tree = repo.head_tree_id().unwrap();
         commit_index(&repo, "New commit with unchanged tree");
-        assert_eq!(repo.head().unwrap().peel_to_tree().unwrap().id(), tree);
-        assert!(super::require_head(&repo, original).is_err());
+        assert_eq!(repo.head_tree_id().unwrap(), tree);
+        assert!(super::require_head(&gix_repo, original).is_err());
     }
 
     #[test]
     fn deleted_gitlink_is_identified_without_a_configured_module_name() {
         let temporary = TempDir::new().unwrap();
-        let repo = Repository::init(temporary.path()).unwrap();
-        let mut index = repo.index().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let signature = Signature::now("Test", "test@example.invalid").unwrap();
-        let root_id = repo
-            .commit(Some("HEAD"), &signature, &signature, "root", &tree, &[])
-            .unwrap();
-        let root = repo.find_commit(root_id).unwrap();
-        index
-            .add(&IndexEntry {
-                ctime: IndexTime::new(0, 0),
-                mtime: IndexTime::new(0, 0),
-                dev: 0,
-                ino: 0,
-                mode: 0o160000,
-                uid: 0,
-                gid: 0,
-                file_size: 0,
-                id: root_id,
-                flags: 0,
-                flags_extended: 0,
-                path: b"child".to_vec(),
-            })
-            .unwrap();
-        index.write().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        repo.commit(
-            Some("HEAD"),
-            &signature,
-            &signature,
-            "gitlink",
-            &tree,
-            &[&root],
-        )
-        .unwrap();
-        index.remove_path(Path::new("child")).unwrap();
-        index.write().unwrap();
-        assert!(index.get_path(Path::new("child"), 0).is_none());
+        let repo = TestRepo::init(temporary.path());
+        let root_id = repo.commit_index("root");
+        repo.stage_entry("child", Mode::COMMIT, root_id, 0);
+        repo.commit_index("gitlink");
+        repo.remove_from_index("child");
 
-        let mut options = status_options(true, &SubmoduleConfig::default());
-        let statuses = repo.statuses(Some(&mut options)).unwrap();
-        let entry = statuses
+        let gix_repo = open_gix(temporary.path()).unwrap();
+        let records = super::collect_changes(&gix_repo, &SubmoduleConfig::default(), 100).unwrap();
+        let entry = records
             .iter()
-            .find(|entry| entry.status().is_index_deleted())
+            .find(|record| record.path == "child" && record.kind == "index_deleted")
             .unwrap();
-        let delta = entry.head_to_index().unwrap();
-        assert_eq!(delta.old_file().mode(), FileMode::Commit);
-        assert!(delta_is_submodule(&delta, &index, "child", &HashSet::new()));
+        assert!(entry.is_submodule);
     }
 }

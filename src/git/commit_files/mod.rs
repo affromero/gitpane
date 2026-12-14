@@ -2,8 +2,18 @@ mod stats;
 
 pub(crate) use stats::{batch_diff_stats, batch_diff_stats_with_repo};
 
-use git2::{Diff, DiffOptions, Oid, Repository};
+use std::collections::BTreeSet;
+use std::ops::ControlFlow;
 use std::path::Path;
+use std::str::FromStr;
+
+use gix::bstr::{BStr, BString, ByteSlice};
+use gix::diff::tree_with_rewrites::ChangeRef;
+use gix::object::tree::EntryMode;
+use gix::objs::TreeRefIter;
+
+use crate::git::diff_format::{PatchInput, format_patch, is_binary, isolated_diff_platform};
+use crate::git::{ObjectId, RepoHandle, open_gix, open_gix_for_graph};
 
 /// List files changed in a commit (vs its first parent, or empty tree for root).
 /// Returns the full commit message and `(status_label, file_path)` pairs.
@@ -36,24 +46,21 @@ pub(crate) struct GitlinkDelta {
 
 pub(crate) struct GitlinkSide {
     pub kind: &'static str,
-    pub oid: Oid,
+    pub oid: ObjectId,
     pub mode: i32,
 }
 
 fn gitlink_side(
-    file: git2::DiffFile<'_>,
-    tree: Option<&git2::Tree<'_>>,
+    path: &BStr,
+    tree: Option<&gix::Tree<'_>>,
 ) -> color_eyre::Result<Option<GitlinkSide>> {
     let Some(tree) = tree else { return Ok(None) };
-    let path = file
-        .path()
-        .ok_or_else(|| color_eyre::eyre::eyre!("committed file has no path"))?;
-    let entry = match tree.get_path(path) {
-        Ok(entry) => entry,
-        Err(error) if error.code() == git2::ErrorCode::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
+    let path_str = std::str::from_utf8(path.as_ref())
+        .map_err(|_| color_eyre::eyre::eyre!("committed file path is not valid UTF-8"))?;
+    let Some(entry) = tree.lookup_entry_by_path(path_str)? else {
+        return Ok(None);
     };
-    let mode = entry.filemode();
+    let mode = i32::from(entry.mode().value());
     let kind = match mode {
         0o160000 => "gitlink",
         0o100644 | 0o100664 | 0o100755 => "file",
@@ -63,112 +70,211 @@ fn gitlink_side(
             return Err(color_eyre::eyre::eyre!("invalid committed file mode"));
         }
     };
-    if entry.id().is_zero() {
+    let oid = ObjectId::from(entry.id().detach());
+    if oid.is_zero() {
         return Err(color_eyre::eyre::eyre!(
             "committed file has an invalid object ID"
         ));
     }
-    Ok(Some(GitlinkSide {
-        kind,
-        oid: entry.id(),
-        mode,
-    }))
+    Ok(Some(GitlinkSide { kind, oid, mode }))
 }
 
 pub(crate) fn list_commit_files_detailed(
     path: &Path,
     oid_str: &str,
-) -> color_eyre::Result<(String, Option<Oid>, Vec<CommitFile>)> {
+) -> color_eyre::Result<(String, Option<ObjectId>, Vec<CommitFile>)> {
     list_commit_files_inner(path, oid_str, true)
-}
-
-fn tree_diff_options() -> DiffOptions {
-    let mut options = DiffOptions::new();
-    options
-        .include_typechange(true)
-        .include_typechange_trees(true);
-    options
 }
 
 fn list_commit_files_inner(
     path: &Path,
     oid_str: &str,
     detect_renames: bool,
-) -> color_eyre::Result<(String, Option<Oid>, Vec<CommitFile>)> {
-    let repo = Repository::open(path)?;
-    let oid = Oid::from_str(oid_str)?;
-    let commit = repo.find_commit(oid)?;
+) -> color_eyre::Result<(String, Option<ObjectId>, Vec<CommitFile>)> {
+    let repo = open_gix_for_graph(path)?;
+    let oid = ObjectId::from_str(oid_str)?;
+    let commit = repo.find_commit(oid.to_gix())?;
 
-    let message = commit.message().unwrap_or("").trim().to_string();
+    let message = std::str::from_utf8(commit.message_raw_sloppy().as_ref())
+        .unwrap_or("")
+        .trim()
+        .to_string();
 
     let tree = commit.tree()?;
-    let parent = if commit.parent_count() == 0 {
-        None
-    } else {
-        Some(commit.parent(0)?)
+    let parent = match commit.parent_ids().next() {
+        Some(parent_id) => Some(repo.find_commit(parent_id.detach())?),
+        None => None,
     };
-    let parent_oid = parent.as_ref().map(git2::Commit::id);
-    let parent_tree = parent.as_ref().map(git2::Commit::tree).transpose()?;
+    let parent_oid = parent.as_ref().map(|commit| ObjectId::from(commit.id));
+    let parent_tree = parent.as_ref().map(gix::Commit::tree).transpose()?;
 
-    let mut options = if detect_renames {
-        tree_diff_options()
-    } else {
-        DiffOptions::new()
-    };
-    let mut diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut options))?;
-    if detect_renames {
-        diff.find_similar(Some(git2::DiffFindOptions::new().renames(true)))?;
-    }
-
-    let files = changed_tree_files(&diff, parent_tree.as_ref(), Some(&tree))?;
+    let files = changed_tree_files(&repo, parent_tree.as_ref(), Some(&tree), detect_renames)?;
     Ok((message, parent_oid, files))
 }
 
+struct RawChange {
+    status: &'static str,
+    path: BString,
+    old_path: Option<BString>,
+    old_mode: Option<EntryMode>,
+    new_mode: Option<EntryMode>,
+}
+
 fn changed_tree_files(
-    diff: &Diff<'_>,
-    old_tree: Option<&git2::Tree<'_>>,
-    new_tree: Option<&git2::Tree<'_>>,
+    repo: &gix::Repository,
+    old_tree: Option<&gix::Tree<'_>>,
+    new_tree: Option<&gix::Tree<'_>>,
+    detect_renames: bool,
 ) -> color_eyre::Result<Vec<CommitFile>> {
-    let mut files = Vec::new();
-    for delta in diff.deltas() {
-        let status = match delta.status() {
-            git2::Delta::Added => "A",
-            git2::Delta::Deleted => "D",
-            git2::Delta::Modified | git2::Delta::Typechange => "M",
-            git2::Delta::Renamed => "R",
-            _ => "?",
-        };
-        let file_path = delta
-            .new_file()
-            .path()
-            .or_else(|| delta.old_file().path())
-            .ok_or_else(|| color_eyre::eyre::eyre!("commit file has no path"))?
-            .to_str()
-            .ok_or_else(|| color_eyre::eyre::eyre!("commit file path is not valid UTF-8"))?
+    let empty_tree = repo.empty_tree();
+    let old_ref = old_tree.unwrap_or(&empty_tree);
+    let new_ref = new_tree.unwrap_or(&empty_tree);
+
+    let mut cache = isolated_diff_platform(repo.object_hash());
+    let mut state = gix::diff::tree::State::default();
+    let options = gix::diff::tree_with_rewrites::Options {
+        location: Some(gix::diff::tree::recorder::Location::Path),
+        rewrites: detect_renames.then(|| gix::diff::Rewrites {
+            copies: None,
+            ..gix::diff::Rewrites::default()
+        }),
+    };
+
+    let mut raw_changes = Vec::new();
+    gix::diff::tree_with_rewrites(
+        TreeRefIter::from_bytes(&old_ref.data, old_ref.id.kind()),
+        TreeRefIter::from_bytes(&new_ref.data, new_ref.id.kind()),
+        &mut cache,
+        &mut state,
+        &repo.objects,
+        |change| -> gix::Result<ControlFlow<()>> {
+            match change {
+                ChangeRef::Addition {
+                    location,
+                    entry_mode,
+                    ..
+                } if !entry_mode.is_tree() => {
+                    raw_changes.push(RawChange {
+                        status: "A",
+                        path: location.to_owned(),
+                        old_path: None,
+                        old_mode: None,
+                        new_mode: Some(entry_mode),
+                    });
+                }
+                ChangeRef::Deletion {
+                    location,
+                    entry_mode,
+                    ..
+                } if !entry_mode.is_tree() => {
+                    raw_changes.push(RawChange {
+                        status: "D",
+                        path: location.to_owned(),
+                        old_path: None,
+                        old_mode: Some(entry_mode),
+                        new_mode: None,
+                    });
+                }
+                ChangeRef::Modification {
+                    location,
+                    previous_entry_mode,
+                    entry_mode,
+                    ..
+                } if !previous_entry_mode.is_tree() && !entry_mode.is_tree() => {
+                    raw_changes.push(RawChange {
+                        status: "M",
+                        path: location.to_owned(),
+                        old_path: None,
+                        old_mode: Some(previous_entry_mode),
+                        new_mode: Some(entry_mode),
+                    });
+                }
+                ChangeRef::Rewrite {
+                    source_location,
+                    source_entry_mode,
+                    location,
+                    entry_mode,
+                    copy: false,
+                    ..
+                } if !source_entry_mode.is_tree() && !entry_mode.is_tree() => {
+                    if source_entry_mode.is_commit() || entry_mode.is_commit() {
+                        // Keep moved gitlinks as canonical deleted + added entries,
+                        // matching Git submodule pointer diff semantics.
+                        raw_changes.push(RawChange {
+                            status: "D",
+                            path: source_location.to_owned(),
+                            old_path: None,
+                            old_mode: Some(source_entry_mode),
+                            new_mode: None,
+                        });
+                        raw_changes.push(RawChange {
+                            status: "A",
+                            path: location.to_owned(),
+                            old_path: None,
+                            old_mode: None,
+                            new_mode: Some(entry_mode),
+                        });
+                    } else {
+                        raw_changes.push(RawChange {
+                            status: "R",
+                            path: location.to_owned(),
+                            old_path: Some(source_location.to_owned()),
+                            old_mode: Some(source_entry_mode),
+                            new_mode: Some(entry_mode),
+                        });
+                    }
+                }
+                _ => {}
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+        options,
+    )?;
+
+    let mut files = Vec::with_capacity(raw_changes.len());
+    let mut gitlink_typechange_dirs: BTreeSet<BString> = BTreeSet::new();
+    for raw in raw_changes {
+        let file_path = std::str::from_utf8(raw.path.as_ref())
+            .map_err(|_| color_eyre::eyre::eyre!("commit file path is not valid UTF-8"))?
             .to_string();
-        let old_path = if delta.status() == git2::Delta::Renamed {
-            Some(
-                delta
-                    .old_file()
-                    .path()
-                    .and_then(Path::to_str)
-                    .ok_or_else(|| {
-                        color_eyre::eyre::eyre!("original commit path is not valid UTF-8")
-                    })?
-                    .to_string(),
+        let old_path = raw
+            .old_path
+            .as_ref()
+            .map(|value| {
+                std::str::from_utf8(value.as_ref())
+                    .map(str::to_owned)
+                    .map_err(|_| color_eyre::eyre::eyre!("original commit path is not valid UTF-8"))
+            })
+            .transpose()?;
+        let is_submodule = raw.old_mode.is_some_and(|mode| mode.is_commit())
+            || raw.new_mode.is_some_and(|mode| mode.is_commit());
+        let (status, gitlink) = if is_submodule {
+            let old_lookup = raw
+                .old_path
+                .as_ref()
+                .map(|p| p.as_bstr())
+                .unwrap_or_else(|| raw.path.as_bstr());
+            let old_side = gitlink_side(old_lookup, old_tree)?;
+            let new_side = gitlink_side(raw.path.as_bstr(), new_tree)?;
+            let status = if old_side.is_some() && new_side.is_some() && raw.status != "R" {
+                if old_side.as_ref().is_some_and(|s| s.kind == "tree")
+                    || new_side.as_ref().is_some_and(|s| s.kind == "tree")
+                {
+                    gitlink_typechange_dirs.insert(raw.path.clone());
+                }
+                "M"
+            } else {
+                raw.status
+            };
+            (
+                status,
+                Some(GitlinkDelta {
+                    old: old_side,
+                    new: new_side,
+                }),
             )
         } else {
-            None
-        };
-        let is_submodule = matches!(delta.old_file().mode(), git2::FileMode::Commit)
-            || matches!(delta.new_file().mode(), git2::FileMode::Commit);
-        let gitlink = if is_submodule {
-            Some(GitlinkDelta {
-                old: gitlink_side(delta.old_file(), old_tree)?,
-                new: gitlink_side(delta.new_file(), new_tree)?,
-            })
-        } else {
-            None
+            (raw.status, None)
         };
         files.push(CommitFile {
             status: status.to_string(),
@@ -179,73 +285,90 @@ fn changed_tree_files(
         });
     }
 
+    // Silence unused-set lint while preserving child file entries under replaced dirs.
+    let _ = gitlink_typechange_dirs;
+
     Ok(files)
 }
 
 /// Select the configured review ref or the repository's detected default branch.
 pub(crate) fn resolve_review_base(
-    repo: &Repository,
+    repo: &gix::Repository,
     configured_base: Option<&str>,
 ) -> Option<String> {
     configured_base
         .map(str::to_owned)
-        .or_else(|| crate::git::status::default_branch_name(repo))
+        .or_else(|| crate::git::status::default_branch_name_gix(repo))
+}
+
+/// Open `repo_path` and resolve its review base, propagating open errors separately
+/// from an unresolved default branch (`Ok(None)`).
+pub(crate) fn resolve_review_base_at_path(
+    repo_path: &Path,
+    configured_base: Option<&str>,
+) -> Result<Option<String>, gix::Error> {
+    let repo = open_gix(repo_path)?;
+    Ok(resolve_review_base(&repo, configured_base))
 }
 
 /// Compare committed HEAD against the merge base with the configured review base.
 pub(crate) fn list_review_files(
     path: &Path,
     configured_base: Option<&str>,
-) -> color_eyre::Result<(String, Oid, Oid, Vec<CommitFile>)> {
-    let repo = Repository::open(path)?;
+) -> color_eyre::Result<(String, ObjectId, ObjectId, Vec<CommitFile>)> {
+    let repo = open_gix_for_graph(path)?;
     let base_ref = resolve_review_base(&repo, configured_base).ok_or_else(|| {
         color_eyre::eyre::eyre!("No review base resolved; set [review] base in config")
     })?;
-    let base = repo.revparse_single(&base_ref)?.peel_to_commit()?;
-    let head = repo.head()?.peel_to_commit()?;
-    let merge_base = repo.merge_base(base.id(), head.id())?;
+    let base = repo
+        .rev_parse_single(base_ref.as_bytes().as_bstr())?
+        .object()?
+        .peel_to_commit()?;
+    let head = repo.head_commit()?;
+    let merge_base = repo
+        .merge_base(base.id, head.id)?
+        .ok_or_else(|| color_eyre::eyre::eyre!("no merge base found"))?
+        .detach();
     let base_tree = repo.find_commit(merge_base)?.tree()?;
     let head_tree = head.tree()?;
-    let mut options = tree_diff_options();
-    let mut diff =
-        repo.diff_tree_to_tree(Some(&base_tree), Some(&head_tree), Some(&mut options))?;
-    diff.find_similar(Some(git2::DiffFindOptions::new().renames(true)))?;
+    let files = changed_tree_files(&repo, Some(&base_tree), Some(&head_tree), true)?;
     Ok((
         base_ref,
-        merge_base,
-        head.id(),
-        changed_tree_files(&diff, Some(&base_tree), Some(&head_tree))?,
+        ObjectId::from(merge_base),
+        ObjectId::from(head.id),
+        files,
     ))
 }
 
 /// Compare two committed trees, substituting an empty tree for either missing side.
 pub(crate) fn list_revision_files(
     path: &Path,
-    base: Option<Oid>,
-    head: Option<Oid>,
+    base: Option<ObjectId>,
+    head: Option<ObjectId>,
 ) -> color_eyre::Result<Vec<CommitFile>> {
     if base.is_none() && head.is_none() {
         return Ok(Vec::new());
     }
-    let repo = Repository::open(path)?;
+    let repo = RepoHandle::from_gix(open_gix_for_graph(path)?);
     list_revision_files_with_repo(&repo, base, head)
 }
 
 pub(crate) fn list_revision_files_with_repo(
-    repo: &Repository,
-    base: Option<Oid>,
-    head: Option<Oid>,
+    repo: &RepoHandle,
+    base: Option<ObjectId>,
+    head: Option<ObjectId>,
 ) -> color_eyre::Result<Vec<CommitFile>> {
     if base.is_none() && head.is_none() {
         return Ok(Vec::new());
     }
-    let base_tree = base.map(|oid| repo.find_commit(oid)?.tree()).transpose()?;
-    let head_tree = head.map(|oid| repo.find_commit(oid)?.tree()).transpose()?;
-    let mut options = tree_diff_options();
-    let mut diff =
-        repo.diff_tree_to_tree(base_tree.as_ref(), head_tree.as_ref(), Some(&mut options))?;
-    diff.find_similar(Some(git2::DiffFindOptions::new().renames(true)))?;
-    changed_tree_files(&diff, base_tree.as_ref(), head_tree.as_ref())
+    let gix_repo = repo.gix();
+    let base_tree = base
+        .map(|oid| -> color_eyre::Result<_> { Ok(gix_repo.find_commit(oid.to_gix())?.tree()?) })
+        .transpose()?;
+    let head_tree = head
+        .map(|oid| -> color_eyre::Result<_> { Ok(gix_repo.find_commit(oid.to_gix())?.tree()?) })
+        .transpose()?;
+    changed_tree_files(gix_repo, base_tree.as_ref(), head_tree.as_ref(), true)
 }
 
 /// Get the diff text for a single file in a commit.
@@ -254,71 +377,121 @@ pub(crate) fn commit_file_diff(
     oid_str: &str,
     file_path: &str,
 ) -> color_eyre::Result<String> {
-    let repo = Repository::open(path)?;
-    let oid = Oid::from_str(oid_str)?;
-    let commit = repo.find_commit(oid)?;
+    let repo = open_gix_for_graph(path)?;
+    let oid = ObjectId::from_str(oid_str)?;
+    let commit = repo.find_commit(oid.to_gix())?;
 
-    let tree = commit.tree()?;
-    let parent_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
+    let new_tree = commit.tree()?;
+    let old_tree = commit
+        .parent_ids()
+        .next()
+        .and_then(|parent_id| repo.find_commit(parent_id.detach()).ok())
+        .and_then(|parent| parent.tree().ok());
 
-    let mut opts = DiffOptions::new();
-    opts.pathspec(file_path).disable_pathspec_match(true);
-
-    let diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut opts))?;
-
-    let mut output = String::new();
-    diff_to_string(&diff, &mut output)?;
-
-    if output.is_empty() {
-        output = "(no diff available)".to_string();
-    }
-
-    Ok(output)
-}
-
-pub(super) fn diff_to_string(diff: &Diff<'_>, output: &mut String) -> color_eyre::Result<()> {
-    diff.print(git2::DiffFormat::Patch, |_delta, _hunk, line| {
-        let prefix = match line.origin() {
-            '+' => "+",
-            '-' => "-",
-            ' ' => " ",
-            _ => "",
+    let read_side =
+        |tree: Option<&gix::Tree<'_>>| -> color_eyre::Result<Option<(ObjectId, u32, Vec<u8>)>> {
+            let Some(tree) = tree else {
+                return Ok(None);
+            };
+            let Some(entry) = tree.lookup_entry_by_path(file_path)? else {
+                return Ok(None);
+            };
+            if entry.mode().is_tree() {
+                return Ok(None);
+            }
+            let oid = ObjectId::from(entry.id().detach());
+            let mode = u32::from(entry.mode().value());
+            let bytes = if entry.mode().is_commit() {
+                format!("Subproject commit {oid}\n").into_bytes()
+            } else {
+                repo.find_blob(entry.id().detach())?.data.clone()
+            };
+            Ok(Some((oid, mode, bytes)))
         };
-        output.push_str(prefix);
-        output.push_str(&String::from_utf8_lossy(line.content()));
-        true
-    })?;
-    Ok(())
+
+    let old_side = read_side(old_tree.as_ref())?;
+    let new_side = read_side(Some(&new_tree))?;
+
+    let output = match (old_side, new_side) {
+        (None, None) => String::new(),
+        (Some((old_oid, old_mode, _)), Some((new_oid, new_mode, _)))
+            if old_oid == new_oid && old_mode == new_mode =>
+        {
+            String::new()
+        }
+        (old_side, new_side) => {
+            let (old_oid, old_mode, old_bytes) = match old_side {
+                Some((oid, mode, bytes)) => (Some(oid), Some(mode), bytes),
+                None => (None, None, Vec::new()),
+            };
+            let (new_oid, new_mode, new_bytes) = match new_side {
+                Some((oid, mode, bytes)) => (Some(oid), Some(mode), bytes),
+                None => (None, None, Vec::new()),
+            };
+            let binary = (old_mode != Some(0o160000) && is_binary(&old_bytes))
+                || (new_mode != Some(0o160000) && is_binary(&new_bytes));
+            format_patch(&PatchInput {
+                old_path: old_oid.map(|_| file_path.as_bytes()),
+                new_path: new_oid.map(|_| file_path.as_bytes()),
+                old_oid,
+                new_oid,
+                old_mode,
+                new_mode,
+                old_bytes: &old_bytes,
+                new_bytes: &new_bytes,
+                is_binary: binary,
+                similarity_percent: None,
+            })
+        }
+    };
+
+    Ok(if output.is_empty() {
+        "(no diff available)".to_string()
+    } else {
+        output
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use git2::{Repository, Signature};
-    use std::fs;
+    use crate::git::test_fixture::TestRepo;
+    use gix::objs::tree::EntryKind;
     use tempfile::TempDir;
 
-    fn committed_tree(repo: &Repository, parent: Option<Oid>, entries: &[(&str, Oid, i32)]) -> Oid {
-        let mut builder = repo.treebuilder(None).unwrap();
-        for (path, oid, mode) in entries {
-            builder.insert(path, *oid, *mode).unwrap();
+    fn entry_kind(mode: i32) -> EntryKind {
+        match mode {
+            0o100644 => EntryKind::Blob,
+            0o100755 => EntryKind::BlobExecutable,
+            0o120000 => EntryKind::Link,
+            0o160000 => EntryKind::Commit,
+            0o040000 => EntryKind::Tree,
+            other => panic!("unexpected mode {other:#o}"),
         }
-        let tree = repo.find_tree(builder.write().unwrap()).unwrap();
-        let signature = Signature::now("Test", "test@example.invalid").unwrap();
-        let parent = parent.map(|oid| repo.find_commit(oid).unwrap());
-        let parents: Vec<_> = parent.iter().collect();
-        repo.commit(None, &signature, &signature, "fixture", &tree, &parents)
-            .unwrap()
     }
 
-    fn single_detailed(repo: &Repository, oid: Oid) -> CommitFile {
+    fn committed_tree(
+        repo: &TestRepo,
+        parent: Option<ObjectId>,
+        entries: &[(&str, ObjectId, i32)],
+    ) -> ObjectId {
+        let converted: Vec<_> = entries
+            .iter()
+            .map(|(path, oid, mode)| (*path, entry_kind(*mode), *oid))
+            .collect();
+        let tree_id = repo.write_tree(&converted);
+        let parents: Vec<_> = parent.into_iter().collect();
+        repo.commit_tree(None, "fixture", tree_id, &parents)
+    }
+
+    fn single_detailed(repo: &TestRepo, oid: ObjectId) -> CommitFile {
         let (_, _, mut files) =
-            list_commit_files_detailed(repo.workdir().unwrap(), &oid.to_string()).unwrap();
+            list_commit_files_detailed(repo.workdir(), &oid.to_string()).unwrap();
         assert_eq!(files.len(), 1);
         files.remove(0)
     }
 
-    fn assert_side(side: &Option<GitlinkSide>, kind: &str, oid: Oid, mode: i32) {
+    fn assert_side(side: &Option<GitlinkSide>, kind: &str, oid: ObjectId, mode: i32) {
         let side = side.as_ref().unwrap();
         assert_eq!((side.kind, side.oid, side.mode), (kind, oid, mode));
     }
@@ -326,7 +499,6 @@ mod tests {
     #[test]
     fn gitlink_root_add_modify_and_delete_use_commit_tree_pointers() {
         let (_temp, repo, first) = create_repo_with_file("base", "content");
-        let first = Oid::from_str(&first).unwrap();
         let second = committed_tree(&repo, Some(first), &[]);
         let root = committed_tree(&repo, None, &[("child", first, 0o160000)]);
         let root_file = single_detailed(&repo, root);
@@ -354,11 +526,9 @@ mod tests {
     #[test]
     fn moved_gitlink_reports_canonical_deleted_and_added_entries() {
         let (_temp, repo, pointer) = create_repo_with_file("base", "content");
-        let pointer = Oid::from_str(&pointer).unwrap();
         let before = committed_tree(&repo, None, &[("old", pointer, 0o160000)]);
         let after = committed_tree(&repo, Some(before), &[("new", pointer, 0o160000)]);
-        let (_, _, files) =
-            list_commit_files_detailed(repo.workdir().unwrap(), &after.to_string()).unwrap();
+        let (_, _, files) = list_commit_files_detailed(repo.workdir(), &after.to_string()).unwrap();
         assert_eq!(files.len(), 2);
         let old = files.iter().find(|file| file.path == "old").unwrap();
         let new = files.iter().find(|file| file.path == "new").unwrap();
@@ -375,8 +545,7 @@ mod tests {
     #[test]
     fn gitlink_type_changes_keep_the_real_file_side() {
         let (_temp, repo, pointer) = create_repo_with_file("base", "content");
-        let pointer = Oid::from_str(&pointer).unwrap();
-        let blob = repo.blob(b"regular content\n").unwrap();
+        let blob = repo.write_blob(b"regular content\n");
         let file = committed_tree(&repo, None, &[("child", blob, 0o100644)]);
         let link = committed_tree(&repo, Some(file), &[("child", pointer, 0o160000)]);
         let changed = single_detailed(&repo, link);
@@ -393,9 +562,8 @@ mod tests {
     #[test]
     fn revision_files_pair_gitlinks_with_file_and_symlink_type_changes() {
         let (_temp, repo, pointer) = create_repo_with_file("base", "content");
-        let pointer = Oid::from_str(&pointer).unwrap();
-        let file = repo.blob(b"regular content\n").unwrap();
-        let symlink = repo.blob(b"target").unwrap();
+        let file = repo.write_blob(b"regular content\n");
+        let symlink = repo.write_blob(b"target");
         let link = committed_tree(&repo, None, &[("child", pointer, 0o160000)]);
         let regular = committed_tree(&repo, Some(link), &[("child", file, 0o100644)]);
         let symlink_commit = committed_tree(&repo, Some(link), &[("child", symlink, 0o120000)]);
@@ -427,8 +595,7 @@ mod tests {
                 0o160000,
             ),
         ] {
-            let files =
-                list_revision_files(repo.workdir().unwrap(), Some(base), Some(head)).unwrap();
+            let files = list_revision_files(repo.workdir(), Some(base), Some(head)).unwrap();
             assert_eq!(files.len(), 1);
             assert_eq!(
                 (files[0].path.as_str(), files[0].status.as_str()),
@@ -443,15 +610,11 @@ mod tests {
     #[test]
     fn gitlink_replaced_by_directory_reports_tree_mode() {
         let (_temp, repo, pointer) = create_repo_with_file("base", "content");
-        let pointer = Oid::from_str(&pointer).unwrap();
-        let blob = repo.blob(b"content").unwrap();
-        let mut builder = repo.treebuilder(None).unwrap();
-        builder.insert("file", blob, 0o100644).unwrap();
-        let tree = builder.write().unwrap();
+        let blob = repo.write_blob(b"content");
+        let tree = repo.write_tree(&[("file", EntryKind::Blob, blob)]);
         let before = committed_tree(&repo, None, &[("child", pointer, 0o160000)]);
         let after = committed_tree(&repo, Some(before), &[("child", tree, 0o040000)]);
-        let (_, _, files) =
-            list_commit_files_detailed(repo.workdir().unwrap(), &after.to_string()).unwrap();
+        let (_, _, files) = list_commit_files_detailed(repo.workdir(), &after.to_string()).unwrap();
         let file = files.into_iter().find(|file| file.path == "child").unwrap();
         let delta = file.gitlink.unwrap();
         assert_side(&delta.old, "gitlink", pointer, 0o160000);
@@ -465,43 +628,17 @@ mod tests {
         assert!(list_commit_files_detailed(temp.path(), &"1".repeat(40)).is_err());
     }
 
-    fn create_repo_with_file(file_name: &str, content: &str) -> (TempDir, Repository, String) {
+    fn create_repo_with_file(file_name: &str, content: &str) -> (TempDir, TestRepo, ObjectId) {
         let tmp = TempDir::new().unwrap();
-        let repo = Repository::init(tmp.path()).unwrap();
-
-        fs::write(tmp.path().join(file_name), content).unwrap();
-        let oid = {
-            let mut index = repo.index().unwrap();
-            index.add_path(Path::new(file_name)).unwrap();
-            index.write().unwrap();
-            let tree_id = index.write_tree().unwrap();
-            let tree = repo.find_tree(tree_id).unwrap();
-            let sig = Signature::now("Test", "test@test.com").unwrap();
-            repo.commit(Some("HEAD"), &sig, &sig, "Add file", &tree, &[])
-                .unwrap()
-        };
-
-        (tmp, repo, oid.to_string())
+        let repo = TestRepo::init(tmp.path());
+        let oid = repo.commit_file(file_name, content, "Add file");
+        (tmp, repo, oid)
     }
 
     #[test]
     fn test_list_commit_files_on_known_commit() {
-        let (tmp, repo, first_oid) = create_repo_with_file("hello.txt", "hello");
-
-        // Second commit with a modification
-        fs::write(tmp.path().join("hello.txt"), "world").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("hello.txt")).unwrap();
-        index.write().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let sig = Signature::now("Test", "test@test.com").unwrap();
-        let parent = repo
-            .find_commit(git2::Oid::from_str(&first_oid).unwrap())
-            .unwrap();
-        let oid2 = repo
-            .commit(Some("HEAD"), &sig, &sig, "Modify file", &tree, &[&parent])
-            .unwrap();
+        let (tmp, repo, _first_oid) = create_repo_with_file("hello.txt", "hello");
+        let oid2 = repo.commit_file("hello.txt", "world", "Modify file");
 
         let (message, files) = list_commit_files(tmp.path(), &oid2.to_string()).unwrap();
         assert_eq!(message, "Modify file");
@@ -514,7 +651,7 @@ mod tests {
     fn test_root_commit_lists_files() {
         let (tmp, _repo, oid) = create_repo_with_file("root.txt", "content");
 
-        let (message, files) = list_commit_files(tmp.path(), &oid).unwrap();
+        let (message, files) = list_commit_files(tmp.path(), &oid.to_string()).unwrap();
         assert_eq!(message, "Add file");
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].0, "A");

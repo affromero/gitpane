@@ -25,7 +25,9 @@ fn head_label(path: &Path) -> Option<String> {
     }
     let head = contents.trim_end_matches(['\r', '\n']);
     if let Some(branch) = head.strip_prefix("ref: refs/heads/") {
-        return git2::Reference::is_valid_name(&format!("refs/heads/{branch}"))
+        let full = format!("refs/heads/{branch}");
+        return gix::validate::reference::name(full.as_bytes().into())
+            .is_ok()
             .then(|| branch.to_owned());
     }
     if (head.len() == 40 || head.len() == 64) && head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -41,14 +43,15 @@ struct Registration {
 }
 
 fn registrations(
-    repo: &git2::Repository,
+    repo: &gix::Repository,
     include_head: bool,
 ) -> Result<Vec<Registration>, BridgeError> {
-    let error = |error: git2::Error| BridgeError::new("repository_error", error.to_string());
+    let error = |error: gix::Error| BridgeError::new("repository_error", error.to_string());
     let mut paths = Vec::new();
-    let names = repo.worktrees().map_err(error)?;
-    for name in names.iter() {
-        let name = name.map_err(error)?.ok_or_else(|| {
+    let worktrees = repo.worktrees().map_err(error)?;
+    for worktree in worktrees {
+        let raw_id = worktree.id().map_err(error)?;
+        let name = std::str::from_utf8(raw_id.as_ref()).map_err(|_| {
             BridgeError::new("repository_error", "Worktree name is not valid UTF-8")
         })?;
         let branch = if include_head {
@@ -57,29 +60,29 @@ fn registrations(
                 name_path.components().collect::<Vec<_>>().as_slice(),
                 [Component::Normal(_)]
             ) {
-                head_label(&repo.commondir().join("worktrees").join(name).join("HEAD"))
+                head_label(&repo.common_dir().join("worktrees").join(name).join("HEAD"))
             } else {
                 None
             }
         } else {
             None
         };
-        let worktree = repo.find_worktree(name).map_err(error)?;
-        let prunable = worktree.is_prunable(None).unwrap_or(false);
+        let prunable = worktree.is_prunable();
+        let wt_base = worktree.base().map_err(error)?;
         paths.push(Registration {
-            path: worktree.path().components().collect(),
+            path: wt_base.components().collect(),
             branch,
             prunable,
         });
     }
     // A linked worktree can be the workspace anchor. Git's worktree list
     // excludes the main checkout, whose path is recorded by the common repo.
-    let common = git2::Repository::open(repo.commondir()).map_err(error)?;
+    let common = crate::git::open_gix(repo.common_dir()).map_err(error)?;
     if let Some(path) = common.workdir() {
         paths.push(Registration {
             path: path.components().collect(),
             branch: if include_head {
-                head_label(&repo.commondir().join("HEAD"))
+                head_label(&repo.common_dir().join("HEAD"))
             } else {
                 None
             },
@@ -89,24 +92,23 @@ fn registrations(
     Ok(paths)
 }
 
-fn has_registration(repo: &git2::Repository, target: &Path) -> Result<bool, BridgeError> {
-    let error = |error: git2::Error| BridgeError::new("repository_error", error.to_string());
-    let names = repo.worktrees().map_err(error)?;
-    for name in names.iter() {
-        let name = name.map_err(error)?.ok_or_else(|| {
-            BridgeError::new("repository_error", "Worktree name is not valid UTF-8")
-        })?;
-        let registered: PathBuf = repo
-            .find_worktree(name)
-            .map_err(error)?
-            .path()
-            .components()
-            .collect();
+fn has_registration(repo: &gix::Repository, target: &Path) -> Result<bool, BridgeError> {
+    let error = |error: gix::Error| BridgeError::new("repository_error", error.to_string());
+    let worktrees = repo.worktrees().map_err(error)?;
+    for worktree in worktrees {
+        let raw_id = worktree.id().map_err(error)?;
+        if std::str::from_utf8(raw_id.as_ref()).is_err() {
+            return Err(BridgeError::new(
+                "repository_error",
+                "Worktree name is not valid UTF-8",
+            ));
+        }
+        let registered: PathBuf = worktree.base().map_err(error)?.components().collect();
         if registered == target {
             return Ok(true);
         }
     }
-    let common = git2::Repository::open(repo.commondir()).map_err(error)?;
+    let common = crate::git::open_gix(repo.common_dir()).map_err(error)?;
     if let Some(path) = common.workdir() {
         let registered: PathBuf = path.components().collect();
         if registered == target {
@@ -118,7 +120,7 @@ fn has_registration(repo: &git2::Repository, target: &Path) -> Result<bool, Brid
 
 pub(in crate::bridge) fn list(
     scope: &Scope,
-    repo: &git2::Repository,
+    repo: &gix::Repository,
 ) -> Result<Vec<Value>, BridgeError> {
     let mut result = Vec::new();
     for Registration {
@@ -176,7 +178,7 @@ pub(in crate::bridge) fn list(
 mod tests {
     use super::{Selection, head_label, list, validate};
     use crate::bridge::{changes::RepositoryIdentity, scope::Scope};
-    use git2::Repository;
+    use crate::git::test_fixture::TestRepo;
     use std::path::Path;
 
     #[test]
@@ -202,13 +204,9 @@ mod tests {
         let main = temp.path().join("main");
         std::fs::create_dir(&main).unwrap();
         let main = main.canonicalize().unwrap();
-        let repo = Repository::init(&main).unwrap();
-        let tree_id = repo.index().unwrap().write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let signature = git2::Signature::now("Test", "test@example.invalid").unwrap();
-        repo.commit(Some("HEAD"), &signature, &signature, "initial", &tree, &[])
-            .unwrap();
-        drop(tree);
+        let repo = TestRepo::init(&main);
+        let tree_id = repo.write_tree(&[]);
+        repo.commit_tree(Some("HEAD"), "initial", tree_id, &[]);
         let sibling = temp.path().join("sibling");
         let output = crate::git::process::git_command(&main)
             .args(["worktree", "add", "-b", "topic"])
@@ -222,7 +220,8 @@ mod tests {
         );
         let sibling = sibling.canonicalize().unwrap();
         let scope = Scope::new(vec![main.clone()]).unwrap();
-        let listed = list(&scope, &repo).unwrap();
+        let gix_repo = crate::git::open_gix(&main).unwrap();
+        let listed = list(&scope, &gix_repo).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["branch"], "topic");
         let registered = Path::new(listed[0]["path"].as_str().unwrap());
@@ -260,11 +259,11 @@ mod tests {
             "stale_target"
         );
         let linked_scope = Scope::new(vec![sibling.clone()]).unwrap();
-        let linked = Repository::open(&sibling).unwrap();
+        let linked = crate::git::open_gix(&sibling).unwrap();
         let listed_main = list(&linked_scope, &linked).unwrap();
         assert_eq!(
             listed_main[0]["branch"],
-            repo.head().unwrap().shorthand().unwrap()
+            repo.head_branch().unwrap().as_str()
         );
         assert_eq!(
             Path::new(listed_main[0]["path"].as_str().unwrap())
@@ -274,7 +273,7 @@ mod tests {
         );
         let saved = temp.path().join("saved-sibling");
         std::fs::rename(&sibling, &saved).unwrap();
-        let unavailable = list(&scope, &repo).unwrap();
+        let unavailable = list(&scope, &gix_repo).unwrap();
         assert_eq!(unavailable.len(), 1);
         assert!(unavailable[0]["identity"].is_null());
         assert_eq!(unavailable[0]["prunable"], true);
@@ -285,9 +284,9 @@ mod tests {
                 .contains("unavailable")
         );
         // Locked missing worktrees remain unavailable but must not be marked prunable.
-        let lock_file = repo.commondir().join("worktrees/sibling/locked");
+        let lock_file = repo.common_dir().join("worktrees/sibling/locked");
         std::fs::write(&lock_file, "keep\n").unwrap();
-        let locked = list(&scope, &repo).unwrap();
+        let locked = list(&scope, &gix_repo).unwrap();
         assert_eq!(locked.len(), 1);
         assert!(locked[0]["identity"].is_null());
         assert!(locked[0].get("prunable").is_none());
@@ -296,7 +295,7 @@ mod tests {
         {
             // A dangling symlink at the worktree path must not be marked prunable.
             std::os::unix::fs::symlink(temp.path().join("missing-target"), &sibling).unwrap();
-            let dangling = list(&scope, &repo).unwrap();
+            let dangling = list(&scope, &gix_repo).unwrap();
             assert_eq!(dangling.len(), 1);
             assert!(dangling[0]["identity"].is_null());
             assert!(dangling[0].get("prunable").is_none());
@@ -401,7 +400,7 @@ pub(in crate::bridge) fn validate(scope: &Scope, input: Selection) -> Result<Val
     if identity.fingerprint()? != input.expected_repo_identity || !input.path.is_absolute() {
         return Err(stale());
     }
-    if !has_registration(&repository, &input.path)? {
+    if !has_registration(repository.gix(), &input.path)? {
         return Err(stale());
     }
     let target = input.path.canonicalize().map_err(|_| stale())?;
@@ -412,7 +411,7 @@ pub(in crate::bridge) fn validate(scope: &Scope, input: Selection) -> Result<Val
     if worktree_identity.fingerprint()? != input.expected_worktree_identity {
         return Err(stale());
     }
-    let target_repo = git2::Repository::open(&target).map_err(|_| stale())?;
+    let target_repo = crate::git::RepoHandle::open(&target).map_err(|_| stale())?;
     if target_repo
         .workdir()
         .and_then(|path: &Path| path.canonicalize().ok())
@@ -426,7 +425,7 @@ pub(in crate::bridge) fn validate(scope: &Scope, input: Selection) -> Result<Val
     if !identity.same_common(&target_identity)
         || rechecked_repo_path != repo
         || RepositoryIdentity::read_opened(&repo, &rechecked_repo)? != identity
-        || !has_registration(&rechecked_repo, &input.path)?
+        || !has_registration(rechecked_repo.gix(), &input.path)?
         || input.path.canonicalize().ok().as_ref() != Some(&target)
         || DirectoryIdentity::read(&target)? != worktree_identity
         || RepositoryIdentity::read(&target)? != target_identity

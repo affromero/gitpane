@@ -1,9 +1,10 @@
 use super::*;
+use crate::git::test_fixture::TestRepo;
 
 fn file_open_app() -> (tempfile::TempDir, App, RepoId, std::path::PathBuf) {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
-    git2::Repository::init(&repo).unwrap();
+    TestRepo::init(&repo);
     let repo = repo.canonicalize().unwrap();
     let file = repo.join("source file.rs");
     std::fs::write(&file, "fn main() {}\n").unwrap();
@@ -40,8 +41,7 @@ fn run_file_open(request: PendingLaunch, expected: &std::path::Path) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let expected_oid =
-        git2::Oid::hash_object(git2::ObjectType::Blob, &std::fs::read(expected).unwrap()).unwrap();
+    let expected_oid = TestRepo::hash_blob(&std::fs::read(expected).unwrap());
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
         expected_oid.to_string()

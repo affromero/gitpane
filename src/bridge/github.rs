@@ -211,12 +211,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let workspace = temp.path().join("workspace/repo");
         std::fs::create_dir_all(&workspace).unwrap();
-        let repo = git2::Repository::init(&workspace).unwrap();
-        repo.remote("origin", "https://github.com/owner/repo.git")
-            .unwrap();
+        let repo = crate::git::test_fixture::TestRepo::init(&workspace);
+        repo.add_remote("origin", "https://github.com/owner/repo.git");
         let outside = temp.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
-        git2::Repository::init(outside).unwrap();
+        crate::git::test_fixture::TestRepo::init(&outside);
         let bin = temp.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let gh = bin.join("gh");

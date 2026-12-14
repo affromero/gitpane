@@ -95,29 +95,35 @@ pub(crate) fn gh_available() -> bool {
     })
 }
 
+/// Read a remote's fetch URL as UTF-8, applying Git URL rewrites (`insteadOf`).
+pub(super) fn remote_url(repo: &gix::Repository, name: &str) -> Option<String> {
+    let remote = repo.try_find_remote(name)?.ok()?;
+    let url = remote.url(gix::remote::Direction::Fetch)?;
+    std::str::from_utf8(url.to_bstring().as_ref())
+        .ok()
+        .map(str::to_owned)
+}
+
 /// Resolve a repo's github.com remote to `(owner, repo)`, else `None`.
 /// `origin` wins when it parses as github.com; otherwise the first (sorted)
-/// remote with a github.com URL — so a mirror workspace whose GitHub remote
-/// is named `github` still gets PR links and status checks. Reads the remote
-/// URL through git2 (already a dep) and parses the common SSH/HTTPS forms.
+/// remote with a github.com URL, so a mirror workspace whose GitHub remote
+/// is named `github` still gets PR links and status checks.
 pub(crate) fn github_owner_repo(path: &Path) -> Option<(String, String)> {
-    let repo = git2::Repository::open(path).ok()?;
-    if let Ok(remote) = repo.find_remote("origin")
-        && let Ok(url) = remote.url()
-        && let Some(pair) = parse_github_owner_repo(url)
+    let repo = crate::git::open_gix(path).ok()?;
+    if let Some(url) = remote_url(&repo, "origin")
+        && let Some(pair) = parse_github_owner_repo(&url)
     {
         return Some(pair);
     }
     let mut names: Vec<String> = repo
-        .remotes()
-        .ok()?
-        .iter()
-        .filter_map(|r| r.ok().flatten().map(|s| s.to_string()))
+        .remote_names()
+        .into_iter()
+        .filter_map(|r| std::str::from_utf8(r.as_ref()).ok().map(str::to_owned))
         .collect();
     names.sort();
     names.iter().filter(|n| *n != "origin").find_map(|name| {
-        let remote = repo.find_remote(name).ok()?;
-        parse_github_owner_repo(remote.url().ok()?)
+        let url = remote_url(&repo, name)?;
+        parse_github_owner_repo(&url)
     })
 }
 

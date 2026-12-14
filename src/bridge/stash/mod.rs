@@ -32,10 +32,7 @@ fn valid_oid(oid: &str) -> bool {
 }
 
 fn repository_error(error: color_eyre::Report) -> BridgeError {
-    let code = if error
-        .downcast_ref::<git2::Error>()
-        .is_some_and(|error| error.code() == git2::ErrorCode::NotFound)
-    {
+    let code = if stash::is_not_found(&error) {
         "content_not_found"
     } else {
         "repository_error"
@@ -61,7 +58,7 @@ pub(in crate::bridge) fn files(scope: &Scope, request: FilesRequest) -> Result<V
     if !valid_oid(&request.oid) {
         return Err(BridgeError::new(
             "invalid_request",
-            "A full 40-character stash object ID is required.",
+            "A full stash object ID is required.",
         ));
     }
     let repo = scope.repository(&request.repo)?;
