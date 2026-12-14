@@ -482,3 +482,103 @@ fn placeholder_head_collects_summary_and_changes_including_ignore_dirty_submodul
         );
     }
 }
+
+#[test]
+fn non_cone_sparse_checkout_with_regular_index_ignores_excluded_files() {
+    if !crate::git::git_test_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let output = crate::git::process::git_command(root)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    git(&["init", "-b", "main"]);
+    std::fs::create_dir_all(root.join("included")).unwrap();
+    std::fs::create_dir_all(root.join("omitted")).unwrap();
+    std::fs::write(root.join("included/file"), "keep\n").unwrap();
+    std::fs::write(root.join("omitted/file"), "skip\n").unwrap();
+    std::fs::write(root.join("README.md"), "root\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "fixture"]);
+    git(&["sparse-checkout", "set", "--no-cone", "/included/"]);
+
+    // Non-cone sparse checkout keeps a regular (non-sparse) index with
+    // SKIP_WORKTREE set on excluded entries, so status stays on the in-process
+    // gix path instead of falling back to the git CLI.
+    let gix_repo = crate::git::open_gix(root).unwrap();
+    let index = crate::git::open_index_or_empty(&gix_repo).unwrap();
+    assert!(!index.is_sparse());
+    assert_eq!(
+        crate::git::cli_status::fallback_reason(&gix_repo, Some(&index)),
+        None
+    );
+    assert!(!root.join("README.md").exists());
+    assert!(!root.join("omitted/file").exists());
+    for excluded in ["README.md", "omitted/file"] {
+        let entry = index
+            .entry_by_path_and_stage(excluded.into(), gix::index::entry::Stage::Unconflicted)
+            .expect("excluded entry should stay tracked in regular index");
+        assert!(
+            entry
+                .flags
+                .contains(gix::index::entry::Flags::SKIP_WORKTREE),
+            "{excluded} should carry SKIP_WORKTREE"
+        );
+        let flags = status_file_gix(&gix_repo, Path::new(excluded)).unwrap();
+        assert_eq!(flags, crate::git::head::FileStatusFlags::CURRENT);
+    }
+
+    let cfg = SubmoduleConfig::default();
+    let clean_status = query_status(root, &cfg).unwrap();
+    assert!(!clean_status.is_dirty);
+    assert_eq!(clean_status.file_count_lower_bound, 0);
+    assert!(clean_status.files.is_empty());
+    let clean_changes = collect_changes(&gix_repo, &cfg, 100).unwrap();
+    assert!(clean_changes.is_empty());
+
+    // Editing an included file reports only that modification.
+    std::fs::write(root.join("included/file"), "keep\nmore\n").unwrap();
+    let edited_status = query_status(root, &cfg).unwrap();
+    assert!(edited_status.is_dirty);
+    assert_eq!(edited_status.file_count_lower_bound, 1);
+    assert_eq!(edited_status.files.len(), 1);
+    assert_eq!(edited_status.files[0].path, Path::new("included/file"));
+    assert_eq!(edited_status.files[0].status, FileStatus::Modified);
+    assert!(edited_status.files[0].unstaged && !edited_status.files[0].staged);
+    let edited_repo = crate::git::open_gix(root).unwrap();
+    let edited_changes = collect_changes(&edited_repo, &cfg, 100).unwrap();
+    assert_eq!(edited_changes.len(), 1);
+    assert!(edited_changes[0].matches("included/file", "working"));
+
+    // Staging the included edit reports only the staged modification.
+    git(&["add", "included/file"]);
+    let staged_status = query_status(root, &cfg).unwrap();
+    assert!(staged_status.is_dirty);
+    assert_eq!(staged_status.file_count_lower_bound, 1);
+    assert_eq!(staged_status.files.len(), 1);
+    assert_eq!(staged_status.files[0].path, Path::new("included/file"));
+    assert_eq!(staged_status.files[0].status, FileStatus::Modified);
+    assert!(staged_status.files[0].staged && !staged_status.files[0].unstaged);
+    let staged_repo = crate::git::open_gix(root).unwrap();
+    let staged_changes = collect_changes(&staged_repo, &cfg, 100).unwrap();
+    assert_eq!(staged_changes.len(), 1);
+    assert!(staged_changes[0].matches("included/file", "index"));
+}
