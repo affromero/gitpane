@@ -4,6 +4,20 @@ All notable changes to gitpane are documented here.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-14
+
+### Added
+- Support SHA-256 Git repositories across the TUI, bridge, and VS Code extension, validating repository paths and objects across both SHA-1 and SHA-256 object formats. ([#335](https://github.com/affromero/gitpane/pull/335), closes [#333](https://github.com/affromero/gitpane/issues/333))
+- Add focus-mode dimming for unselected sibling repositories in the VS Code Explorer, preserve semantic colors and bold SHAs on selected Git Graph commit rows in dark and light themes, align worktree markers with the worktree name column, and preserve muted hierarchy for secondary theme slots. ([#341](https://github.com/affromero/gitpane/pull/341), closes [#340](https://github.com/affromero/gitpane/issues/340))
+
+### Fixed
+- Eliminate VS Code commit statistics timeouts on large commits by skipping unchanged subtrees during diff-stat computation and batching stat loads with bounded concurrency. ([#332](https://github.com/affromero/gitpane/pull/332), closes [#331](https://github.com/affromero/gitpane/issues/331))
+- Stop reporting excluded `SKIP_WORKTREE` files in non-cone sparse checkouts with a regular index as deleted across TUI and VS Code status paths, and retain regression coverage for clean, edited, and staged states. ([#335](https://github.com/affromero/gitpane/pull/335), [#339](https://github.com/affromero/gitpane/pull/339), closes [#338](https://github.com/affromero/gitpane/issues/338))
+
+### Changed
+- Migrate all in-process Git reads from `git2` (`libgit2`) to pure-Rust `gix` (`0.91.0`), removing C Git library dependencies from release builds and bumping MSRV to Rust `1.95.0`. ([#335](https://github.com/affromero/gitpane/pull/335), closes [#333](https://github.com/affromero/gitpane/issues/333))
+- Optimize `gix` startup, status scanning, watcher startup, runtime threading, peak memory, and release binary size, improving first-frame latency, watcher startup, total CPU time, peak RSS, and binary size over the previous `libgit2` backend. ([#337](https://github.com/affromero/gitpane/pull/337), closes [#336](https://github.com/affromero/gitpane/issues/336))
+
 ## [0.21.1] - 2026-12-10
 
 ### Added
