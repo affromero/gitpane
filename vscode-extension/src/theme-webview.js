@@ -20,11 +20,15 @@
     const x = luminance(a), y = luminance(b);
     return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
   };
-  function adjustTarget(target, fallback, background, foreground) {
+  const MUTED_SLOTS = new Set([
+    'repo-list-branch-default', 'repo-list-worktree-subtree-icon',
+    'graph-merge-message', 'graph-time', 'graph-dimmed'
+  ]);
+  function adjustTarget(target, fallback, background, foreground, minContrast = 4.5) {
     if (!target || !background || !foreground) return fallback;
     for (let amount = 0; amount <= 100; amount++) {
       const mixed = target.map((channel, index) => Math.round(channel + (foreground[index] - channel) * amount / 100));
-      if (contrast(mixed, background) >= 4.5) return `rgb(${mixed.join(', ')})`;
+      if (contrast(mixed, background) >= minContrast) return `rgb(${mixed.join(', ')})`;
     }
     return `rgb(${foreground.join(', ')})`;
   }
@@ -103,15 +107,15 @@
       writes.push([`--gitpane-submodule-${state}-selection`, value]);
     }
     if (source) {
-      const convert = value => {
+      const convert = (value, minContrast = 4.5) => {
         if (highContrast || value === 'currentColor') return 'currentColor';
-        return adjustTarget(resolvedTheme.get(value), value, sidebar, bodyFg);
+        return adjustTarget(resolvedTheme.get(value), value, sidebar, bodyFg, minContrast);
       };
       for (const [key, value] of Object.entries(source.values)) {
-        writes.push([`--gitpane-${key}`, convert(value)]);
+        writes.push([`--gitpane-${key}`, convert(value, MUTED_SLOTS.has(key) ? 3.0 : 4.5)]);
       }
-      lanes = source.lanes.map(convert);
-      authors = source.authors.map(convert);
+      lanes = source.lanes.map(value => convert(value));
+      authors = source.authors.map(value => convert(value));
     }
     const rootStyle = document.documentElement.style;
     for (const [prop, value] of writes) rootStyle.setProperty(prop, value);

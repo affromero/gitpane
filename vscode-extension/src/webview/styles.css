@@ -128,6 +128,12 @@ body[data-view="changes"] #column-layout { display: block; }
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: -1px;
 }
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) #repositories > .repository-item[data-focus-dimmed="true"] {
+  opacity: .55;
+}
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) #repositories > .repository-item[data-focus-dimmed="true"]:hover {
+  opacity: .8;
+}
 
 .repo-row, .worktree-row {
   display: grid;
@@ -206,7 +212,7 @@ body[data-status-alignment="right"] .repo-row > .tail, body[data-status-alignmen
 .directory-row { cursor: default; }
 .worktree-files .group-row { padding-left: 4.7ch; }
 .worktree-files .file-row { padding-left: 6.7ch; }
-.worktree-markers { display: flex; gap: .1ch; white-space: nowrap; }
+.worktree-markers { display: flex; justify-content: flex-end; gap: .1ch; white-space: nowrap; }
 .stash-row { grid-template-columns: auto minmax(0, 1fr) auto; padding-left: 4.7ch; }
 .stash-message { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stash-status { color: var(--muted); }
@@ -231,6 +237,7 @@ body.vscode-high-contrast-light .treeitem[aria-selected="true"] > .row button { 
 }
 
 @media (forced-colors: active) {
+  body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) #repositories > .repository-item[data-focus-dimmed="true"] { opacity: 1; }
   .treeitem[aria-selected="true"] > .row span,
   .treeitem[aria-selected="true"] > .row button,
   .treeitem:focus > .row .submodule-action { color: inherit; }

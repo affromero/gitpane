@@ -97,7 +97,7 @@ body.sidebar { padding: 4px 8px; background: var(--vscode-sideBar-background); c
   cursor: pointer;
 }
 .commit:hover { background: var(--vscode-list-hoverBackground); }
-.commit[aria-selected="true"] { background: var(--vscode-list-inactiveSelectionBackground); }
+.commit[aria-selected="true"] { background: var(--vscode-list-inactiveSelectionBackground); font-weight: bold; }
 .graph:focus .commit.active { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .lane { display: inline-block; width: 2ch; white-space: pre; flex: none; }
 .lane-0 { color: var(--red); }
@@ -111,7 +111,7 @@ body.sidebar { padding: 4px 8px; background: var(--vscode-sideBar-background); c
 .head { color: var(--gitpane-graph-head-marker, var(--green)); }
 .added { color: var(--gitpane-graph-commit-files-status-added, var(--green)); }
 .addition { color: var(--gitpane-graph-addition, var(--green)); }
-.hash { color: var(--gitpane-graph-commit-id, var(--yellow)); }
+.hash { color: var(--gitpane-graph-commit-id, var(--yellow)); font-weight: bold; }
 .modified { color: var(--gitpane-graph-commit-files-status-modified, var(--yellow)); }
 .renamed { color: var(--gitpane-graph-commit-files-status-renamed, var(--blue)); }
 .stash { color: var(--gitpane-graph-stash-label, var(--magenta)); }
@@ -127,7 +127,10 @@ body.sidebar { padding: 4px 8px; background: var(--vscode-sideBar-background); c
 .summary.merge { color: var(--gitpane-graph-merge-message, inherit); }
 .author, .time, .stats { white-space: nowrap; }
 .deletion { color: var(--gitpane-graph-deletion, var(--red)); }
-.commit[aria-selected="true"] span { color: var(--vscode-list-inactiveSelectionForeground, var(--text)) !important; }
+body.vscode-high-contrast .commit[aria-selected="true"] span,
+body.vscode-high-contrast-light .commit[aria-selected="true"] span {
+  color: var(--vscode-list-inactiveSelectionForeground, var(--text)) !important;
+}
 
 .details { margin-top: 16px; border-top: 1px solid var(--vscode-panel-border, var(--muted)); }
 .details h2 { margin: 8px 0 4px; color: var(--cyan); font: inherit; }

@@ -504,12 +504,31 @@ function render() {
     item.item.setAttribute('aria-selected', active ? 'true' : 'false');
     item.item.setAttribute('tabindex', active ? '0' : '-1');
   }
+  syncFocusDimming();
   if (hadFocus) {
     const action = focusedAction && visibleByKey.get(focusedActionKey)?.item.querySelector(`.${focusedAction}`);
     if (action) action.focus();
     else visibleByKey.get(selected)?.item.focus();
   }
   save();
+}
+
+function rootRepositoryItem(item) {
+  let root;
+  while (item) {
+    if (item.key.startsWith('repo:')) root = item;
+    item = visibleByKey.get(item.parent);
+  }
+  return root;
+}
+
+function syncFocusDimming() {
+  const roots = [...tree.querySelectorAll(':scope > .repository-item')];
+  const activeRoot = !changesMode && roots.length > 1 ? rootRepositoryItem(visibleByKey.get(selected))?.item : undefined;
+  for (const node of roots) {
+    if (activeRoot && node !== activeRoot) node.dataset.focusDimmed = 'true';
+    else delete node.dataset.focusDimmed;
+  }
 }
 
 function select(item, focus = true) {
@@ -522,6 +541,7 @@ function select(item, focus = true) {
   selected = item.key;
   item.item.setAttribute('aria-selected', 'true');
   item.item.setAttribute('tabindex', '0');
+  syncFocusDimming();
   fileMenu.closeIfChanged();
   if (focus) item.item.focus();
   save();
