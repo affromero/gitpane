@@ -106,6 +106,7 @@ const scenario = String.raw`
     await tick();
     check('palette colors meet contrast', contrast(getComputedStyle(options()[0].querySelector('.head')).color,
       getComputedStyle(document.body).backgroundColor) >= 4.5);
+    check('commit hash renders bold like the TUI', Number(getComputedStyle(options()[0].querySelector('.hash')).fontWeight) >= 700);
     const oldColor = document.documentElement.style.getPropertyValue('--gitpane-graph-head-marker');
     window.postMessage({ type: 'theme', theme: { ...theme, values: { 'graph-head-marker': 'red; display:none' } } }, '*');
     await tick();
@@ -156,6 +157,10 @@ const scenario = String.raw`
     search.focus();
     document.getElementById('search-next').click();
     check('next match selects first match without moving focus', document.activeElement === search && options()[0].getAttribute('aria-selected') === 'true');
+    check('selected commit preserves semantic colors in normal themes',
+      getComputedStyle(options()[0].querySelector('.head')).color !== getComputedStyle(options()[0].querySelector('.summary')).color &&
+      getComputedStyle(options()[0].querySelector('.addition')).color !== getComputedStyle(options()[0].querySelector('.deletion')).color &&
+      Number(getComputedStyle(options()[0]).fontWeight) >= 700);
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     check('enter selects next commit match', options()[1].getAttribute('aria-selected') === 'true');
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));

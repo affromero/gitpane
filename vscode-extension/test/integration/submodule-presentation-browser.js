@@ -75,6 +75,19 @@ const scenario = String.raw`
     check('long root name truncates and keeps its tooltip', standaloneName.scrollWidth > standaloneName.clientWidth && standaloneName.title === standalone.name && getComputedStyle(standaloneName).textOverflow === 'ellipsis');
     row('repo:standalone').click();
     check('focused root remains bold', document.activeElement === item('repo:standalone') && weight('repo:standalone') >= 700);
+    check('focus-mode marks unselected sibling root dimmed while keeping selected root bright',
+      item('repo:root').dataset.focusDimmed === 'true' && !item('repo:standalone').dataset.focusDimmed);
+    if (!highContrast && !matchMedia('(forced-colors: active)').matches) {
+      check('unselected sibling root renders dimmed opacity in normal themes',
+        Number(getComputedStyle(item('repo:root')).opacity) < 1 && Number(getComputedStyle(item('repo:standalone')).opacity) === 1);
+    } else {
+      check('high contrast and forced colors keep unselected sibling root at full opacity',
+        Number(getComputedStyle(item('repo:root')).opacity) === 1);
+    }
+    row('worktree:ordinary').click();
+    check('selecting a nested worktree keeps its root repository bright and dims siblings',
+      !item('repo:root').dataset.focusDimmed && item('repo:standalone').dataset.focusDimmed === 'true');
+    row('repo:standalone').click();
     document.getElementById('start-search').focus();
     check('selected root remains bold', item('repo:standalone').getAttribute('aria-selected') === 'true' && weight('repo:standalone') >= 700);
     const controls = [...row('repo:root').querySelector('.tail').children];
