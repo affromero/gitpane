@@ -109,13 +109,13 @@ fn rejects_unsafe_paths_modes_and_incomplete_object_ids() {
 fn reports_sizes_for_binary_non_utf8_and_large_objects() {
     let huge = vec![b'a'; 1024 * 1024 + 1];
     let (_directory, root, commit, ids) = fixture(&[
-        ("nul", b"a\0b", 0o100644),
+        ("binary", b"a\0b", 0o100644),
         ("invalid", b"\xff", 0o100644),
         ("huge", &huge, 0o100644),
     ]);
     let scope = Scope::new(vec![root.clone()]).unwrap();
     for (path, oid, expected_size) in [
-        ("nul", ids[0], 3),
+        ("binary", ids[0], 3),
         ("invalid", ids[1], 1),
         ("huge", ids[2], 1024 * 1024 + 1),
     ] {
