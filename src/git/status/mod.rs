@@ -166,6 +166,7 @@ pub(crate) enum SubmoduleState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SubmoduleHead {
     Branch(String),
+    Unborn,
     Detached,
 }
 
@@ -218,13 +219,11 @@ pub(crate) struct SubmoduleInfo {
     pub name: String,
     pub path: PathBuf,
     pub state: Option<SubmoduleState>,
-    #[allow(
-        dead_code,
-        reason = "Status tests verify the classified submodule head"
-    )]
     pub head: Option<SubmoduleHead>,
     pub head_oid: Option<String>,
     pub workdir_oid: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
     #[allow(dead_code, reason = "Status tests verify warning aggregation")]
     pub warn: SubmoduleWarn,
 }

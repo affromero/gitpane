@@ -801,6 +801,8 @@ fn renders_submodules_beneath_their_own_checkout() {
         head: None,
         head_oid: None,
         workdir_oid: None,
+        ahead: 0,
+        behind: 0,
         warn: SubmoduleWarn::default(),
     };
     let mut list = make_list(&["/repo"]);

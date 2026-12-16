@@ -402,9 +402,10 @@ impl Component for RepoList {
                             .0,
                         *ri,
                     ),
-                    DisplayRow::Submodule(ri, wi, si) => {
-                        (self.render_submodule_item(*ri, *wi, *si), *ri)
-                    }
+                    DisplayRow::Submodule(ri, wi, si) => (
+                        self.render_submodule_item(*ri, *wi, *si, &layout, inner_width),
+                        *ri,
+                    ),
                     DisplayRow::Stash(ri, si) => {
                         (self.render_stash_item(&self.repos[*ri], *si), *ri)
                     }

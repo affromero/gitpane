@@ -301,10 +301,11 @@ pub(super) fn submodule_tag_spans(
     }
 
     if !suppress_warn {
-        // Branch indicator: `@feature`, or `@detached` for a detached HEAD.
+        // Branch indicator: `@feature`, `@detached`, or `@(no branch)` for unborn HEAD.
         if let Some(h) = head {
             let label = match h {
                 SubmoduleHead::Branch(name) => format!("@{name}"),
+                SubmoduleHead::Unborn => "@(no branch)".to_string(),
                 SubmoduleHead::Detached => "@detached".to_string(),
             };
             sep(&mut inner, bracket_style);

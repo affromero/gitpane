@@ -10,6 +10,8 @@ fn submodule(name: &str) -> SubmoduleInfo {
         head: None,
         head_oid: None,
         workdir_oid: None,
+        ahead: 0,
+        behind: 0,
         warn: SubmoduleWarn::default(),
     }
 }

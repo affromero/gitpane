@@ -11,10 +11,10 @@ use crate::git::head::{
 use crate::git::{open_index_or_empty, status_thread_limit};
 
 use super::submodule::{
-    SubmoduleIgnore, SubmoduleRegistration, SubmoduleStatusFlags, diff_submodule_ignore,
-    less_restrictive_ignore, mask_submodule_status, observe_child_with_canonical,
-    open_verified_submodule_repo, regular_submodule_blocker, submodule_head_and_warn,
-    submodule_registrations_with_index, validate_relative_submodule_path,
+    SubmoduleHeadSync, SubmoduleIgnore, SubmoduleRegistration, SubmoduleStatusFlags,
+    diff_submodule_ignore, less_restrictive_ignore, mask_submodule_status,
+    observe_child_with_canonical, open_verified_submodule_repo, regular_submodule_blocker,
+    submodule_head_and_warn, submodule_registrations_with_index, validate_relative_submodule_path,
     working_submodule_modified,
 };
 use super::{FileEntry, FileStatus, SubmoduleInfo, SubmoduleState, SubmoduleWarn};
@@ -82,15 +82,26 @@ pub(super) struct SubmoduleObservation {
     pub(super) listing: Option<SubmoduleInfo>,
 }
 
+pub(super) struct SubmoduleObservationOptions<'a> {
+    pub(super) strict: bool,
+    pub(super) preloaded: Option<&'a [SubmoduleRegistration]>,
+    pub(super) has_gitmodules: bool,
+    pub(super) include_checkout_sync: bool,
+}
+
 pub(super) fn collect_submodule_observations(
     repo: &gix::Repository,
     index: &gix::index::State,
     path: &Path,
     sub_cfg: &SubmoduleConfig,
-    strict: bool,
-    preloaded: Option<&[SubmoduleRegistration]>,
-    has_gitmodules: bool,
+    options: SubmoduleObservationOptions<'_>,
 ) -> color_eyre::Result<Vec<SubmoduleObservation>> {
+    let SubmoduleObservationOptions {
+        strict,
+        preloaded,
+        has_gitmodules,
+        include_checkout_sync,
+    } = options;
     let mut submodules = Vec::new();
     let display_details = has_gitmodules;
     if !sub_cfg.ignore_dirty || sub_cfg.warn_unpushed {
@@ -145,9 +156,13 @@ pub(super) fn collect_submodule_observations(
                     diff_ignore,
                     SubmoduleIgnore::Unspecified | SubmoduleIgnore::All
                 );
+            let include_sync = include_checkout_sync && display_details;
             let mut missing_checkout = false;
             let inner = if uninitialized
-                || (ignore == SubmoduleIgnore::All && !sub_cfg.warn_unpushed && !working_inspection)
+                || (ignore == SubmoduleIgnore::All
+                    && !sub_cfg.warn_unpushed
+                    && !working_inspection
+                    && !include_sync)
             {
                 None
             } else {
@@ -188,6 +203,7 @@ pub(super) fn collect_submodule_observations(
                         canonical.clone(),
                         sub.index_oid,
                         observe_level,
+                        strict,
                     )
                 })
                 .transpose()?;
@@ -229,8 +245,13 @@ pub(super) fn collect_submodule_observations(
 
             let is_uninit = state == Some(SubmoduleState::Uninitialized)
                 || status.is_some_and(|status| status.is_wd_uninitialized());
-            let (head, warn) = if !is_uninit
-                && (state.is_some() || sub_cfg.warn_unpushed)
+            let SubmoduleHeadSync {
+                head,
+                ahead,
+                behind,
+                warn,
+            } = if !is_uninit
+                && (include_sync || state.is_some() || sub_cfg.warn_unpushed)
                 && let Some((inner, _)) = &inner
             {
                 submodule_head_and_warn(
@@ -238,10 +259,11 @@ pub(super) fn collect_submodule_observations(
                     inner,
                     sub.index_oid,
                     sub.branch.as_deref(),
+                    include_sync,
                     sub_cfg.warn_unpushed,
                 )
             } else {
-                (None, SubmoduleWarn::default())
+                SubmoduleHeadSync::default()
             };
 
             let has_dirty_signal = state.is_some();
@@ -269,6 +291,8 @@ pub(super) fn collect_submodule_observations(
                     head,
                     head_oid,
                     workdir_oid,
+                    ahead,
+                    behind,
                     warn,
                 };
                 let details = (has_dirty_signal || has_warn_signal).then(|| listing.clone());
@@ -394,7 +418,18 @@ pub(super) fn collect_change_summary(
     let observations = if fallback == Some(CliFallbackReason::Reftable) {
         Vec::new()
     } else {
-        collect_submodule_observations(repo, &index, path, sub_cfg, strict, None, has_submodules)?
+        collect_submodule_observations(
+            repo,
+            &index,
+            path,
+            sub_cfg,
+            SubmoduleObservationOptions {
+                strict,
+                preloaded: None,
+                has_gitmodules: has_submodules,
+                include_checkout_sync: !strict,
+            },
+        )?
     };
     if !sub_cfg.ignore_dirty {
         for module in &observations {

@@ -15,7 +15,7 @@ mod observe;
 #[cfg(test)]
 pub(in crate::git::status) use observe::observe_child;
 pub(in crate::git::status) use observe::{
-    diff_submodule_ignore, less_restrictive_ignore, mask_submodule_status,
+    SubmoduleHeadSync, diff_submodule_ignore, less_restrictive_ignore, mask_submodule_status,
     observe_child_with_canonical, submodule_head_and_warn, working_submodule_modified,
 };
 

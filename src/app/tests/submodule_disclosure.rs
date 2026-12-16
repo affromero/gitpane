@@ -37,6 +37,8 @@ async fn removing_and_adding_a_repo_resets_its_submodule_disclosures() {
         head: None,
         head_oid: None,
         workdir_oid: None,
+        ahead: 0,
+        behind: 0,
         warn: SubmoduleWarn::default(),
     };
     let mut status = test_status("main", None);

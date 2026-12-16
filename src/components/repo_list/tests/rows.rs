@@ -105,6 +105,8 @@ fn changed_submodules_appear_under_the_checkout_that_owns_them() {
         head: None,
         head_oid: None,
         workdir_oid: None,
+        ahead: 0,
+        behind: 0,
         warn: SubmoduleWarn::default(),
     };
     let mut status = empty_status("main");
@@ -169,6 +171,8 @@ fn uninitialized_submodule_cannot_open_a_graph() {
         head: None,
         head_oid: None,
         workdir_oid: None,
+        ahead: 0,
+        behind: 0,
         warn: SubmoduleWarn::default(),
     });
     list.update_status(0, status);

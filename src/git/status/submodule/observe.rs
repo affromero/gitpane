@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use crate::git::head::{GixHead, WorktreeScanOptions, collect_worktree_changes_gix, read_head_gix};
 use crate::git::{ObjectId, open_index_or_empty};
 
-use super::super::worktree::compute_ahead_behind_gix;
+use super::super::worktree::compute_attached_ahead_behind_gix;
 use super::super::{SubmoduleHead, SubmoduleWarn, default_branch_names_gix};
 use super::{
     SubmoduleError, SubmoduleIgnore, SubmoduleStatusFlags, open_verified_submodule_repo,
@@ -93,7 +93,7 @@ pub(in crate::git::status) fn observe_child(
         .ok_or_else(|| SubmoduleError::new("Submodule has no working tree"))?
         .canonicalize()
         .map_err(|error| SubmoduleError::new(error.to_string()))?;
-    observe_child_with_canonical(child, canonical, recorded, ignore)
+    observe_child_with_canonical(child, canonical, recorded, ignore, true)
 }
 
 pub(in crate::git::status) fn observe_child_with_canonical(
@@ -101,12 +101,14 @@ pub(in crate::git::status) fn observe_child_with_canonical(
     canonical_root: PathBuf,
     recorded: Option<ObjectId>,
     ignore: SubmoduleIgnore,
+    strict: bool,
 ) -> Result<ChildObservation, SubmoduleError> {
     observe_child_inner(
         child,
         canonical_root,
         recorded,
         ignore,
+        strict,
         0,
         &mut HashSet::new(),
     )
@@ -117,6 +119,7 @@ fn observe_child_inner(
     canonical: PathBuf,
     recorded: Option<ObjectId>,
     ignore: SubmoduleIgnore,
+    strict: bool,
     depth: usize,
     seen: &mut HashSet<PathBuf>,
 ) -> Result<ChildObservation, SubmoduleError> {
@@ -128,7 +131,17 @@ fn observe_child_inner(
             "Submodule nesting exceeds the inspection limit",
         ));
     }
-    let head_commit = match read_head_gix(child)? {
+    let head = match read_head_gix(child) {
+        Ok(head) => head,
+        Err(error) if strict => return Err(error.into()),
+        Err(_) => {
+            return Ok(ChildObservation {
+                status: SubmoduleStatusFlags::empty(),
+                head_oid: None,
+            });
+        }
+    };
+    let head_commit = match head {
         GixHead::Unborn { .. } => None,
         GixHead::Attached { oid, .. } | GixHead::Detached { oid } => {
             let commit = child.find_object(oid.to_gix())?.peel_to_commit()?;
@@ -225,6 +238,7 @@ fn observe_child_inner(
             nested_canonical,
             nested.index_oid,
             nested_ignore,
+            strict,
             depth + 1,
             seen,
         )?;
@@ -246,35 +260,65 @@ pub(in crate::git::status) fn working_submodule_modified(status: SubmoduleStatus
     )
 }
 
-/// Observe a validated child using the parent's staged pointer.
+#[derive(Default)]
+pub(in crate::git::status) struct SubmoduleHeadSync {
+    pub(in crate::git::status) head: Option<SubmoduleHead>,
+    pub(in crate::git::status) ahead: usize,
+    pub(in crate::git::status) behind: usize,
+    pub(in crate::git::status) warn: SubmoduleWarn,
+}
+
+/// Observe a validated child's HEAD, optional upstream sync counts, and
+/// push/merge warnings using the parent's staged pointer.
 pub(in crate::git::status) fn submodule_head_and_warn(
     parent: &gix::Repository,
     inner: &gix::Repository,
     recorded: Option<ObjectId>,
     branch: Option<&[u8]>,
+    include_sync: bool,
     warn_enabled: bool,
-) -> (Option<SubmoduleHead>, SubmoduleWarn) {
-    let head = Some(read_submodule_head(inner));
+) -> SubmoduleHeadSync {
+    let compute_sync = include_sync || (warn_enabled && recorded.is_some());
+    let (head, ahead, behind) = read_submodule_head_and_sync(inner, compute_sync);
     let warn = if warn_enabled {
-        compute_submodule_warn(recorded, parent, inner, branch)
+        compute_submodule_warn(recorded, parent, inner, branch, ahead)
     } else {
         SubmoduleWarn::default()
     };
-    (head, warn)
+    SubmoduleHeadSync {
+        head,
+        ahead,
+        behind,
+        warn,
+    }
 }
 
-/// Read the submodule's current branch, or `Detached` when it sits on a
-/// detached HEAD (git's default after `submodule update`) or has no branch.
-fn read_submodule_head(inner: &gix::Repository) -> SubmoduleHead {
+/// Read the submodule's current branch (distinguishing unborn branches,
+/// detached HEAD, and unreadable HEAD) and, when requested, its `(ahead,
+/// behind)` counts relative to upstream.
+fn read_submodule_head_and_sync(
+    inner: &gix::Repository,
+    compute_sync: bool,
+) -> (Option<SubmoduleHead>, usize, usize) {
     match read_head_gix(inner) {
-        Ok(GixHead::Attached { ref_name, .. }) => {
-            let short = ref_name
+        Ok(GixHead::Attached { ref_name, oid }) => {
+            let head = match ref_name
                 .strip_prefix(b"refs/heads/")
                 .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                .unwrap_or("HEAD");
-            SubmoduleHead::Branch(short.to_string())
+            {
+                Some(short) => SubmoduleHead::Branch(short.to_string()),
+                None => SubmoduleHead::Detached,
+            };
+            let (ahead, behind) = if compute_sync {
+                compute_attached_ahead_behind_gix(inner, &ref_name, oid)
+            } else {
+                (0, 0)
+            };
+            (Some(head), ahead, behind)
         }
-        _ => SubmoduleHead::Detached,
+        Ok(GixHead::Unborn { .. }) => (Some(SubmoduleHead::Unborn), 0, 0),
+        Ok(GixHead::Detached { .. }) => (Some(SubmoduleHead::Detached), 0, 0),
+        Err(_) => (None, 0, 0),
     }
 }
 
@@ -286,13 +330,12 @@ fn compute_submodule_warn(
     parent: &gix::Repository,
     inner: &gix::Repository,
     branch: Option<&[u8]>,
+    unpushed_commits: usize,
 ) -> SubmoduleWarn {
     let Some(recorded) = recorded else {
         return SubmoduleWarn::default();
     };
     let recorded_gix = recorded.to_gix();
-
-    let unpushed_commits = compute_ahead_behind_gix(inner).0;
 
     if inner.find_header(recorded_gix).is_err() {
         return SubmoduleWarn {

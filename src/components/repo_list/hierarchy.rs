@@ -1,8 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use super::{DisplayRow, NESTED_CONNECTOR, RepoEntry, RepoList, RowId, middle_ellipsize};
-use crate::git::status::SubmoduleInfo;
+use super::layout::{RowLayout, is_default_branch};
+use super::{
+    DisplayRow, NESTED_BADGE, NESTED_CONNECTOR, RepoEntry, RepoList, RowId, middle_ellipsize,
+};
+use crate::git::status::{SubmoduleHead, SubmoduleInfo};
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
@@ -19,6 +22,44 @@ const WORKTREE_MATCH_PREFIX: &str = "› ⎇ ";
 
 fn checkout_indent_nested(nested: bool) -> &'static str {
     if nested { CHILD_INDENT } else { "" }
+}
+
+fn truncate_graphemes_to_width(text: &str, max_width: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for grapheme in Span::raw(text).styled_graphemes(Style::default()) {
+        let width = Span::raw(grapheme.symbol).width();
+        if used + width > max_width {
+            break;
+        }
+        out.push_str(grapheme.symbol);
+        used += width;
+    }
+    out
+}
+
+fn ellipsize_to_width(text: &str, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    if Span::raw(text).width() <= max_width {
+        return text.to_string();
+    }
+    let parts: Vec<&str> = text.split(['/', '\\']).collect();
+    if parts.len() > 1 {
+        let head = parts.first().copied().unwrap_or(text);
+        let tail = parts.last().copied().unwrap_or(text);
+        let head_tail = format!("{head}/…/{tail}");
+        if Span::raw(head_tail.as_str()).width() <= max_width {
+            return head_tail;
+        }
+        let tail_only = format!("…/{tail}");
+        if Span::raw(tail_only.as_str()).width() <= max_width {
+            return tail_only;
+        }
+    }
+    let prefix = truncate_graphemes_to_width(text, max_width.saturating_sub(1));
+    format!("{prefix}…")
 }
 
 impl RepoList {
@@ -375,30 +416,160 @@ impl RepoList {
         repo: usize,
         worktree: Option<usize>,
         index: usize,
+        layout: &RowLayout,
+        width: u16,
     ) -> ListItem<'static> {
-        let Some((_, submodule)) = self.submodule_at(repo, worktree, index) else {
+        let Some((parent_path, submodule)) = self.submodule_at(repo, worktree, index) else {
             return ListItem::new("");
         };
         let theme = &self.theme.repo_list;
         let indent = checkout_indent_nested(self.is_repo_nested(repo));
         let depth = 1 + usize::from(worktree.is_some());
+        let connector = format!("{indent}{}{NESTED_CONNECTOR}", CHILD_INDENT.repeat(depth));
         let marker = if submodule.state.is_some() {
             "* "
         } else {
             "  "
         };
-        ListItem::new(Line::from(vec![
-            Span::styled(
-                format!("{indent}{}{NESTED_CONNECTOR}", CHILD_INDENT.repeat(depth)),
-                Style::default().fg(theme.worktree_subtree_icon),
+
+        let mut all_tail: Vec<(String, ratatui::style::Color)> = Vec::new();
+        if submodule.ahead > 0 {
+            all_tail.push((format!("\u{2191}{}", submodule.ahead), theme.ahead));
+        }
+        if submodule.behind > 0 {
+            all_tail.push((format!("\u{2193}{}", submodule.behind), theme.behind));
+        }
+        let child_path = parent_path.join(&submodule.path);
+        if let Some(summary) = crate::session::liveness::live_summary(&child_path, &self.live_panes)
+        {
+            let (glyph, color) = super::item::live_indicator(&summary, theme);
+            all_tail.push((glyph.to_string(), color));
+        }
+
+        let branch_raw = submodule.head.as_ref().map(|head| match head {
+            SubmoduleHead::Branch(name) => (
+                name.as_str(),
+                if is_default_branch(name) {
+                    theme.branch_default
+                } else {
+                    theme.branch
+                },
             ),
+            SubmoduleHead::Unborn => ("(no branch)", theme.branch_default),
+            SubmoduleHead::Detached => ("HEAD", theme.branch),
+        });
+
+        let raw_path = submodule.path.display().to_string();
+        let raw_path_w = Span::raw(raw_path.as_str()).width();
+        let width = usize::from(width);
+        let prefix_w = Span::raw(connector.as_str()).width() + Span::raw(marker).width();
+        let badge_w = Span::raw(NESTED_BADGE).width();
+
+        let (path_text, show_badge, branch, tail) = if width == 0 {
+            (
+                raw_path,
+                true,
+                branch_raw.map(|(text, color)| (text.to_string(), color)),
+                all_tail,
+            )
+        } else {
+            // Reserve a meaningful path budget first so narrow panels keep
+            // child rows distinguishable, then admit optional badge, atomic
+            // tail indicators (never half-clipped numbers), and branch.
+            let min_path = raw_path_w.min(6).min(width.saturating_sub(prefix_w));
+            let mut used = prefix_w + min_path;
+
+            let show_badge = used + badge_w <= width;
+            if show_badge {
+                used += badge_w;
+            }
+
+            let mut tail = Vec::with_capacity(all_tail.len());
+            for (text, color) in all_tail {
+                let seg_w = Span::raw(text.as_str()).width();
+                if used + 1 + seg_w <= width {
+                    used += 1 + seg_w;
+                    tail.push((text, color));
+                }
+            }
+
+            let branch = branch_raw.and_then(|(raw_branch, color)| {
+                let avail = width.saturating_sub(used);
+                if avail < 2 {
+                    return None;
+                }
+                let cap = (width / 3)
+                    .max(usize::from(layout.branch_col))
+                    .min(avail - 1);
+                let text = ellipsize_to_width(raw_branch, cap);
+                let branch_w = Span::raw(text.as_str()).width();
+                if branch_w == 0 || used + 1 + branch_w > width {
+                    return None;
+                }
+                used += 1 + branch_w;
+                Some((text, color))
+            });
+
+            let path_budget = min_path + width.saturating_sub(used);
+            let path_text = ellipsize_to_width(&raw_path, path_budget);
+            (path_text, show_badge, branch, tail)
+        };
+
+        let tail_w: usize = tail
+            .iter()
+            .map(|(text, _)| Span::raw(text.as_str()).width())
+            .sum::<usize>()
+            + tail.len().saturating_sub(1);
+        let tail_reserved = if tail.is_empty() { 0 } else { 1 + tail_w };
+
+        let mut x = prefix_w + Span::raw(path_text.as_str()).width();
+        let mut spans = vec![
+            Span::styled(connector, Style::default().fg(theme.worktree_subtree_icon)),
             Span::styled(marker, Style::default().fg(theme.dirty_marker)),
             Span::styled(
-                submodule.path.display().to_string(),
+                path_text,
                 Style::default().fg(self.theme.file_list.submodule_path),
             ),
-            Span::styled(" [sub]", Style::default().fg(theme.worktree_subtree_icon)),
-        ]))
+        ];
+        if show_badge {
+            spans.push(Span::styled(
+                NESTED_BADGE,
+                Style::default().fg(theme.worktree_subtree_icon),
+            ));
+            x += badge_w;
+        }
+
+        if let Some((branch_text, branch_color)) = branch {
+            let branch_w = Span::raw(branch_text.as_str()).width();
+            let branch_and_tail_w = branch_w + tail_reserved;
+            let max_start = if width > 0 {
+                width.saturating_sub(branch_and_tail_w)
+            } else {
+                usize::MAX
+            };
+            let start = usize::from(layout.branch_x()).min(max_start).max(x + 1);
+            spans.push(Span::raw(" ".repeat(start - x)));
+            spans.push(Span::styled(branch_text, Style::default().fg(branch_color)));
+            x = start + branch_w;
+        }
+
+        if !tail.is_empty() {
+            let max_start = if width > 0 {
+                width.saturating_sub(tail_w)
+            } else {
+                usize::MAX
+            };
+            let start = usize::from(layout.attention_x()).min(max_start).max(x + 1);
+            spans.push(Span::raw(" ".repeat(start - x)));
+            for (i, (text, color)) in tail.into_iter().enumerate() {
+                if i > 0 {
+                    spans.push(Span::raw(" "));
+                }
+                spans.push(Span::styled(text, Style::default().fg(color)));
+            }
+        }
+
+        ListItem::new(Line::from(spans))
     }
 }
 
@@ -516,6 +687,14 @@ pub(super) fn parent(repos: &[RepoEntry], entry: &RepoEntry) -> Option<Parent> {
     best
 }
 
+pub(super) fn submodule_sort_key(path: &Path) -> (String, PathBuf) {
+    let normalized = path.components().collect::<PathBuf>();
+    (
+        normalized.to_string_lossy().to_lowercase(),
+        path.to_path_buf(),
+    )
+}
+
 pub(super) fn rows_with_parents(list: &RepoList, parents: &[Option<Parent>]) -> Vec<DisplayRow> {
     fn append_children(
         owner: Parent,
@@ -552,10 +731,7 @@ pub(super) fn rows_with_parents(list: &RepoList, parents: &[Option<Parent>]) -> 
                 children.push((child_path, DisplayRow::Submodule(index, worktree, sub)));
             }
         }
-        children.sort_by_cached_key(|(path, _)| {
-            let normalized = path.components().collect::<PathBuf>();
-            (normalized.to_string_lossy().to_lowercase(), path.clone())
-        });
+        children.sort_by_cached_key(|(path, _)| submodule_sort_key(path));
         if list.reverse_submodules {
             children.reverse();
         }
