@@ -356,15 +356,18 @@ fn compute_branch_lags_gix(
     )
 }
 
-/// Returns (ahead, behind) for HEAD relative to its publishing target.
-pub(super) fn compute_ahead_behind_gix(repo: &gix::Repository) -> (usize, usize) {
-    let Ok(GixHead::Attached { ref_name, oid }) = read_head_gix(repo) else {
-        return (0, 0);
-    };
+/// Returns `(ahead, behind)` for an attached branch ref relative to its
+/// upstream tracking branch, or `(ahead_against_remote_tips, 0)` when no
+/// upstream is configured.
+pub(super) fn compute_attached_ahead_behind_gix(
+    repo: &gix::Repository,
+    ref_name: &[u8],
+    oid: ObjectId,
+) -> (usize, usize) {
     if !ref_name.starts_with(b"refs/heads/") {
         return (0, 0);
     }
-    if let Some((_, upstream_oid)) = resolve_upstream_ref_gix(repo, &ref_name) {
+    if let Some((_, upstream_oid)) = resolve_upstream_ref_gix(repo, ref_name) {
         return ahead_behind_gix(repo, oid.to_gix(), upstream_oid.to_gix()).unwrap_or((0, 0));
     }
     ahead_against_remote_tips_gix(repo, oid.to_gix())

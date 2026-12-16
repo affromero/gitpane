@@ -13,7 +13,7 @@ use crate::git::head::{
 };
 use crate::git::{ObjectId, open_index_or_empty, status_thread_limit};
 
-use super::change_summary::collect_submodule_observations;
+use super::change_summary::{SubmoduleObservationOptions, collect_submodule_observations};
 use super::submodule::{SubmoduleError, working_submodule_modified};
 use super::{SubmoduleHead, SubmoduleInfo, SubmoduleState, SubmoduleWarn};
 
@@ -57,11 +57,12 @@ impl From<&SubmoduleInfo> for SubmoduleDetails {
             SubmoduleState::Uninitialized => "uninitialized",
             SubmoduleState::Dirty => "dirty",
         });
-        let head = module.head.as_ref().map(|head| match head {
-            SubmoduleHead::Branch(branch) => SubmoduleHeadRecord::Branch {
+        let head = module.head.as_ref().and_then(|head| match head {
+            SubmoduleHead::Branch(branch) => Some(SubmoduleHeadRecord::Branch {
                 branch: branch.clone(),
-            },
-            SubmoduleHead::Detached => SubmoduleHeadRecord::Detached { detached: true },
+            }),
+            SubmoduleHead::Detached => Some(SubmoduleHeadRecord::Detached { detached: true }),
+            SubmoduleHead::Unborn => None,
         });
         Self {
             state,
@@ -526,9 +527,12 @@ pub(crate) fn collect_changes(
             &index,
             workdir,
             sub_cfg,
-            true,
-            Some(&registrations),
-            has_gitmodules,
+            SubmoduleObservationOptions {
+                strict: true,
+                preloaded: Some(&registrations),
+                has_gitmodules,
+                include_checkout_sync: false,
+            },
         )
         .map_err(|error| ChangeError::Repository(error.to_string()))?;
         let mut working_paths: HashSet<_> = records
