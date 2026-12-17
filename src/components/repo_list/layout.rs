@@ -333,6 +333,7 @@ mod layout_width_tests {
             behind: 0,
             default_branch_lag: None,
             base_branch_lag: None,
+            bound_task_id: None,
             has_dirty_submodules: false,
             has_unpushed_submodules: false,
             file_count: 0,

@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,7 +12,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::action::{Action, TasksAction};
 use crate::components::tasks_panel::TasksPanel;
 use crate::repo_id::RepoId;
-use crate::tasks::{self, TaskFilter, TaskList, TaskReadiness};
+use crate::tasks::binding::{resolve_worktree_task, worktree_for_task};
+use crate::tasks::{self, TaskFilter, TaskItem, TaskList, TaskReadiness};
 use crate::theme::Theme;
 
 use super::{App, FocusPanel};
@@ -91,6 +92,7 @@ impl RepoTasksState {
     fn active_count(&self) -> usize {
         self.snapshots
             .get(&TaskFilter::Active)
+            .or_else(|| self.snapshots.get(&TaskFilter::All))
             .and_then(|snapshot| snapshot.data.as_ref())
             .map(|data| {
                 data.items
@@ -106,6 +108,29 @@ impl RepoTasksState {
                     .count()
             })
             .unwrap_or(0)
+    }
+
+    /// Collect all known tasks across cached filters, preferring `All` so
+    /// closed tasks bound to still-open worktrees resolve to `Closed`.
+    pub(super) fn all_known_tasks(&self) -> Vec<TaskItem> {
+        let mut by_id: HashMap<String, TaskItem> = HashMap::new();
+        for filter in [
+            TaskFilter::Ready,
+            TaskFilter::Closed,
+            TaskFilter::Active,
+            TaskFilter::All,
+        ] {
+            if let Some(data) = self
+                .snapshots
+                .get(&filter)
+                .and_then(|snapshot| snapshot.data.as_ref())
+            {
+                for item in &data.items {
+                    by_id.insert(item.id.to_ascii_lowercase(), item.clone());
+                }
+            }
+        }
+        by_id.into_values().collect()
     }
 }
 
@@ -264,6 +289,86 @@ impl App {
         for path in removed {
             self.tasks.cache.remove(&RepoId(path.clone()));
         }
+        self.sync_worktree_task_badges();
+    }
+
+    /// Recompute worktree task badges across all repos and linked-worktree
+    /// markers for the currently targeted repo's Tasks panel.
+    pub(in crate::app) fn sync_worktree_task_badges(&mut self) {
+        let mut badges = HashMap::new();
+        for entry in &self.repo_list.repos {
+            let Some(status) = &entry.status else {
+                continue;
+            };
+            if status.worktree_info.is_empty() {
+                continue;
+            }
+            let repo_id = RepoId(entry.path.clone());
+            let known_tasks = self
+                .tasks
+                .cache
+                .get(&repo_id)
+                .map(RepoTasksState::all_known_tasks)
+                .unwrap_or_default();
+            for wt in &status.worktree_info {
+                if let Some(badge) =
+                    resolve_worktree_task(&wt.branch, wt.bound_task_id.as_deref(), &known_tasks)
+                {
+                    badges.insert(wt.path.clone(), badge);
+                }
+            }
+        }
+        self.repo_list.worktree_tasks = badges;
+
+        let mut linked_ids = HashSet::new();
+        if let Some((target_id, _, _)) = self.tasks_target()
+            && let Some(idx) = self.repo_list.resolve_index(&target_id)
+            && let Some(status) = &self.repo_list.repos[idx].status
+        {
+            let known_tasks = self
+                .tasks
+                .cache
+                .get(&target_id)
+                .map(RepoTasksState::all_known_tasks)
+                .unwrap_or_default();
+            for task in &known_tasks {
+                if worktree_for_task(&status.worktree_info, &task.id).is_some() {
+                    linked_ids.insert(task.id.to_ascii_lowercase());
+                }
+            }
+            for wt in &status.worktree_info {
+                if let Some(id) = &wt.bound_task_id {
+                    linked_ids.insert(id.to_ascii_lowercase());
+                }
+            }
+        }
+        self.tasks.panel.set_linked_task_ids(linked_ids);
+    }
+
+    /// Background badge refresh during `PollLocal`: only polls repos that both
+    /// have a `.beads/` store and at least one linked worktree, respecting the
+    /// cooldown and power state so non-Beads repos pay zero cost.
+    pub(in crate::app) fn poll_beads_repos_for_badges(&mut self) {
+        if !self.config.tasks.enabled
+            || self.power == crate::session::visibility::PowerState::DeepSleep
+        {
+            return;
+        }
+        let targets: Vec<(RepoId, PathBuf)> = self
+            .repo_list
+            .repos
+            .iter()
+            .filter(|entry| {
+                entry
+                    .status
+                    .as_ref()
+                    .is_some_and(|status| !status.worktree_info.is_empty())
+            })
+            .map(|entry| (RepoId(entry.path.clone()), entry.path.clone()))
+            .collect();
+        for (id, path) in targets {
+            self.request_tasks_for(id, path, TaskFilter::All, false);
+        }
     }
 
     pub(in crate::app) fn handle_tasks_action(&mut self, action: TasksAction) {
@@ -282,6 +387,7 @@ impl App {
                 if let Some(entry) = self.tasks.cache.get_mut(&repo_id) {
                     entry.complete_request(generation, result);
                 }
+                self.sync_worktree_task_badges();
                 if self.tasks_target().map(|t| t.0) == Some(repo_id) {
                     self.refresh_tasks_panel();
                 }
@@ -331,6 +437,11 @@ impl App {
         let Some((id, path, _)) = self.tasks_target() else {
             return;
         };
+        let filter = self.tasks.filter;
+        self.request_tasks_for(id, path, filter, force);
+    }
+
+    fn request_tasks_for(&mut self, id: RepoId, path: PathBuf, filter: TaskFilter, force: bool) {
         let provider = tasks::resolve_provider(&path, &self.config.tasks);
         let entry = self.tasks.cache.entry(id.clone()).or_default();
         let Some(provider) = provider else {
@@ -341,7 +452,6 @@ impl App {
         if entry.missing_binary && !force {
             return;
         }
-        let filter = self.tasks.filter;
         let now = Instant::now();
         let Some(generation) = entry.begin_request(filter, force, now) else {
             return;

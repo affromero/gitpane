@@ -266,6 +266,21 @@ impl RepoList {
                 Style::default().fg(color),
             ));
         }
+        if let Some(badge) = self.worktree_tasks.get(&wt.path) {
+            let badge_color = match badge.readiness {
+                crate::tasks::TaskReadiness::Ready => t.task_ready,
+                crate::tasks::TaskReadiness::InProgress => t.task_in_progress,
+                crate::tasks::TaskReadiness::Blocked => t.task_blocked,
+                crate::tasks::TaskReadiness::Closed => t.task_closed,
+                crate::tasks::TaskReadiness::Deferred | crate::tasks::TaskReadiness::Other => {
+                    t.branch_default
+                }
+            };
+            spans.push(Span::styled(
+                format!("{} {} ", badge.readiness.glyph(), badge.id),
+                Style::default().fg(badge_color),
+            ));
+        }
         let item = ListItem::new(Line::from(spans));
         let item = if matched.is_some() {
             item.style(
