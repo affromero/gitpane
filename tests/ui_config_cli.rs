@@ -41,14 +41,23 @@ fn worktree_visibility_uses_the_effective_config_and_requires_initialization() {
         json!({"id":3,"method":"ui_config","params":{}}),
         json!({"id":4,"method":"ui_config","params":{"unexpected":true}}),
     ];
-    for (text, expected, keys, review) in [
-        ("", true, json!([]), false),
-        ("[ui]\nexpand_worktrees = false\n", false, json!([]), false),
+    for (text, expected, keys, review, github_enabled, github_inbox) in [
+        ("", true, json!([]), false, true, "selected"),
         (
-            "[review]\ncommand = 'viewer'\n[[keybindings]]\nkey = 'j'\ncommand = 'editor'\n[[keybindings]]\nkey = 'Ctrl+j'\ncommand = 'editor'\n[[keybindings]]\nkey = '🦀'\ncommand = 'editor'\n",
+            "[ui]\nexpand_worktrees = false\n[github]\nenabled = false\ninbox = \"off\"\n",
+            false,
+            json!([]),
+            false,
+            false,
+            "off",
+        ),
+        (
+            "[github]\ninbox = \"local\"\n[review]\ncommand = 'viewer'\n[[keybindings]]\nkey = 'j'\ncommand = 'editor'\n[[keybindings]]\nkey = 'Ctrl+j'\ncommand = 'editor'\n[[keybindings]]\nkey = '🦀'\ncommand = 'editor'\n",
             true,
             json!(["j", "🦀"]),
             true,
+            true,
+            "local",
         ),
     ] {
         std::fs::write(&config, text).unwrap();
@@ -58,7 +67,8 @@ fn worktree_visibility_uses_the_effective_config_and_requires_initialization() {
         assert_eq!(
             replies[2]["result"],
             json!({"expand_worktrees": expected,
-            "launcher_keys": keys, "review_configured": review})
+            "launcher_keys": keys, "review_configured": review,
+            "github_enabled": github_enabled, "github_inbox": github_inbox})
         );
         assert_eq!(replies[3]["error"]["code"], "invalid_request");
     }

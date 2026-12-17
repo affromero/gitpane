@@ -131,6 +131,7 @@ VS Code Settings for **Gitpane**:
 | `gitpane.refreshInterval` | `5` | Seconds between visible repository status, expanded-file and graph refreshes, from 1 to 300. |
 | `gitpane.fetchInterval` | `30` | Seconds between automatic workspace fetches while Gitpane is visible on macOS or Linux. Set to `0` to turn it off. |
 | `gitpane.showSessionLiveness` | `true` | Show live session indicators and monitor sessions while the view is visible. |
+| `gitpane.githubInbox` | `native` | PR inbox (`F6` / inbox toolbar button) and review-request badge scope: `native` (inherits `[github] inbox` and `enabled`), `selected`, `local`, `global`, or `off`. |
 | `gitpane.graph.firstParent` | `false` | Start newly opened graphs in first-parent mode. |
 | `gitpane.graph.labelMaxLength` | `-1` | Inherit native label length, or set 0 to 120 characters. Zero displays an ellipsis. |
 | `gitpane.backendPath` | empty | Use the bundled backend, or enter an absolute path to a compatible Gitpane executable on the workspace host. |

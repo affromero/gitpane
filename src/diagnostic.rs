@@ -152,6 +152,14 @@ pub(crate) fn render(
     );
     out.push('\n');
 
+    push_line(&mut out, "github:");
+    push_line(&mut out, &format!("  enabled: {}", config.github.enabled));
+    push_line(
+        &mut out,
+        &format!("  inbox: {}", config.github.inbox.as_str()),
+    );
+    out.push('\n');
+
     let missing_roots = config.missing_roots();
     push_line(&mut out, "workspace:");
     push_line(&mut out, &format!("  repos_discovered: {}", repos.len()));
@@ -298,6 +306,7 @@ mod tests {
         assert!(output.contains("watch_worktree_dirs: false"));
         assert!(output.contains("repos_discovered: 0"));
         assert!(output.contains("keybindings: 1 (b)"));
+        assert!(output.contains("github:\n  enabled: true\n  inbox: selected"));
         assert!(output.contains("warnings:\n  none"));
     }
 

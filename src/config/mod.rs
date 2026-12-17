@@ -229,6 +229,17 @@ pub(crate) enum InboxScope {
     Global,
 }
 
+impl InboxScope {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Selected => "selected",
+            Self::Local => "local",
+            Self::Global => "global",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct GithubConfig {
     /// Show the GitHub panel (open issues/PRs for the selected repo, fetched via

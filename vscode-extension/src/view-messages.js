@@ -80,6 +80,8 @@ async function receiveViewMessage(provider, vscode, message, surface = 'reposito
     await provider.actions?.rowMenuAction(message.kind, message.id, message.token, message.action, guard);
   } else if (message?.type === 'action' && ['inspectExternalWorktree', 'pruneWorktree'].includes(message.action) && typeof message.id === 'string') {
     await provider.actions?.handle(message, undefined, guard);
+  } else if (message?.type === 'openInbox') {
+    await vscode.commands.executeCommand('gitpane.openInbox');
   } else if (message?.type === 'shortcut' && typeof message.id === 'string' && typeof message.key === 'string') {
     await provider.handleShortcut(message, guard);
   } else if (message?.type === 'menu' && typeof message.id === 'string') {

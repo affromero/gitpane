@@ -183,36 +183,27 @@ pub(crate) fn list(
     paths: &[PathBuf],
     reviews: bool,
 ) -> Result<InboxList, String> {
-    let (args, precomputed_counts, local_only) = match scope {
+    let counts = local_remote_counts(paths);
+    let (args, local_only) = match scope {
         ListScope::Selected(selected_path) => {
             let slugs = remote_slugs(selected_path);
             if slugs.is_empty() {
                 return Ok(InboxList::NotGithub);
             }
-            (
-                search_args(&slugs, reviews, GLOBAL_SEARCH_LIMIT),
-                None,
-                false,
-            )
+            (search_args(&slugs, reviews, GLOBAL_SEARCH_LIMIT), false)
         }
         ListScope::Local => {
-            let counts = local_remote_counts(paths);
             if counts.is_empty() {
                 return Ok(InboxList::NotGithub);
             }
-            (
-                search_args(&[], reviews, LOCAL_SEARCH_LIMIT),
-                Some(counts),
-                true,
-            )
+            (search_args(&[], reviews, LOCAL_SEARCH_LIMIT), true)
         }
-        ListScope::Global => (search_args(&[], reviews, GLOBAL_SEARCH_LIMIT), None, false),
+        ListScope::Global => (search_args(&[], reviews, GLOBAL_SEARCH_LIMIT), false),
     };
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let output = process::run(&arg_refs)?;
     let mut rows: Vec<PullRequest> = serde_json::from_slice(&output).map_err(|e| e.to_string())?;
     if !rows.is_empty() {
-        let counts = precomputed_counts.unwrap_or_else(|| local_remote_counts(paths));
         apply_local_counts(&mut rows, &counts, local_only);
     }
     Ok(InboxList::PullRequests(rows))
@@ -257,6 +248,17 @@ pub(crate) fn inspect(
     number: u64,
     mux: crate::session::env::Multiplexer,
 ) -> Result<Preview> {
+    inspect_scoped(paths, base, number, mux, |_| true, |_| true)
+}
+
+pub(crate) fn inspect_scoped(
+    paths: &[PathBuf],
+    base: &str,
+    number: u64,
+    mux: crate::session::env::Multiplexer,
+    allow_repo: impl Fn(&Path) -> bool,
+    allow_worktree: impl Fn(&Path) -> bool,
+) -> Result<Preview> {
     let (owner, repo) = base
         .split_once('/')
         .ok_or_else(|| eyre!("Expected OWNER/REPO"))?;
@@ -282,7 +284,14 @@ pub(crate) fn inspect(
         return Ok(preview);
     };
     let remote = format!("{}/{}", owner.login, repo.name);
-    let matches = matching_worktrees(paths, base, &remote, &inspected.head_ref_name);
+    let matches = matching_worktrees(
+        paths,
+        base,
+        &remote,
+        &inspected.head_ref_name,
+        &allow_repo,
+        &allow_worktree,
+    );
     let panes = mux.probe_live_panes().unwrap_or_default();
     for path in matches {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
@@ -292,10 +301,20 @@ pub(crate) fn inspect(
     Ok(preview)
 }
 
-fn matching_worktrees(paths: &[PathBuf], base: &str, remote: &str, branch: &str) -> Vec<PathBuf> {
+fn matching_worktrees(
+    paths: &[PathBuf],
+    base: &str,
+    remote: &str,
+    branch: &str,
+    allow_repo: &impl Fn(&Path) -> bool,
+    allow_worktree: &impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
     let expected = format!("refs/heads/{branch}");
     let mut matches = Vec::new();
     for path in paths {
+        if !allow_repo(path) {
+            continue;
+        }
         let Ok(repo) = crate::git::open_gix(path) else {
             continue;
         };
@@ -307,6 +326,9 @@ fn matching_worktrees(paths: &[PathBuf], base: &str, remote: &str, branch: &str)
         };
         for worktree in worktrees {
             let candidate = worktree.base().ok().and_then(|wt_path| {
+                if !allow_worktree(&wt_path) {
+                    return None;
+                }
                 let checkout = crate::git::open_gix(&wt_path).ok()?;
                 let head_name = checkout.head_name().ok()??;
                 let short_branch = head_name
