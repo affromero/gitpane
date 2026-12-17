@@ -49,7 +49,7 @@ gix = { version = "0.91.0", default-features = false, features = [
     "attributes",
     "excludes",
 ] }
-walkdir = "2"
+walkdir = "3"
 ignore = "0.4"
 notify = "9"
 notify-debouncer-full = "0.8"
