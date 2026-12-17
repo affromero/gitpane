@@ -152,6 +152,23 @@ pub(crate) fn render(
     );
     out.push('\n');
 
+    let task_store_repos = repos
+        .iter()
+        .filter(|path| crate::tasks::resolve_provider(path, &config.tasks).is_some())
+        .count();
+    push_line(&mut out, "tasks:");
+    push_line(&mut out, &format!("  enabled: {}", config.tasks.enabled));
+    push_line(&mut out, &format!("  provider: {}", config.tasks.provider));
+    push_line(
+        &mut out,
+        &format!(
+            "  launch_command: {}",
+            config.tasks.launch_command.as_deref().unwrap_or("(open)")
+        ),
+    );
+    push_line(&mut out, &format!("  repos_with_store: {task_store_repos}"));
+    out.push('\n');
+
     let missing_roots = config.missing_roots();
     push_line(&mut out, "workspace:");
     push_line(&mut out, &format!("  repos_discovered: {}", repos.len()));

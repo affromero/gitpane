@@ -85,6 +85,21 @@ show_stats = true
 # gitpane keeps the usual three panels and shows no error (default: true).
 enabled = true
 
+[tasks]
+# Local task tracker integration (Beads `.beads/` via `bd`). Opt-out: enabled by
+# default, with zero subprocess overhead on repos without a task store.
+# Shares the optional 4th panel slot with GitHub (`T` toggles Tasks, `=` toggles GitHub).
+enabled = true
+# Provider selection: "auto" (detect `.beads/`), "beads", or "none" (default: "auto").
+provider = "auto"
+# Optional command run when starting work on a task (`w` in the Tasks panel).
+# Supports `{path}`, `{task_id}`, and `{task_title}` placeholders. Falls back to
+# `[open] command` (or a new multiplexer split) when unset.
+# launch_command = 'claude "Work on {task_id}: {task_title}"'
+# Optional placement for `launch_command` (same vocabulary as `[open] placement`).
+# Falls back to `[open] placement` when unset.
+# launch_placement = "split-right"
+
 [session]
 # Multiplexer backend override. "auto" (default) detects the active multiplexer
 # from the environment and local socket reachability.

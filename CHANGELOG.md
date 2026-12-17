@@ -4,6 +4,9 @@ All notable changes to gitpane are documented here.
 
 ## [Unreleased]
 
+### Added
+- Add a pluggable `TaskProvider` layer with **Beads (`bd`)** as the first built-in backend (`[tasks]` config, zero overhead on repos without `.beads/`), a TUI Tasks panel (`T`) sharing the 4th panel slot with GitHub (`=`), local Git config worktree bindings (`branch.<name>.gitpaneBead` with branch-name fallback), compact worktree task badges, closed-task `A` attention triage, an instant `w` claim-to-worktree-to-agent launchpad with injection-safe `{task_id}`/`{task_title}` env placeholders, `gitpane diagnostic` task reporting, and VS Code bridge/extension parity (`tasks_list`, `tasks_detail`, `task_work_start`, **Tasks (Beads)** menu, and worktree badges). (closes [#347](https://github.com/affromero/gitpane/issues/347))
+
 ## [0.22.0] - 2026-12-14
 
 ### Added
