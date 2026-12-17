@@ -7,14 +7,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use color_eyre::Result;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::action::{Action, TasksAction};
 use crate::components::tasks_panel::TasksPanel;
 use crate::repo_id::RepoId;
-use crate::tasks::binding::{resolve_worktree_task, worktree_for_task};
+use crate::tasks::binding::{
+    resolve_worktree_task, set_branch_task_id, task_branch_name, worktree_for_task,
+};
 use crate::tasks::{self, TaskFilter, TaskItem, TaskList, TaskReadiness};
 use crate::theme::Theme;
+use crate::tui::Tui;
 
 use super::{App, FocusPanel};
 
@@ -371,7 +375,26 @@ impl App {
         }
     }
 
-    pub(in crate::app) fn handle_tasks_action(&mut self, action: TasksAction) {
+    pub(super) fn apply_tasks_fetched(
+        &mut self,
+        repo_id: RepoId,
+        generation: u64,
+        result: std::result::Result<TaskList, String>,
+    ) {
+        if let Some(entry) = self.tasks.cache.get_mut(&repo_id) {
+            entry.complete_request(generation, result);
+        }
+        self.sync_worktree_task_badges();
+        if self.tasks_target().map(|t| t.0) == Some(repo_id) {
+            self.refresh_tasks_panel();
+        }
+    }
+
+    pub(in crate::app) fn handle_tasks_action(
+        &mut self,
+        action: TasksAction,
+        tui: &mut Tui,
+    ) -> Result<()> {
         match action {
             TasksAction::SelectionSettled(generation) => {
                 if generation == self.tasks.select_gen {
@@ -384,13 +407,7 @@ impl App {
                 generation,
                 result,
             } => {
-                if let Some(entry) = self.tasks.cache.get_mut(&repo_id) {
-                    entry.complete_request(generation, result);
-                }
-                self.sync_worktree_task_badges();
-                if self.tasks_target().map(|t| t.0) == Some(repo_id) {
-                    self.refresh_tasks_panel();
-                }
+                self.apply_tasks_fetched(repo_id, generation, result);
             }
             TasksAction::OpenDetail {
                 repo_id,
@@ -402,7 +419,7 @@ impl App {
                         generation,
                         Err("No task provider configured for this repository".to_owned()),
                     );
-                    return;
+                    return Ok(());
                 };
                 let repo_path = repo_id.0.clone();
                 let tx = self.action_tx.clone();
@@ -421,13 +438,144 @@ impl App {
             }
             TasksAction::CycleFilter => {
                 if !self.config.tasks.enabled {
-                    return;
+                    return Ok(());
                 }
                 self.tasks.filter = self.tasks.filter.next();
                 self.request_tasks(true);
                 self.refresh_tasks_panel();
             }
+            TasksAction::WorkOnSelected {
+                repo_id,
+                id,
+                title,
+                readiness,
+            } => {
+                self.start_work_on_task(repo_id, id, title, readiness, tui)?;
+            }
+            TasksAction::WorkStarted {
+                repo_id,
+                task_id,
+                task_title,
+                branch,
+                worktree_path,
+                result,
+            } => match result {
+                Ok(()) => {
+                    self.repo_list.expand_repo(&repo_id.0);
+                    self.action_tx.send(Action::RefreshRepo(repo_id.clone()))?;
+                    self.request_tasks_for(
+                        repo_id.clone(),
+                        repo_id.0.clone(),
+                        self.tasks.filter,
+                        true,
+                    );
+                    if self.tasks.filter != TaskFilter::All {
+                        self.request_tasks_for(
+                            repo_id.clone(),
+                            repo_id.0.clone(),
+                            TaskFilter::All,
+                            true,
+                        );
+                    }
+                    self.launch_task(worktree_path, task_id.clone(), task_title, tui)?;
+                    self.success_message = Some((
+                        format!("Started {task_id} in worktree '{branch}'"),
+                        Instant::now(),
+                    ));
+                }
+                Err(error) => {
+                    self.action_tx.send(Action::Error(error))?;
+                    self.action_tx.send(Action::RefreshRepo(repo_id))?;
+                }
+            },
         }
+        Ok(())
+    }
+
+    fn start_work_on_task(
+        &mut self,
+        repo_id: RepoId,
+        task_id: String,
+        task_title: String,
+        readiness: TaskReadiness,
+        tui: &mut Tui,
+    ) -> Result<()> {
+        if readiness == TaskReadiness::Closed {
+            self.action_tx
+                .send(Action::Error(format!("Task {task_id} is already closed")))?;
+            return Ok(());
+        }
+        let repo_path = repo_id.0.clone();
+        // Reuse an already-bound worktree instead of duplicating it.
+        if let Some(idx) = self.repo_list.resolve_index(&repo_id)
+            && let Some(status) = &self.repo_list.repos[idx].status
+            && let Some(existing) = worktree_for_task(&status.worktree_info, &task_id)
+        {
+            let existing_path = existing.path.clone();
+            let existing_branch = existing.branch.clone();
+            self.repo_list.expand_repo(&repo_path);
+            self.action_tx.send(Action::SelectWorktree {
+                repo_id,
+                worktree_path: existing_path.clone(),
+                worktree_branch: existing_branch,
+            })?;
+            self.launch_task(existing_path, task_id.clone(), task_title, tui)?;
+            self.success_message = Some((
+                format!("Opened existing worktree for {task_id}"),
+                Instant::now(),
+            ));
+            return Ok(());
+        }
+
+        let Some(provider) = tasks::resolve_provider(&repo_path, &self.config.tasks) else {
+            self.action_tx.send(Action::Error(
+                "No task provider detected for this repository".to_owned(),
+            ))?;
+            return Ok(());
+        };
+        let branch = task_branch_name(&task_id, &task_title);
+        let worktree_path =
+            crate::config::worktree_path(&self.config.worktree, &repo_path, &branch);
+        let should_claim = readiness != TaskReadiness::InProgress;
+        let tx = self.action_tx.clone();
+        let guard = self.begin_git_op(&repo_id);
+        let bg_repo_id = repo_id.clone();
+        let bg_task_id = task_id.clone();
+        let bg_task_title = task_title.clone();
+        let bg_branch = branch.clone();
+        let bg_wt_path = worktree_path.clone();
+
+        tokio::task::spawn_blocking(move || {
+            let result = (|| -> std::result::Result<(), String> {
+                if should_claim {
+                    provider.claim(&repo_path, &bg_task_id)?;
+                }
+                let args = crate::git::worktree_ops::create_arguments(&bg_branch, &bg_wt_path);
+                let output = crate::git::process::run_git_op_capturing(&repo_path, &args)
+                    .map_err(|error| format!("git worktree add failed: {error}"))?;
+                if !output.status.success() {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    let first = stderr
+                        .lines()
+                        .find(|line| !line.trim().is_empty())
+                        .unwrap_or("unknown error")
+                        .trim();
+                    return Err(format!("git worktree add failed: {first}"));
+                }
+                set_branch_task_id(&repo_path, &bg_branch, &bg_task_id)?;
+                Ok(())
+            })();
+            guard.complete();
+            let _ = tx.send(Action::Tasks(TasksAction::WorkStarted {
+                repo_id: bg_repo_id,
+                task_id: bg_task_id,
+                task_title: bg_task_title,
+                branch: bg_branch,
+                worktree_path: bg_wt_path,
+                result,
+            }));
+        });
+        Ok(())
     }
 
     fn request_tasks(&mut self, force: bool) {

@@ -5,12 +5,84 @@
 //! Fallback binding: whole-token match of a known task ID in the worktree's
 //! branch name (e.g. `bd-a1b2-streaming-parser` or `feat/bd-a1b2`).
 
+use std::path::Path;
+
 use crate::git::status::WorktreeEntry;
 use crate::tasks::{TaskItem, TaskReadiness};
 
 /// Local Git branch config key storing the bound task ID
 /// (`branch.<name>.gitpaneBead`), matching `branch.<name>.gitpaneBase`.
 pub(crate) const GIT_CONFIG_TASK_KEY: &str = "gitpaneBead";
+
+const MAX_BRANCH_LEN: usize = 48;
+
+/// Derive a deterministic, git-safe branch name (`<task-id>-<slug>`) for a
+/// task so instant worktree launch needs zero manual typing.
+pub(crate) fn task_branch_name(id: &str, title: &str) -> String {
+    let clean_id = slugify(id, 24);
+    let prefix = if clean_id.is_empty() {
+        "task".to_owned()
+    } else {
+        clean_id
+    };
+    let remaining = MAX_BRANCH_LEN.saturating_sub(prefix.len() + 1);
+    let slug = slugify(title, remaining);
+    if slug.is_empty() {
+        prefix
+    } else {
+        format!("{prefix}-{slug}")
+    }
+}
+
+fn slugify(input: &str, max_len: usize) -> String {
+    if max_len == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut prev_dash = true;
+    for ch in input.chars() {
+        if out.len() >= max_len {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && out.len() + 1 < max_len {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches('-').to_owned()
+}
+
+/// Persist `branch.<branch>.gitpaneBead = <task_id>` in `repo_path`'s local Git
+/// config so GitPane (and `git branch -m`) preserve the task link.
+pub(crate) fn set_branch_task_id(
+    repo_path: &Path,
+    branch: &str,
+    task_id: &str,
+) -> Result<(), String> {
+    let key = format!("branch.{branch}.{GIT_CONFIG_TASK_KEY}");
+    let args = vec![
+        "config".to_owned(),
+        "--local".to_owned(),
+        key,
+        task_id.to_owned(),
+    ];
+    let output = crate::git::process::run_git_op_capturing(repo_path, &args)
+        .map_err(|error| format!("git config failed: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let line = stderr
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("git config failed")
+            .trim();
+        Err(format!("could not bind task to branch: {line}"))
+    }
+}
 
 /// Compact task badge rendered on a worktree row and inspected by attention
 /// triage.
@@ -191,5 +263,21 @@ mod tests {
         ];
         let found = worktree_for_task(&wts, "demo-1").unwrap();
         assert_eq!(found.branch, "custom-name");
+    }
+
+    #[test]
+    fn task_branch_name_produces_bounded_git_safe_slugs() {
+        assert_eq!(
+            task_branch_name("bd-e5f6", "Add streaming parser for JSONL logs!"),
+            "bd-e5f6-add-streaming-parser-for-jsonl-logs"
+        );
+        let long = task_branch_name(
+            "demo-0mz",
+            "This is an extraordinarily long task title that should truncate cleanly without trailing dashes",
+        );
+        assert!(long.starts_with("demo-0mz-"), "{long}");
+        assert!(long.len() <= MAX_BRANCH_LEN, "{long}");
+        assert!(!long.ends_with('-'), "{long}");
+        assert_eq!(task_branch_name("bd-1", "!!!"), "bd-1");
     }
 }

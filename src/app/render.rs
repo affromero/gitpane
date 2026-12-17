@@ -463,6 +463,10 @@ impl App {
                 lines.push(section("Tasks"));
                 lines.push(Line::from(vec![key("j / k"), desc("Move / scroll")]));
                 lines.push(Line::from(vec![key("Enter"), desc("Toggle task detail")]));
+                lines.push(Line::from(vec![
+                    key("w"),
+                    desc("Claim, create worktree & launch agent"),
+                ]));
                 lines.push(Line::from(vec![key("Esc"), desc("Close detail")]));
                 lines.push(Line::from(vec![
                     key("c"),

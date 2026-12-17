@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 
-use crate::action::TasksAction;
 use crate::app::{App, AuxPanel, FocusPanel};
 use crate::config::Config;
 use crate::repo_id::RepoId;
@@ -76,11 +75,7 @@ async fn aux_panel_switches_cleanly_between_tasks_and_github() {
     let generation = state
         .begin_request(TaskFilter::Active, true, std::time::Instant::now())
         .unwrap();
-    app.handle_tasks_action(TasksAction::Fetched {
-        repo_id,
-        generation,
-        result: Ok(sample_ready_task()),
-    });
+    app.apply_tasks_fetched(repo_id, generation, Ok(sample_ready_task()));
     assert_eq!(app.active_aux_panel(), Some(AuxPanel::Tasks));
 }
 
@@ -159,10 +154,10 @@ async fn worktree_badges_and_closed_task_attention_triage() {
     let generation = state
         .begin_request(TaskFilter::All, true, std::time::Instant::now())
         .unwrap();
-    app.handle_tasks_action(TasksAction::Fetched {
+    app.apply_tasks_fetched(
         repo_id,
         generation,
-        result: Ok(TaskList {
+        Ok(TaskList {
             provider: "beads".into(),
             items: vec![
                 TaskItem {
@@ -195,7 +190,7 @@ async fn worktree_badges_and_closed_task_attention_triage() {
                 },
             ],
         }),
-    });
+    );
 
     // Both worktree rows show their compact task badge.
     let mut terminal = Terminal::new(TestBackend::new(72, 10)).unwrap();
@@ -284,5 +279,61 @@ fn query_status_reads_gitpane_bead_from_local_git_config() {
     assert_eq!(
         status.worktree_info[0].bound_task_id.as_deref(),
         Some("bd-9z8y")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn task_launch_placeholders_prevent_shell_injection() {
+    use crate::session::env::Multiplexer;
+    use crate::session::launcher::{LaunchPlan, plan_for_task};
+
+    let malicious_title = "Fix $(touch /tmp/should-not-run) 'single' \"double\" `id`";
+    let plan = plan_for_task(
+        Some("printf '%s|%s|%s' {path} {task_id} {task_title}"),
+        "inline",
+        "/tmp/worktree dir",
+        "/tmp/worktree dir",
+        Some(("bd-a1b2", malicious_title)),
+        Multiplexer::None,
+    );
+    let LaunchPlan::Inline(script) = plan else {
+        panic!("expected Inline launch plan, got {plan:?}");
+    };
+    let output = std::process::Command::new("sh")
+        .args(["-c", &script])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("/tmp/worktree dir|bd-a1b2|{malicious_title}")
+    );
+}
+
+#[test]
+fn task_launch_argv_mode_expands_task_placeholders_without_shell() {
+    use crate::session::env::Multiplexer;
+    use crate::session::launcher::{LaunchPlan, plan_for_task};
+
+    let plan = plan_for_task(
+        Some("my-agent --cwd {path} --task {task_id} --title {task_title}"),
+        "command",
+        "/tmp/my wt",
+        "/tmp/my wt",
+        Some(("bd-42", "Ship launchpad")),
+        Multiplexer::None,
+    );
+    assert_eq!(
+        plan,
+        LaunchPlan::Spawn(vec![
+            "my-agent".into(),
+            "--cwd".into(),
+            "/tmp/my wt".into(),
+            "--task".into(),
+            "bd-42".into(),
+            "--title".into(),
+            "Ship launchpad".into(),
+        ])
     );
 }

@@ -154,6 +154,9 @@ case "$1" in
   show)
     printf '[{"id":"%s","title":"Detail title","status":"open","priority":1,"description":"Full body"}]\n' "$2"
     ;;
+  update)
+    printf '[{"id":"%s","title":"Ready work","status":"in_progress","priority":1,"assignee":"agent"}]\n' "$2"
+    ;;
   *)
     echo "boom: unexpected command $1" >&2
     exit 1
@@ -176,8 +179,15 @@ esac
     let detail = provider.detail(tmp.path(), "t-1").unwrap();
     assert_eq!(detail.description, "Full body");
 
+    let claimed = provider.claim(tmp.path(), "t-1").unwrap();
+    assert_eq!(claimed.id, "t-1");
+    assert_eq!(claimed.readiness, TaskReadiness::InProgress);
+    assert_eq!(claimed.assignee.as_deref(), Some("agent"));
+
     let rejected = provider.detail(tmp.path(), "--bad").unwrap_err();
     assert!(rejected.contains("invalid task id"));
+    let rejected_claim = provider.claim(tmp.path(), "--bad").unwrap_err();
+    assert!(rejected_claim.contains("invalid task id"));
 }
 
 #[test]

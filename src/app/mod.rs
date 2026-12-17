@@ -247,6 +247,7 @@ struct PendingLaunch {
     target: std::path::PathBuf,
     command: Option<String>,
     base: Option<String>,
+    task: Option<(String, String)>,
     label: &'static str,
 }
 

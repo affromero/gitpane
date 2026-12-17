@@ -10,7 +10,7 @@ mod tests;
 
 use std::path::{Path, PathBuf};
 
-use crate::tasks::{TaskDetail, TaskFilter, TaskList, TaskProvider};
+use crate::tasks::{TaskDetail, TaskFilter, TaskItem, TaskList, TaskProvider};
 
 const LIST_LIMIT: &str = "200";
 
@@ -108,5 +108,22 @@ impl TaskProvider for BeadsProvider {
             ],
         )?;
         parse::parse_detail(&bytes)
+    }
+
+    fn claim(&self, repo_path: &Path, id: &str) -> Result<TaskItem, String> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() || trimmed.starts_with('-') {
+            return Err("invalid task id".to_owned());
+        }
+        let bytes = process::run(
+            &self.binary,
+            repo_path,
+            &["update", trimmed, "--claim", "--json"],
+        )?;
+        let mut items = parse::parse_list(&bytes, None, false)?;
+        items
+            .drain(..)
+            .next()
+            .ok_or_else(|| format!("bd update {trimmed} --claim returned no task"))
     }
 }

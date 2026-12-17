@@ -168,11 +168,12 @@ impl TasksPanel {
         }
     }
 
+    pub(crate) fn selected_item(&self) -> Option<&TaskItem> {
+        self.state.selected().and_then(|idx| self.items.get(idx))
+    }
+
     pub(crate) fn selected_id(&self) -> Option<&str> {
-        self.state
-            .selected()
-            .and_then(|idx| self.items.get(idx))
-            .map(|item| item.id.as_str())
+        self.selected_item().map(|item| item.id.as_str())
     }
 
     pub(crate) fn has_detail(&self) -> bool {
@@ -490,6 +491,21 @@ impl Component for TasksPanel {
                 Ok(Some(Action::Render))
             }
             KeyCode::Char('c') => Ok(Some(Action::Tasks(TasksAction::CycleFilter))),
+            KeyCode::Char('w') => {
+                let action =
+                    self.repo_id
+                        .clone()
+                        .zip(self.selected_item())
+                        .map(|(repo_id, item)| {
+                            Action::Tasks(TasksAction::WorkOnSelected {
+                                repo_id,
+                                id: item.id.clone(),
+                                title: item.title.clone(),
+                                readiness: item.readiness,
+                            })
+                        });
+                Ok(action)
+            }
             _ => Ok(None),
         }
     }
