@@ -257,6 +257,7 @@ pub(super) fn query_opened(
                 "behind": worktree.behind,
                 "default_branch_lag": worktree.default_branch_lag,
                 "base_branch_lag": worktree.base_branch_lag,
+                "bound_task_id": worktree.bound_task_id,
                 "is_dirty": worktree.is_dirty,
                 "file_count": worktree.file_count,
             }))

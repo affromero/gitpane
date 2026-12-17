@@ -9,6 +9,7 @@ const { GraphProvider } = require('./graph-provider');
 const { ComparisonPanels } = require('./comparison-panels');
 const { BranchReviewProvider } = require('./branch-review-provider');
 const { GithubProvider } = require('./github-provider');
+const { TasksProvider } = require('./tasks-provider');
 const { SubmoduleProvider } = require('./submodule-provider');
 const { SessionProvider } = require('./session-provider');
 const { sessionSnapshotFields } = require('./session-liveness');
@@ -152,6 +153,7 @@ class GitpaneViewProvider {
           dirty: item.is_dirty, fileCount: item.file_count, ahead: item.ahead, behind: item.behind,
           defaultBranchLag: item.default_branch_lag,
           baseBranchLag: item.base_branch_lag,
+          boundTaskId: item.bound_task_id || undefined,
           available: !!child, hasDirtySubmodules: !!childStatus?.has_dirty_submodules,
           hasUnpushedSubmodules: !!childStatus?.has_unpushed_submodules,
           ...incomplete(childStatus, child),
@@ -775,6 +777,7 @@ async function activate(context) {
     isCurrent: (snapshot, repo) => backend.isCurrentMutation(snapshot, repo),
     onStderr: text => output.append(text)
   });
+  const tasks = new TasksProvider(tree, backend, mutations);
   const workspaceFetch = new WorkspaceFetch({ tree, backend, mutations, vscode, output,
     refresh: async () => { await provider.refresh(); await Promise.all([graph.pollRevision(), sidebarGraph.pollRevision()]); } });
   tree.workspaceFetch = workspaceFetch;
@@ -859,6 +862,10 @@ async function activate(context) {
       const repo = provider.currentRepository(id);
       if (repo && guard()) await github.open(repo, guard);
     },
+    openTasks: async (id, guard = () => true) => {
+      const repo = provider.currentRepository(id);
+      if (repo && guard()) await tasks.open(repo, guard);
+    },
     openSession: async (id, guard = () => true) => {
       const repo = provider.currentRepository(id);
       if (repo && guard()) await sessions.open(repo, guard);
@@ -899,7 +906,7 @@ async function activate(context) {
     },
     refresh: () => provider.refresh() });
   const settings = new ViewSettings(vscode, context, tree, provider, [graph, sidebarGraph, comparisons]);
-  context.subscriptions.push(settings, backend, theme, worktreeDisplay, themePicker, tree, provider, links, graph, comparisons, workspaceViews, review, github, sessions, terminals, launchers, submodules, pins, hidden, workspaceRepositories, mutations,
+  context.subscriptions.push(settings, backend, theme, worktreeDisplay, themePicker, tree, provider, links, graph, comparisons, workspaceViews, review, github, tasks, sessions, terminals, launchers, submodules, pins, hidden, workspaceRepositories, mutations,
     vscode.window.registerWebviewViewProvider('gitpane.repositories', provider),
     vscode.window.registerWebviewViewProvider('gitpane.changes', { resolveWebviewView: view => workspaceViews.resolveChangesView(view) }),
     vscode.window.registerWebviewViewProvider('gitpane.commitGraph', { resolveWebviewView: view => workspaceViews.resolveGraphView(view) }),

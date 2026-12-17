@@ -3,7 +3,7 @@
 const path = require('node:path');
 
 const FILE_ACTIONS = new Set(['open', 'resolveConflict', 'openFile', 'reveal', 'copy', 'stage', 'unstage', 'discard', 'pinSubmodule', 'inspectSubmodule']);
-const REPO_ACTIONS = new Set(['refreshRepo', 'createWorktree', 'removeWorkspaceWorktree', 'browseSubmodules', 'hideRepository', 'removeWorkspaceRepository', 'unpinSubmodule', 'reviewBranch', 'compareRepository', 'github', 'session', 'openTerminal', 'openLauncher', 'syncSubmodules', 'updateSubmodules', 'pullSubmodules', 'pullWithSubmodules', 'revealRepo', 'copyRepo', 'push', 'pull', 'pull_rebase']);
+const REPO_ACTIONS = new Set(['refreshRepo', 'createWorktree', 'removeWorkspaceWorktree', 'browseSubmodules', 'hideRepository', 'removeWorkspaceRepository', 'unpinSubmodule', 'reviewBranch', 'compareRepository', 'github', 'tasks', 'session', 'openTerminal', 'openLauncher', 'syncSubmodules', 'updateSubmodules', 'pullSubmodules', 'pullWithSubmodules', 'revealRepo', 'copyRepo', 'push', 'pull', 'pull_rebase']);
 const WORKTREE_ACTIONS = new Set(['refreshWorktree', 'removeWorktree', 'pruneWorktree', 'openWorktreeGraph', 'compareWorktree', 'reviewWorktree', 'worktreeRepositoryActions', 'browseWorktreeSubmodules', 'hideWorktree', 'openExternalWorktree', 'inspectExternalWorktree']);
 
 function fingerprint(item, kind) {
@@ -52,6 +52,7 @@ function menuOptions(kind, item) {
     ...(item.pinned ? [{ label: 'Unpin Submodule', action: 'unpinSubmodule' }] : []),
     { label: 'Review Branch', action: 'reviewBranch' }, { label: 'Compare Revisions…', action: 'compareRepository' },
     { label: 'GitHub Issues and Pull Requests', action: 'github' },
+    { label: 'Tasks (Beads)', action: 'tasks' },
     { label: 'Sessions', action: 'session' }, { label: 'Open Terminal', action: 'openTerminal' },
     { label: 'Configured Launchers', action: 'openLauncher' }, { label: 'Sync Direct Submodules', action: 'syncSubmodules' },
     { label: 'Update Submodules Recursively', action: 'updateSubmodules' }, { label: 'Pull Direct Submodules', action: 'pullSubmodules' },
@@ -96,6 +97,7 @@ class SidebarActions {
     this.compareRepository = options.compareRepository;
     this.compareWorktree = options.compareWorktree;
     this.openGithub = options.openGithub;
+    this.openTasks = options.openTasks;
     this.openSession = options.openSession;
     this.openTerminal = options.openTerminal;
     this.openLauncher = options.openLauncher;
@@ -330,6 +332,10 @@ class SidebarActions {
       }
       if (action === 'github') {
         if (this.openGithub) await this.openGithub(message.id, current);
+        return;
+      }
+      if (action === 'tasks') {
+        if (this.openTasks) await this.openTasks(message.id, current);
         return;
       }
       if (action === 'session') {
