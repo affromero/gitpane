@@ -147,6 +147,7 @@ impl App {
         self.changes_area = changes_area;
         self.graph_area = graph_area;
         self.github_area = github_area;
+        self.status_area = status_area;
 
         self.repo_list.focused = self.focus == FocusPanel::Repos;
         self.file_list.focused = self.focus == FocusPanel::Changes;
@@ -254,6 +255,7 @@ impl App {
         } else {
             None
         };
+        self.status_bar.hover_hint = self.hover_hint.clone();
         self.status_bar.draw(frame, status_area)?;
 
         // Overlays rendered last
@@ -333,13 +335,28 @@ impl App {
         frame.render_widget(ratatui::widgets::Clear, rect);
         frame.render_widget(paragraph, rect);
     }
-    pub(super) fn draw_help(&self, frame: &mut ratatui::Frame, area: Rect) {
+    pub(super) fn draw_help(&mut self, frame: &mut ratatui::Frame, area: Rect) {
         use ratatui::style::{Modifier, Style};
         use ratatui::text::{Line, Span};
         use ratatui::widgets::{Block, Borders, Paragraph};
 
         let t = &self.theme.overlay;
-        let key = |k: &str| Span::styled(format!("  {k:<12} "), Style::default().fg(t.help_key));
+        let r = &self.theme.repo_list;
+        let compact = area.width < 52;
+        let col_w = if compact { 9 } else { 12 };
+        let key =
+            |k: &str| Span::styled(format!("  {k:<col_w$} "), Style::default().fg(t.help_key));
+        let sym = |glyph: &str, color: ratatui::style::Color| {
+            let pad = col_w.saturating_sub(Span::raw(glyph).width());
+            vec![
+                Span::raw("  "),
+                Span::styled(
+                    glyph.to_string(),
+                    Style::default().fg(color).add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(format!("{:pad$} ", "")),
+            ]
+        };
         let desc = |d: &str| Span::raw(d.to_string());
         let section = |title: &str| {
             Line::from(Span::styled(
@@ -347,8 +364,56 @@ impl App {
                 Style::default().add_modifier(Modifier::BOLD),
             ))
         };
+        let sym_line = |glyph: &str, color: ratatui::style::Color, d: &str| {
+            let mut spans = sym(glyph, color);
+            spans.push(desc(d));
+            Line::from(spans)
+        };
 
         let mut lines = vec![
+            section("Symbols"),
+            sym_line("\u{25d0}", r.agent_working, "Agent working"),
+            sym_line("\u{25b2}", r.agent_blocked, "Agent blocked (needs input)"),
+            sym_line("\u{2715}", r.agent_error, "Agent error"),
+            sym_line("\u{2713}", r.agent_done, "Agent done"),
+            sym_line("\u{25c9}", r.live, "Live terminal session"),
+            sym_line("*", r.dirty_marker, "Uncommitted changes"),
+            sym_line("~", r.git_op_marker, "Git operation running"),
+            sym_line(
+                "\u{2191}N / \u{2193}N",
+                r.ahead,
+                "Commits ahead / behind upstream",
+            ),
+            sym_line(
+                "\u{2193}N main",
+                r.behind,
+                "Commits behind default/base branch",
+            ),
+            sym_line(
+                "\u{25b6}N / \u{25bc}N",
+                r.worktree_count,
+                "Collapsed / expanded worktrees",
+            ),
+            sym_line(
+                "\u{25b8}\u{25c8}N / \u{25be}\u{25c8}N",
+                r.dirty_submodule,
+                "Collapsed / expanded submodules",
+            ),
+            sym_line("\u{25c8}", r.dirty_submodule, "Dirty submodule"),
+            sym_line(
+                "\u{21e1}",
+                r.unpushed_submodule,
+                "Unpushed submodule commits",
+            ),
+            sym_line("\u{25b6}$N / \u{25bc}$N", r.stash, "Stashed changes"),
+            sym_line("\u{26a0}", r.fetch_failed, "Remote fetch failed (F7)"),
+            sym_line("[N]", r.file_count, "Changed file count"),
+            sym_line(
+                "\u{2387} / \u{21b3}",
+                r.worktree_subtree_icon,
+                "Worktree / submodule row",
+            ),
+            Line::from(""),
             section("Global"),
             Line::from(vec![key("?"), desc("Toggle this help")]),
             Line::from(vec![key("Tab"), desc("Cycle focus forward")]),
@@ -399,8 +464,8 @@ impl App {
                     desc("Focus mode (dim unselected)"),
                 ]));
                 lines.push(Line::from(vec![
-                    key("Right-click / Menu"),
-                    desc("Menu: new worktree, push/pull, …"),
+                    key("Right-click"),
+                    desc("Menu: new worktree, push/pull, \u{2026}"),
                 ]));
                 lines.push(Line::from(vec![key("R"), desc("Rescan repos")]));
                 lines.push(Line::from(vec![key("g"), desc("Open git graph")]));
@@ -460,14 +525,21 @@ impl App {
             }
         }
 
-        let height = (lines.len() as u16 + 2).min(area.height);
+        let total_lines = lines.len() as u16;
+        let height = (total_lines + 2).min(area.height);
+        let inner_height = height.saturating_sub(2);
+        let max_scroll = total_lines.saturating_sub(inner_height);
+        self.help_max_scroll = max_scroll;
+        self.help_scroll = self.help_scroll.min(max_scroll);
+
         // Size the popup to its widest line (+2 borders, +2 right padding) so
-        // no description gets clipped.
+        // no description gets clipped when space allows.
         let content_width = lines.iter().map(|l| l.width()).max().unwrap_or(0) as u16;
         let width = (content_width + 4).min(area.width);
         let x = area.x + (area.width.saturating_sub(width)) / 2;
         let y = area.y + (area.height.saturating_sub(height)) / 2;
         let help_area = Rect::new(x, y, width, height);
+        self.help_area = help_area;
 
         let panel_name = match self.focus {
             FocusPanel::Repos => "Repos",
@@ -475,14 +547,23 @@ impl App {
             FocusPanel::Graph => "Graph",
             FocusPanel::GitHub => "GitHub",
         };
+        let footer = if max_scroll > 0 {
+            let pct = ((u32::from(self.help_scroll) * 100) / u32::from(max_scroll)).min(100);
+            format!(" j/k scroll ({pct}%) \u{00b7} Esc close ")
+        } else {
+            " ? / Esc close ".to_string()
+        };
         let block = Block::default()
-            .title(format!(" Keybindings \u{2014} {panel_name} "))
+            .title(format!(" Help & Symbols \u{00b7} {panel_name} "))
+            .title_bottom(footer)
             .borders(Borders::ALL)
             .border_style(Style::default().fg(t.help_border))
             .style(Style::default().bg(t.help_bg));
 
         frame.render_widget(ratatui::widgets::Clear, help_area);
-        let paragraph = Paragraph::new(lines).block(block);
+        let paragraph = Paragraph::new(lines)
+            .block(block)
+            .scroll((self.help_scroll, 0));
         frame.render_widget(paragraph, help_area);
     }
 }

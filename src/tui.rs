@@ -360,9 +360,7 @@ impl Tui {
                             CrosstermEvent::Key(key) if key.kind == KeyEventKind::Press => {
                                 let _ = event_tx.send(Event::Key(key));
                             }
-                            CrosstermEvent::Mouse(mouse)
-                                if mouse.kind != crossterm::event::MouseEventKind::Moved =>
-                            {
+                            CrosstermEvent::Mouse(mouse) => {
                                 let _ = event_tx.send(Event::Mouse(mouse));
                             }
                             CrosstermEvent::Paste(text) => {

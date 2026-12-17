@@ -1,5 +1,6 @@
 use super::*;
 mod commit;
+mod help_and_hover;
 mod robustness;
 mod sort;
 mod stash;
