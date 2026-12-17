@@ -922,6 +922,7 @@ impl App {
                     }
                 }
                 self.sync_shared_config();
+                self.refresh_inbox_reviews(false);
                 if let Some(entry) = self.repo_list.selected_repo() {
                     self.action_tx
                         .send(Action::RefreshRepo(RepoId(entry.path.clone())))?;
@@ -931,9 +932,12 @@ impl App {
                 self.window_focused = false;
             }
             Event::Power(state) => {
-                let was_deep = self.power == PowerState::DeepSleep;
+                let previous = self.power;
                 self.power = state;
-                if was_deep && state != PowerState::DeepSleep {
+                if state == PowerState::Awake && previous != PowerState::Awake {
+                    self.refresh_inbox_reviews(false);
+                }
+                if previous == PowerState::DeepSleep && state != PowerState::DeepSleep {
                     self.sync_shared_config();
                     // Waking from deep sleep: the Tui's re-enabled local
                     // timer already fires an immediate PollLocal; here we

@@ -437,6 +437,7 @@ show_stats = true        # Show +N/-M diff stats per commit
 
 [github]
 enabled = true           # Show the GitHub issues/PRs panel (via `gh`); opt-out, on by default
+inbox = "selected"       # PR inbox (`F6`) scope: "selected", "local", "global", or "off"
 
 [session]
 # backend = "auto"         # Override multiplexer detection ("tmux", "rex", "orca", "herdr-app",
