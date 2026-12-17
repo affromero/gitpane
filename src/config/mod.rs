@@ -128,16 +128,18 @@ pub(crate) struct WatchConfig {
     /// a newly-cloned repo appears.
     #[serde(default = "default_discovery_cooldown_secs")]
     pub discovery_cooldown_secs: u64,
-    /// Stop periodic polls/fetches when this instance's tmux pane is hidden
-    /// (detached session, background window, or zoomed away) or the session
-    /// has been input-idle. Only the visible, active instance does work.
-    /// Outside tmux, input idleness alone drives it.
+    /// Stop periodic polls/fetches when this pane is hidden (detached session,
+    /// background window/tab, or zoomed sibling under tmux, Rex, or official
+    /// Herdr desktop) or, when client-wide activity is available (tmux), after
+    /// the session goes input-idle. Without a visibility probe, local input
+    /// idleness alone drives deep sleep.
     #[serde(default = "default_sleep_when_hidden")]
     pub sleep_when_hidden: bool,
     /// Seconds without input before periodic work stops. Under tmux a
-    /// visible pane dozes (watcher refreshes still land); outside tmux the
-    /// instance deep-sleeps and watcher refreshes pause too until the next
-    /// input.
+    /// visible pane dozes after client-wide inactivity (watcher refreshes
+    /// still land); under Rex and official Herdr desktop a visible pane stays
+    /// awake and sleeps only when hidden; without visibility probing the
+    /// instance deep-sleeps and watcher refreshes pause until the next input.
     #[serde(default = "default_doze_after_secs")]
     pub doze_after_secs: u64,
 }

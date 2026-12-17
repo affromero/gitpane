@@ -1,6 +1,8 @@
 //! Decides how much background work this instance should do. Under tmux the
-//! verdict combines pane visibility with recent client activity; outside tmux
-//! (when `sleep_when_hidden` is on) an input-idle probe in `tui.rs` drives
+//! verdict combines pane visibility with recent client-wide activity; under
+//! Rex and Herdr desktop, backend visibility keeps visible unfocused panes
+//! `Awake` and drops hidden panes to `DeepSleep`; without a visibility probe
+//! (when `sleep_when_hidden` is on), an input-idle probe in `tui.rs` drives
 //! the state from input events alone, escalating idle straight to `DeepSleep`
 //! since idleness is the only signal available there. Probe or parse failure
 //! fails open to `Awake`.
