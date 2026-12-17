@@ -356,14 +356,25 @@ impl App {
                 self.picker.hide();
                 match self.pending_pick.take() {
                     Some(PendingPick::Launch(p)) => {
-                        let plan = crate::session::launcher::plan_with_target(
-                            p.command.as_deref(),
-                            value,
-                            &p.dir.to_string_lossy(),
-                            &p.target.to_string_lossy(),
-                            p.base.as_deref(),
-                            self.mux,
-                        );
+                        let plan = if let Some((id, title)) = &p.task {
+                            crate::session::launcher::plan_for_task(
+                                p.command.as_deref(),
+                                value,
+                                &p.dir.to_string_lossy(),
+                                &p.target.to_string_lossy(),
+                                Some((id.as_str(), title.as_str())),
+                                self.mux,
+                            )
+                        } else {
+                            crate::session::launcher::plan_with_target(
+                                p.command.as_deref(),
+                                value,
+                                &p.dir.to_string_lossy(),
+                                &p.target.to_string_lossy(),
+                                p.base.as_deref(),
+                                self.mux,
+                            )
+                        };
                         self.run_launch_plan(plan, p.dir, p.label, tui)?;
                     }
                     Some(PendingPick::GotoSession) => self.goto_session(value),
@@ -381,6 +392,9 @@ impl App {
             }
             Action::OpenMergeTool(ref id, ref path) => {
                 self.open_merge_tool(id, path, tui)?;
+            }
+            Action::Tasks(tasks_action) => {
+                self.handle_tasks_action(tasks_action, tui)?;
             }
             other => self.handle_action_rest(other)?,
         }

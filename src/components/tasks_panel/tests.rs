@@ -174,4 +174,18 @@ fn keyboard_navigation_filter_and_detail_lifecycle() {
         .handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
     assert!(!panel.has_detail());
+
+    // Pressing `w` emits instant worktree launch for the selected task.
+    let work_action = panel
+        .handle_key_event(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE))
+        .unwrap();
+    assert!(matches!(
+        work_action,
+        Some(Action::Tasks(TasksAction::WorkOnSelected {
+            ref id,
+            ref title,
+            readiness: TaskReadiness::Blocked,
+            ..
+        })) if id == "demo-2" && title == "Wire parser into UI"
+    ));
 }

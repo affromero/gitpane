@@ -167,6 +167,9 @@ pub(crate) trait TaskProvider: Send + Sync {
 
     /// Fetch the full detail view for one task ID.
     fn detail(&self, repo_path: &Path, id: &str) -> Result<TaskDetail, String>;
+
+    /// Atomically claim a task (transitioning it to `in_progress`).
+    fn claim(&self, repo_path: &Path, id: &str) -> Result<TaskItem, String>;
 }
 
 /// Resolve the active [`TaskProvider`] for `repo_path` according to `[tasks]`.

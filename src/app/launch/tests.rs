@@ -87,6 +87,7 @@ async fn herdr_placement_query_keeps_picker_responsive_and_ignores_cancelled_res
         target: "/tmp".into(),
         command: None,
         base: None,
+        task: None,
         label: "open",
     };
     let (release, wait) = std::sync::mpsc::channel();
@@ -130,6 +131,7 @@ fn herdr_placement_failure_closes_picker_and_reports_error() {
         target: "/tmp".into(),
         command: None,
         base: None,
+        task: None,
         label: "open",
     }));
     app.picker.show("Loading placements...", Vec::new());

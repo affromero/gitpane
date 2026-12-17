@@ -10,21 +10,53 @@ enum Quote {
 /// Values enter a separate shell through its environment, never as script text.
 /// Support ordinary shell words and quoting; reject syntax whose nested parsing
 /// would require a full shell parser to identify placeholder quote contexts.
-pub(super) fn substitute(template: &str, path: &str, base: Option<&str>) -> Result<String, String> {
-    if !template.contains("{path}") && !template.contains("{base}") {
+pub(super) fn substitute_with_task(
+    template: &str,
+    path: &str,
+    base: Option<&str>,
+    task: Option<(&str, &str)>,
+) -> Result<String, String> {
+    if !has_placeholder(template) {
         return Ok(template.to_string());
     }
-    let script = compile(template, base)?;
-    Ok(format!(
-        "GITPANE_LAUNCH_PATH={} GITPANE_LAUNCH_BASE={} sh -c {}",
-        shell_single_quote(path),
-        shell_single_quote(base.unwrap_or_default()),
-        shell_single_quote(&script),
-    ))
+    let script = compile_with_task(template, base, task)?;
+    let (task_id, task_title) = task.unwrap_or(("", ""));
+    if template.contains("{task_id}") || template.contains("{task_title}") {
+        Ok(format!(
+            "GITPANE_LAUNCH_PATH={} GITPANE_LAUNCH_BASE={} GITPANE_LAUNCH_TASK_ID={} GITPANE_LAUNCH_TASK_TITLE={} sh -c {}",
+            shell_single_quote(path),
+            shell_single_quote(base.unwrap_or_default()),
+            shell_single_quote(task_id),
+            shell_single_quote(task_title),
+            shell_single_quote(&script),
+        ))
+    } else {
+        Ok(format!(
+            "GITPANE_LAUNCH_PATH={} GITPANE_LAUNCH_BASE={} sh -c {}",
+            shell_single_quote(path),
+            shell_single_quote(base.unwrap_or_default()),
+            shell_single_quote(&script),
+        ))
+    }
+}
+
+fn has_placeholder(template: &str) -> bool {
+    template.contains("{path}")
+        || template.contains("{base}")
+        || template.contains("{task_id}")
+        || template.contains("{task_title}")
 }
 
 pub(super) fn compile(template: &str, base: Option<&str>) -> Result<String, String> {
-    if !template.contains("{path}") && !template.contains("{base}") {
+    compile_with_task(template, base, None)
+}
+
+pub(super) fn compile_with_task(
+    template: &str,
+    base: Option<&str>,
+    task: Option<(&str, &str)>,
+) -> Result<String, String> {
+    if !has_placeholder(template) {
         return Ok(template.to_string());
     }
     let mut script = String::new();
@@ -38,6 +70,16 @@ pub(super) fn compile(template: &str, base: Option<&str>) -> Result<String, Stri
                 return Err("command uses {base} but no review base is available".into());
             }
             Some(("{base}", "GITPANE_LAUNCH_BASE"))
+        } else if rest.starts_with("{task_id}") {
+            if task.is_none() {
+                return Err("command uses {task_id} but no task context is available".into());
+            }
+            Some(("{task_id}", "GITPANE_LAUNCH_TASK_ID"))
+        } else if rest.starts_with("{task_title}") {
+            if task.is_none() {
+                return Err("command uses {task_title} but no task context is available".into());
+            }
+            Some(("{task_title}", "GITPANE_LAUNCH_TASK_TITLE"))
         } else {
             None
         };
@@ -75,7 +117,11 @@ pub(super) fn compile(template: &str, base: Option<&str>) -> Result<String, Stri
             }
             if ch == '\\' {
                 let escaped = &rest[1..];
-                if escaped.starts_with("{path}") || escaped.starts_with("{base}") {
+                if escaped.starts_with("{path}")
+                    || escaped.starts_with("{base}")
+                    || escaped.starts_with("{task_id}")
+                    || escaped.starts_with("{task_title}")
+                {
                     return Err("command placeholders cannot be backslash-escaped".into());
                 }
                 let Some(next) = escaped.chars().next() else {

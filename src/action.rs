@@ -373,6 +373,24 @@ pub(crate) enum TasksAction {
         result: Result<Box<crate::tasks::TaskDetail>, String>,
     },
     CycleFilter,
+    /// Instant launchpad (`w` in Tasks panel): claim task, create bound
+    /// worktree, and launch agent (or jump to an existing bound worktree).
+    WorkOnSelected {
+        repo_id: RepoId,
+        id: String,
+        title: String,
+        readiness: crate::tasks::TaskReadiness,
+    },
+    /// Completion of the background claim + worktree creation + `gitpaneBead`
+    /// config write; handled in `handle_action` so the agent can launch with `&mut Tui`.
+    WorkStarted {
+        repo_id: RepoId,
+        task_id: String,
+        task_title: String,
+        branch: String,
+        worktree_path: std::path::PathBuf,
+        result: Result<(), String>,
+    },
 }
 
 impl Action {
