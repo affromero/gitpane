@@ -248,10 +248,11 @@ remote default. To remove the comparison, run
 | `o` | Open selected repo/worktree (new multiplexer split/pane or `[open]` command) |
 | `v` | Review selected repo/worktree's diff vs its base branch (new multiplexer tab/window) |
 | `G` | Open or focus live multiplexer sessions for the selected repo/worktree |
-| `A` | Jump to the next repo or worktree with an agent needing attention (`▲` blocked, `✕` error, `✓` done) |
+| `A` | Jump to the next repo or worktree needing attention (`▲` blocked, `✕` error, `✓` done, or closed bound task) |
 | `p` | Pull the selected repo/worktree |
 | `P` | Push the selected repo/worktree |
 | `=` | Toggle the GitHub panel (issues/PRs) for the selected repo |
+| `T` | Toggle the local Tasks panel (Beads `.beads/`) for the selected repo |
 | `a` | Add a repo (opens path input with tab completion) |
 | `d` | Remove selected repo, or worktree if a worktree row is selected (with confirmation) |
 | `s` | Cycle sort order (A-Z / Z-A / Dirty first) |
@@ -341,6 +342,25 @@ Each pull request row shows its rolled-up CI status: a green `✓` when checks p
 | `Esc` / `q` | Close the preview |
 | `c` | Cycle state filter: open → all → closed |
 | `p` | Hide the panel |
+
+### Tasks panel (Beads)
+
+Shares the optional 4th panel slot with the GitHub panel. Activates automatically when the selected repo has a `.beads/` directory with active tasks (opt-out via `[tasks] enabled = false`), paying zero subprocess cost on repos without a task store. Press `T` to toggle or switch to Tasks, and `=` to switch to GitHub. Requires the `bd` CLI on `PATH`.
+
+Each task row shows its execution readiness (`●` ready, `◐` in progress, `⊘` blocked, `✓` closed, `◌` deferred), priority (`P0` to `P4`), ID, title, active blockers, and a `⎇` marker when a linked worktree is already bound to that task.
+
+Worktrees bind to tasks via local Git config (`branch.<name>.gitpaneBead`, read in-process via `gix` with zero extra subprocesses, with branch-name task-ID matching as fallback). Bound worktrees display compact task badges (`◐ bd-a1b2`, `✓ bd-a1b2`) in the Repositories panel and VS Code Explorer. When a bound task transitions to `closed`, `A` (attention jump) includes that worktree so you can review (`v`), push (`P`), and remove (`d`) it cleanly.
+
+| Key | Action |
+|-----|--------|
+| `j` / `↓` | Next task / scroll detail preview |
+| `k` / `↑` | Previous task / scroll detail preview |
+| `Enter` | Toggle detail preview (dependencies, blocks, description, design, notes, comments) |
+| `w` | Instant launchpad: atomically claim task (`bd update --claim`), create worktree `<id>-<slug>`, bind `branch.<name>.gitpaneBead`, and launch `[tasks] launch_command` (or `[open]`) with `{path}`, `{task_id}`, and `{task_title}` |
+| `c` | Cycle filter: active → ready → all → closed |
+| `y` | Copy selected task ID |
+| `Esc` / `q` | Close detail preview |
+| `T` | Hide the Tasks panel |
 
 ### Mouse
 
@@ -437,6 +457,12 @@ show_stats = true        # Show +N/-M diff stats per commit
 
 [github]
 enabled = true           # Show the GitHub issues/PRs panel (via `gh`); opt-out, on by default
+
+[tasks]
+enabled = true           # Local Tasks panel (Beads `.beads/` via `bd`); zero cost when absent
+provider = "auto"        # "auto" | "beads" | "none"
+# launch_command = 'claude "Work on {task_id}: {task_title}"'
+# launch_placement = "split-right"
 
 [session]
 # backend = "auto"         # Override multiplexer detection ("tmux", "rex", "orca", "herdr-app",
