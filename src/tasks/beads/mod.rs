@@ -4,15 +4,32 @@
 //! directory, mirroring how `src/git/github/` shells out to `gh`.
 
 mod parse;
-mod process;
 #[cfg(test)]
 mod tests;
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
+use crate::tasks::process::{DEFAULT_MAX_STDOUT, DEFAULT_TIMEOUT, run_command_checked};
 use crate::tasks::{TaskDetail, TaskFilter, TaskItem, TaskList, TaskProvider};
 
 const LIST_LIMIT: &str = "200";
+const BD_MIGRATION_NOTE: &str = "NOTE: bd --json output format";
+
+fn run_bd(binary: &Path, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let mut command = Command::new(binary);
+    command
+        .current_dir(cwd)
+        .args(args)
+        .env("BD_NON_INTERACTIVE", "1");
+    run_command_checked(
+        &mut command,
+        "bd",
+        DEFAULT_TIMEOUT,
+        DEFAULT_MAX_STDOUT,
+        Some(BD_MIGRATION_NOTE),
+    )
+}
 
 /// Built-in Beads (`bd`) provider.
 #[derive(Clone, Debug)]
@@ -49,11 +66,11 @@ impl TaskProvider for BeadsProvider {
     fn list(&self, repo_path: &Path, filter: TaskFilter) -> Result<TaskList, String> {
         let items = match filter {
             TaskFilter::Ready => {
-                let bytes = process::run(&self.binary, repo_path, &["ready", "--json"])?;
+                let bytes = run_bd(&self.binary, repo_path, &["ready", "--json"])?;
                 parse::parse_list(&bytes, None, true)?
             }
             TaskFilter::Closed => {
-                let bytes = process::run(
+                let bytes = run_bd(
                     &self.binary,
                     repo_path,
                     &[
@@ -63,23 +80,23 @@ impl TaskProvider for BeadsProvider {
                 parse::parse_list(&bytes, None, false)?
             }
             TaskFilter::Active => {
-                let list_bytes = process::run(
+                let list_bytes = run_bd(
                     &self.binary,
                     repo_path,
                     &["list", "--limit", LIST_LIMIT, "--json"],
                 )?;
-                let ready_ids = process::run(&self.binary, repo_path, &["ready", "--json"])
+                let ready_ids = run_bd(&self.binary, repo_path, &["ready", "--json"])
                     .ok()
                     .and_then(|bytes| parse::parse_ready_ids(&bytes).ok());
                 parse::parse_list(&list_bytes, ready_ids.as_ref(), false)?
             }
             TaskFilter::All => {
-                let list_bytes = process::run(
+                let list_bytes = run_bd(
                     &self.binary,
                     repo_path,
                     &["list", "--all", "--limit", LIST_LIMIT, "--json"],
                 )?;
-                let ready_ids = process::run(&self.binary, repo_path, &["ready", "--json"])
+                let ready_ids = run_bd(&self.binary, repo_path, &["ready", "--json"])
                     .ok()
                     .and_then(|bytes| parse::parse_ready_ids(&bytes).ok());
                 parse::parse_list(&list_bytes, ready_ids.as_ref(), false)?
@@ -96,7 +113,7 @@ impl TaskProvider for BeadsProvider {
         if trimmed.is_empty() || trimmed.starts_with('-') {
             return Err("invalid task id".to_owned());
         }
-        let bytes = process::run(
+        let bytes = run_bd(
             &self.binary,
             repo_path,
             &[
@@ -115,7 +132,7 @@ impl TaskProvider for BeadsProvider {
         if trimmed.is_empty() || trimmed.starts_with('-') {
             return Err("invalid task id".to_owned());
         }
-        let bytes = process::run(
+        let bytes = run_bd(
             &self.binary,
             repo_path,
             &["update", trimmed, "--claim", "--json"],

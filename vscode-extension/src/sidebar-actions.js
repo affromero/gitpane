@@ -52,7 +52,7 @@ function menuOptions(kind, item) {
     ...(item.pinned ? [{ label: 'Unpin Submodule', action: 'unpinSubmodule' }] : []),
     { label: 'Review Branch', action: 'reviewBranch' }, { label: 'Compare Revisions…', action: 'compareRepository' },
     { label: 'GitHub Issues and Pull Requests', action: 'github' },
-    { label: 'Tasks (Beads)', action: 'tasks' },
+    { label: 'Tasks', action: 'tasks' },
     { label: 'Sessions', action: 'session' }, { label: 'Open Terminal', action: 'openTerminal' },
     { label: 'Configured Launchers', action: 'openLauncher' }, { label: 'Sync Direct Submodules', action: 'syncSubmodules' },
     { label: 'Update Submodules Recursively', action: 'updateSubmodules' }, { label: 'Pull Direct Submodules', action: 'pullSubmodules' },

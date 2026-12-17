@@ -139,7 +139,7 @@ pub(crate) struct RepoList {
     /// Live panes from the liveness probe; a repo/worktree whose path contains
     /// a pane cwd is "live" in that session.
     live_panes: Vec<LivePane>,
-    /// Resolved task badges keyed by worktree path (bound via `gitpaneBead` or
+    /// Resolved task badges keyed by worktree path (bound via `gitpaneTask` or
     /// branch-name fallback). Rendered compactly on worktree rows and consulted
     /// by `A` attention triage.
     pub(crate) worktree_tasks: HashMap<PathBuf, WorktreeTaskBadge>,

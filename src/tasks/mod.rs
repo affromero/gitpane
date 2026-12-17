@@ -2,10 +2,16 @@
 //!
 //! Each backend implements [`TaskProvider`] and is detected per repository
 //! with cheap filesystem checks so repositories without a task store pay zero
-//! subprocess cost. Beads (`bd`, `.beads/`) is the first built-in backend.
+//! subprocess cost. Built-in backends: Beads (`bd`, `.beads/`), Markdown
+//! (`TASKS.md` / `.tasks/TASKS.md`), GitHub Issues (`gh`), and a custom JSON
+//! command adapter.
 
 pub(crate) mod beads;
 pub(crate) mod binding;
+pub(crate) mod custom;
+pub(crate) mod github;
+pub(crate) mod markdown;
+pub(crate) mod process;
 
 use std::path::Path;
 
@@ -184,13 +190,40 @@ pub(crate) fn resolve_provider(
     let kind = config.provider.trim().to_ascii_lowercase();
     match kind.as_str() {
         "none" => None,
-        "auto" | "beads" => {
-            let provider = beads::BeadsProvider::default();
-            if provider.detect(repo_path) {
-                Some(Box::new(provider))
-            } else {
-                None
+        "auto" => {
+            let beads = beads::BeadsProvider::default();
+            if beads.detect(repo_path) {
+                return Some(Box::new(beads));
             }
+            let md = markdown::MarkdownProvider;
+            if md.detect(repo_path) {
+                return Some(Box::new(md));
+            }
+            None
+        }
+        "beads" => {
+            let provider = beads::BeadsProvider::default();
+            provider
+                .detect(repo_path)
+                .then(|| Box::new(provider) as Box<dyn TaskProvider>)
+        }
+        "markdown" => {
+            let provider = markdown::MarkdownProvider;
+            provider
+                .detect(repo_path)
+                .then(|| Box::new(provider) as Box<dyn TaskProvider>)
+        }
+        "github" => {
+            let provider = github::GithubTasksProvider::default();
+            provider
+                .detect(repo_path)
+                .then(|| Box::new(provider) as Box<dyn TaskProvider>)
+        }
+        "custom" => {
+            let provider = custom::CustomProvider::from_config(config)?;
+            provider
+                .detect(repo_path)
+                .then(|| Box::new(provider) as Box<dyn TaskProvider>)
         }
         _ => None,
     }
@@ -199,4 +232,55 @@ pub(crate) fn resolve_provider(
 /// Detect provider errors caused by a missing CLI executable on PATH.
 pub(crate) fn is_missing_binary_error(message: &str) -> bool {
     message.contains("not installed or not on PATH")
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn auto_provider_prefers_beads_over_markdown_and_respects_explicit_selection() {
+        let tmp = TempDir::new().unwrap();
+        let cfg = TasksConfig::default();
+        assert!(resolve_provider(tmp.path(), &cfg).is_none());
+
+        std::fs::write(tmp.path().join("TASKS.md"), "- [ ] [T-1] Hello\n").unwrap();
+        assert_eq!(
+            resolve_provider(tmp.path(), &cfg).map(|p| p.name()),
+            Some("markdown")
+        );
+
+        std::fs::create_dir(tmp.path().join(".beads")).unwrap();
+        assert_eq!(
+            resolve_provider(tmp.path(), &cfg).map(|p| p.name()),
+            Some("beads")
+        );
+
+        let md_only = TasksConfig {
+            provider: "markdown".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_provider(tmp.path(), &md_only).map(|p| p.name()),
+            Some("markdown")
+        );
+
+        let custom_cfg = TasksConfig {
+            provider: "custom".into(),
+            list_command: Some("echo '[]'".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_provider(tmp.path(), &custom_cfg).map(|p| p.name()),
+            Some("custom")
+        );
+
+        let disabled = TasksConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        assert!(resolve_provider(tmp.path(), &disabled).is_none());
+    }
 }

@@ -231,12 +231,14 @@ pub(crate) struct GithubConfig {
 pub(crate) struct TasksConfig {
     /// Enable the local Tasks panel and worktree task integration. Opt-out:
     /// enabled by default, with zero overhead on repos without a task store
-    /// (such as `.beads/`).
+    /// (such as `.beads/` or `TASKS.md`).
     #[serde(default = "default_tasks_enabled")]
     pub enabled: bool,
-    /// Task backend selection: `"auto"` (default) detects supported task
-    /// stores per repo (currently Beads `.beads/`), `"beads"` pins Beads, and
-    /// `"none"` disables task integration.
+    /// Task backend selection: `"auto"` (default) detects local stores per
+    /// repo (`.beads/` first, then `TASKS.md` / `.tasks/TASKS.md`), `"beads"`
+    /// pins Beads, `"markdown"` pins Markdown task lists, `"github"` uses
+    /// GitHub Issues via `gh`, `"custom"` runs the configured JSON commands,
+    /// and `"none"` disables task integration.
     #[serde(default = "default_tasks_provider")]
     pub provider: String,
     /// Optional command template launched when starting work on a task (`w`).
@@ -248,6 +250,19 @@ pub(crate) struct TasksConfig {
     /// placement`). Falls back to `[open] placement` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_placement: Option<String>,
+    /// Command run by `provider = "custom"` to list tasks as JSON. Receives
+    /// `GITPANE_TASK_FILTER` (`active` | `ready` | `all` | `closed`) and
+    /// `GITPANE_REPO_PATH` in the environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_command: Option<String>,
+    /// Optional command run by `provider = "custom"` to load one task's detail
+    /// JSON. Receives `GITPANE_TASK_ID` and `GITPANE_REPO_PATH`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_command: Option<String>,
+    /// Optional command run by `provider = "custom"` to claim a task (`w`).
+    /// Receives `GITPANE_TASK_ID` and `GITPANE_REPO_PATH`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_command: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

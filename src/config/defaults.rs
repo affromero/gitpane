@@ -29,6 +29,9 @@ impl Default for TasksConfig {
             provider: default_tasks_provider(),
             launch_command: None,
             launch_placement: None,
+            list_command: None,
+            detail_command: None,
+            claim_command: None,
         }
     }
 }

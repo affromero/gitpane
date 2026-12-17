@@ -102,7 +102,7 @@ fn resolve_repo_provider(
     let provider = tasks::resolve_provider(&repo, &config.tasks).ok_or_else(|| {
         BridgeError::new(
             "no_task_store",
-            "repository has no supported task store (such as .beads/)",
+            "repository has no supported task store (.beads/ or TASKS.md)",
         )
     })?;
     Ok((repo, config, provider))

@@ -223,19 +223,27 @@ pub(super) fn collect_worktree_info(
     Ok(entries)
 }
 
-/// Read `branch.<name>.gitpaneBead` from local Git config via `gix` (no subprocess).
+/// Read `branch.<name>.gitpaneTask` (falling back to legacy `gitpaneBead`) from
+/// local Git config via `gix` without spawning a subprocess.
 fn read_branch_task_id_gix(repo: &gix::Repository, branch: &str) -> Option<String> {
     if branch.is_empty() || branch == "HEAD" || branch == "(no branch)" {
         return None;
     }
     let config = repo.config_snapshot();
-    let val = config.string_by(
-        "branch",
-        Some(branch.into()),
+    for key in [
         crate::tasks::binding::GIT_CONFIG_TASK_KEY,
-    )?;
-    let trimmed = std::str::from_utf8(val.as_ref()).ok()?.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        crate::tasks::binding::LEGACY_GIT_CONFIG_TASK_KEY,
+    ] {
+        if let Some(val) = config.string_by("branch", Some(branch.into()), key)
+            && let Ok(text) = std::str::from_utf8(val.as_ref())
+        {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
 }
 
 /// Run `git fetch` with a 30-second timeout to update remote-tracking refs.

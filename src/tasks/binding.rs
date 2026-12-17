@@ -1,7 +1,8 @@
 //! Worktree ↔ Task binding resolution.
 //!
-//! Primary binding: `branch.<name>.gitpaneBead` stored in local Git config and
-//! read via `gix` without spawning any extra subprocesses.
+//! Primary binding: `branch.<name>.gitpaneTask` stored in local Git config and
+//! read via `gix` without spawning any extra subprocesses (with automatic read
+//! fallback to the legacy `branch.<name>.gitpaneBead` key).
 //! Fallback binding: whole-token match of a known task ID in the worktree's
 //! branch name (e.g. `bd-a1b2-streaming-parser` or `feat/bd-a1b2`).
 
@@ -11,8 +12,11 @@ use crate::git::status::WorktreeEntry;
 use crate::tasks::{TaskItem, TaskReadiness};
 
 /// Local Git branch config key storing the bound task ID
-/// (`branch.<name>.gitpaneBead`), matching `branch.<name>.gitpaneBase`.
-pub(crate) const GIT_CONFIG_TASK_KEY: &str = "gitpaneBead";
+/// (`branch.<name>.gitpaneTask`), matching `branch.<name>.gitpaneBase`.
+pub(crate) const GIT_CONFIG_TASK_KEY: &str = "gitpaneTask";
+
+/// Legacy Git branch config key read as a fallback when `gitpaneTask` is unset.
+pub(crate) const LEGACY_GIT_CONFIG_TASK_KEY: &str = "gitpaneBead";
 
 const MAX_BRANCH_LEN: usize = 48;
 
@@ -22,6 +26,8 @@ pub(crate) fn task_branch_name(id: &str, title: &str) -> String {
     let clean_id = slugify(id, 24);
     let prefix = if clean_id.is_empty() {
         "task".to_owned()
+    } else if id.trim_start().starts_with('#') {
+        format!("issue-{clean_id}")
     } else {
         clean_id
     };
@@ -55,7 +61,7 @@ fn slugify(input: &str, max_len: usize) -> String {
     out.trim_matches('-').to_owned()
 }
 
-/// Persist `branch.<branch>.gitpaneBead = <task_id>` in `repo_path`'s local Git
+/// Persist `branch.<branch>.gitpaneTask = <task_id>` in `repo_path`'s local Git
 /// config so GitPane (and `git branch -m`) preserve the task link.
 pub(crate) fn set_branch_task_id(
     repo_path: &Path,
@@ -279,5 +285,9 @@ mod tests {
         assert!(long.len() <= MAX_BRANCH_LEN, "{long}");
         assert!(!long.ends_with('-'), "{long}");
         assert_eq!(task_branch_name("bd-1", "!!!"), "bd-1");
+        assert_eq!(
+            task_branch_name("#42", "Fix auth timeout"),
+            "issue-42-fix-auth-timeout"
+        );
     }
 }

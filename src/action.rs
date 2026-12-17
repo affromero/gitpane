@@ -381,7 +381,7 @@ pub(crate) enum TasksAction {
         title: String,
         readiness: crate::tasks::TaskReadiness,
     },
-    /// Completion of the background claim + worktree creation + `gitpaneBead`
+    /// Completion of the background claim + worktree creation + `gitpaneTask`
     /// config write; handled in `handle_action` so the agent can launch with `&mut Tui`.
     WorkStarted {
         repo_id: RepoId,

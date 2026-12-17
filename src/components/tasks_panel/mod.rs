@@ -436,7 +436,7 @@ impl TasksPanel {
         if self.items.is_empty() {
             let msg = match &self.status {
                 PanelStatus::Loading => "Loading\u{2026}",
-                PanelStatus::NoStore => "No .beads/ task store in this repo",
+                PanelStatus::NoStore => "No task store detected (.beads/ or TASKS.md)",
                 PanelStatus::Error(error) => error.as_str(),
                 PanelStatus::Ready => "No matching tasks",
             };

@@ -224,13 +224,14 @@ async fn worktree_badges_and_closed_task_attention_triage() {
 }
 
 #[test]
-fn query_status_reads_gitpane_bead_from_local_git_config() {
+fn query_status_reads_gitpane_task_with_legacy_bead_fallback() {
     if !crate::git::git_test_available() {
         return;
     }
     let tmp = tempfile::TempDir::new().unwrap();
     let repo_dir = tmp.path().join("repo");
-    let wt_dir = tmp.path().join("repo-wt");
+    let wt_legacy = tmp.path().join("repo-wt-legacy");
+    let wt_primary = tmp.path().join("repo-wt-primary");
     std::fs::create_dir_all(&repo_dir).unwrap();
 
     let run_git = |dir: &std::path::Path, args: &[&str]| {
@@ -258,28 +259,59 @@ fn query_status_reads_gitpane_bead_from_local_git_config() {
             "add",
             "-q",
             "-b",
-            "feat/custom-name",
-            wt_dir.to_str().unwrap(),
+            "feat/legacy-name",
+            wt_legacy.to_str().unwrap(),
         ],
     );
     run_git(
         &repo_dir,
         &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat/primary-name",
+            wt_primary.to_str().unwrap(),
+        ],
+    );
+    // Legacy gitpaneBead still resolves when gitpaneTask is absent.
+    run_git(
+        &repo_dir,
+        &[
             "config",
             "--local",
-            "branch.feat/custom-name.gitpaneBead",
+            "branch.feat/legacy-name.gitpaneBead",
             "bd-9z8y",
         ],
     );
+    // Primary gitpaneTask takes precedence when both keys exist.
+    run_git(
+        &repo_dir,
+        &[
+            "config",
+            "--local",
+            "branch.feat/primary-name.gitpaneBead",
+            "bd-old",
+        ],
+    );
+    crate::tasks::binding::set_branch_task_id(&repo_dir, "feat/primary-name", "T-42").unwrap();
 
     let status =
         crate::git::status::query_status(&repo_dir, &crate::config::SubmoduleConfig::default())
             .unwrap();
-    assert_eq!(status.worktree_info.len(), 1);
-    assert_eq!(
-        status.worktree_info[0].bound_task_id.as_deref(),
-        Some("bd-9z8y")
-    );
+    assert_eq!(status.worktree_info.len(), 2);
+    let legacy_entry = status
+        .worktree_info
+        .iter()
+        .find(|wt| wt.branch == "feat/legacy-name")
+        .unwrap();
+    let primary_entry = status
+        .worktree_info
+        .iter()
+        .find(|wt| wt.branch == "feat/primary-name")
+        .unwrap();
+    assert_eq!(legacy_entry.bound_task_id.as_deref(), Some("bd-9z8y"));
+    assert_eq!(primary_entry.bound_task_id.as_deref(), Some("T-42"));
 }
 
 #[cfg(unix)]
