@@ -163,6 +163,7 @@
     const wtLive = window.GitpaneLiveIndicator?.(worktree);
     if (wtLive) add(tail, wtLive.className, wtLive.glyph, wtLive.title);
     else if (worktree.live) add(tail, 'live', '◉', 'Live session');
+    if (worktree.boundTaskId) add(tail, 'task-badge', `◐ ${worktree.boundTaskId}`, `Bound task: ${worktree.boundTaskId}`);
     addGitStatus(add, tail, worktree);
     if (info.count || info.unknown) {
       const title = (info.unknown && {

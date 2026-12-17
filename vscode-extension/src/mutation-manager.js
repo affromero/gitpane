@@ -51,6 +51,16 @@ function normalizeAction(method, params) {
     return { repo: params.repo, operation: params.operation,
       expected_branch: params.expected_branch, expected_head: params.expected_head };
   }
+  if (method === 'task_work_start' && typeof params.id === 'string' && typeof params.title === 'string') {
+    return {
+      repo: params.repo,
+      id: params.id,
+      title: params.title,
+      ...(typeof params.readiness === 'string' ? { readiness: params.readiness } : {}),
+      ...(typeof params.branch === 'string' ? { branch: params.branch } : {}),
+      ...(typeof params.path === 'string' && path.isAbsolute(params.path) ? { path: params.path } : {})
+    };
+  }
   if (typeof params.path !== 'string') {
     throw new BridgeError('invalid_request', 'A target path is required.');
   }
