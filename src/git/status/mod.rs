@@ -203,6 +203,8 @@ pub(crate) struct WorktreeEntry {
     pub behind: usize,
     pub default_branch_lag: Option<DefaultBranchLag>,
     pub base_branch_lag: Option<Box<DefaultBranchLag>>,
+    /// Bound task ID read from local Git config (`branch.<name>.gitpaneBead`).
+    pub bound_task_id: Option<String>,
     pub is_dirty: bool,
     pub file_count: usize,
     pub has_dirty_submodules: bool,

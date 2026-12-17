@@ -202,6 +202,7 @@ pub(super) fn collect_worktree_info(
         } else {
             (sync.branch, sync.ahead, sync.behind)
         };
+        let bound_task_id = read_branch_task_id_gix(&wt_repo, &branch);
 
         entries.push(WorktreeEntry {
             name,
@@ -211,6 +212,7 @@ pub(super) fn collect_worktree_info(
             behind,
             default_branch_lag: sync.default_branch_lag,
             base_branch_lag: sync.base_branch_lag,
+            bound_task_id,
             is_dirty: summary.is_dirty,
             file_count: summary.file_count_lower_bound,
             has_dirty_submodules: summary.has_dirty_submodules,
@@ -219,6 +221,21 @@ pub(super) fn collect_worktree_info(
         });
     }
     Ok(entries)
+}
+
+/// Read `branch.<name>.gitpaneBead` from local Git config via `gix` (no subprocess).
+fn read_branch_task_id_gix(repo: &gix::Repository, branch: &str) -> Option<String> {
+    if branch.is_empty() || branch == "HEAD" || branch == "(no branch)" {
+        return None;
+    }
+    let config = repo.config_snapshot();
+    let val = config.string_by(
+        "branch",
+        Some(branch.into()),
+        crate::tasks::binding::GIT_CONFIG_TASK_KEY,
+    )?;
+    let trimmed = std::str::from_utf8(val.as_ref()).ok()?.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 /// Run `git fetch` with a 30-second timeout to update remote-tracking refs.

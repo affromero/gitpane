@@ -11,6 +11,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
 };
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::action::{Action, TasksAction};
@@ -38,6 +39,7 @@ pub(crate) struct TasksPanel {
     repo_name: String,
     repo_id: Option<RepoId>,
     filter_label: String,
+    linked_task_ids: HashSet<String>,
     show_github_switch_hint: bool,
     status: PanelStatus,
     pub focused: bool,
@@ -65,6 +67,7 @@ impl TasksPanel {
             repo_name: String::new(),
             repo_id: None,
             filter_label: "active".to_owned(),
+            linked_task_ids: HashSet::new(),
             show_github_switch_hint: false,
             status: PanelStatus::NoStore,
             focused: false,
@@ -90,6 +93,10 @@ impl TasksPanel {
 
     pub(crate) fn set_github_switch_hint(&mut self, show: bool) {
         self.show_github_switch_hint = show;
+    }
+
+    pub(crate) fn set_linked_task_ids(&mut self, ids: HashSet<String>) {
+        self.linked_task_ids = ids;
     }
 
     pub(crate) fn set_target(
@@ -329,10 +336,10 @@ impl TasksPanel {
         let f = &self.theme.file_list;
 
         let glyph_color = match item.readiness {
-            TaskReadiness::Ready => r.ahead,
-            TaskReadiness::InProgress => r.agent_working,
-            TaskReadiness::Blocked => r.agent_blocked,
-            TaskReadiness::Closed => r.agent_done,
+            TaskReadiness::Ready => r.task_ready,
+            TaskReadiness::InProgress => r.task_in_progress,
+            TaskReadiness::Blocked => r.task_blocked,
+            TaskReadiness::Closed => r.task_closed,
             TaskReadiness::Deferred | TaskReadiness::Other => f.empty_text,
         };
         let mut spans = vec![Span::styled(
@@ -360,6 +367,13 @@ impl TasksPanel {
             Style::default().fg(f.regular_path)
         };
         spans.push(Span::styled(item.title.clone(), title_style));
+
+        if self.linked_task_ids.contains(&item.id.to_ascii_lowercase()) {
+            spans.push(Span::styled(
+                " \u{2387}",
+                Style::default().fg(r.worktree_count),
+            ));
+        }
 
         if item.readiness == TaskReadiness::Blocked && !item.blocked_by.is_empty() {
             spans.push(Span::styled(

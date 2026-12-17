@@ -8,6 +8,7 @@ use crate::action::Action;
 use crate::git::status::RepoStatus;
 use crate::repo_id::RepoId;
 use crate::session::backends::LivePane;
+use crate::tasks::binding::WorktreeTaskBadge;
 use crate::theme::Theme;
 
 mod attention;
@@ -138,6 +139,10 @@ pub(crate) struct RepoList {
     /// Live panes from the liveness probe; a repo/worktree whose path contains
     /// a pane cwd is "live" in that session.
     live_panes: Vec<LivePane>,
+    /// Resolved task badges keyed by worktree path (bound via `gitpaneBead` or
+    /// branch-name fallback). Rendered compactly on worktree rows and consulted
+    /// by `A` attention triage.
+    pub(crate) worktree_tasks: HashMap<PathBuf, WorktreeTaskBadge>,
     /// Computed mapping from visual row → data
     display_rows: Vec<DisplayRow>,
     /// Precomputed nesting flag parallel to `repos`, updated alongside `display_rows`.
@@ -296,6 +301,7 @@ impl RepoList {
             expand_worktrees,
             expanded_stashes: HashSet::new(),
             live_panes: Vec::new(),
+            worktree_tasks: HashMap::new(),
             display_rows: Vec::new(),
             is_nested: Vec::new(),
             rows_signature: None,

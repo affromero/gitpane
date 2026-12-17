@@ -29,6 +29,10 @@ pub(crate) fn muted() -> Theme {
     t.repo_list.agent_blocked = Color::Indexed(172);
     t.repo_list.agent_done = Color::Indexed(71);
     t.repo_list.agent_error = Color::Indexed(167);
+    t.repo_list.task_ready = Color::Indexed(71);
+    t.repo_list.task_in_progress = Color::Indexed(73);
+    t.repo_list.task_blocked = Color::Indexed(172);
+    t.repo_list.task_closed = Color::Indexed(71);
     t.repo_list.border_focused = Color::Indexed(73);
 
     // StatusBar: error/success backgrounds softened.

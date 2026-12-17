@@ -164,7 +164,10 @@ impl App {
                     self.spawn_status_query(repo_id, path, StatusPollMode::ManualFetch);
                 }
             }
-            Action::PollLocal => self.poll_local(),
+            Action::PollLocal => {
+                self.poll_local();
+                self.poll_beads_repos_for_badges();
+            }
             Action::PollFetch => {
                 // Remote fetch poll (updates ahead/behind, no spinner)
                 let to_spawn: Vec<_> = self

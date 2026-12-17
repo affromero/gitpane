@@ -83,3 +83,206 @@ async fn aux_panel_switches_cleanly_between_tasks_and_github() {
     });
     assert_eq!(app.active_aux_panel(), Some(AuxPanel::Tasks));
 }
+
+#[tokio::test]
+async fn worktree_badges_and_closed_task_attention_triage() {
+    use crate::action::Action;
+    use crate::components::Component;
+    use crate::git::status::{RefsFingerprint, RepoStatus, WorktreeEntry};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    std::fs::create_dir_all(repo_dir.join(".git")).unwrap();
+    std::fs::create_dir_all(repo_dir.join(".beads")).unwrap();
+
+    let wt_active_path = tmp.path().join("repo-wt-active");
+    let wt_closed_path = tmp.path().join("repo-wt-closed");
+
+    let mut app = make_app_with_repo(repo_dir);
+    let repo_id = RepoId(app.repo_list.repos[0].path.clone());
+
+    let status = RepoStatus {
+        branch: "main".into(),
+        head_oid: None,
+        files: Vec::new(),
+        file_count_lower_bound: 0,
+        ahead: 0,
+        behind: 0,
+        default_branch_lag: None,
+        base_branch_lag: None,
+        is_dirty: false,
+        worktree_info: vec![
+            WorktreeEntry {
+                name: "wt-active".into(),
+                path: wt_active_path.clone(),
+                branch: "custom-active-branch".into(),
+                ahead: 1,
+                behind: 0,
+                default_branch_lag: None,
+                base_branch_lag: None,
+                bound_task_id: Some("bd-111".into()),
+                is_dirty: false,
+                file_count: 0,
+                has_dirty_submodules: false,
+                has_unpushed_submodules: false,
+                checkout_submodules: Vec::new(),
+            },
+            WorktreeEntry {
+                name: "wt-closed".into(),
+                path: wt_closed_path.clone(),
+                branch: "bd-222-finished".into(),
+                ahead: 2,
+                behind: 0,
+                default_branch_lag: None,
+                base_branch_lag: None,
+                bound_task_id: None,
+                is_dirty: false,
+                file_count: 0,
+                has_dirty_submodules: false,
+                has_unpushed_submodules: false,
+                checkout_submodules: Vec::new(),
+            },
+        ],
+        has_submodules: false,
+        submodules: Vec::new(),
+        checkout_submodules: Vec::new(),
+        has_dirty_submodules: false,
+        has_unpushed_submodules: false,
+        fetch_failed: false,
+        stashes: Vec::new(),
+        refs: RefsFingerprint::default(),
+    };
+    app.repo_list.update_status(0, status);
+
+    let state = app.tasks.cache.entry(repo_id.clone()).or_default();
+    let generation = state
+        .begin_request(TaskFilter::All, true, std::time::Instant::now())
+        .unwrap();
+    app.handle_tasks_action(TasksAction::Fetched {
+        repo_id,
+        generation,
+        result: Ok(TaskList {
+            provider: "beads".into(),
+            items: vec![
+                TaskItem {
+                    id: "bd-111".into(),
+                    title: "Active work".into(),
+                    status: "in_progress".into(),
+                    readiness: TaskReadiness::InProgress,
+                    priority: Some(1),
+                    issue_type: None,
+                    assignee: None,
+                    updated_at: String::new(),
+                    blocked_by: Vec::new(),
+                    dependency_count: 0,
+                    dependent_count: 0,
+                    comment_count: 0,
+                },
+                TaskItem {
+                    id: "bd-222".into(),
+                    title: "Done work".into(),
+                    status: "closed".into(),
+                    readiness: TaskReadiness::Closed,
+                    priority: Some(1),
+                    issue_type: None,
+                    assignee: None,
+                    updated_at: String::new(),
+                    blocked_by: Vec::new(),
+                    dependency_count: 0,
+                    dependent_count: 0,
+                    comment_count: 0,
+                },
+            ],
+        }),
+    });
+
+    // Both worktree rows show their compact task badge.
+    let mut terminal = Terminal::new(TestBackend::new(72, 10)).unwrap();
+    terminal
+        .draw(|frame| app.repo_list.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    let mut rendered = String::new();
+    for y in 0..10 {
+        for x in 0..72 {
+            rendered.push_str(buf[(x, y)].symbol());
+        }
+        rendered.push('\n');
+    }
+    assert!(rendered.contains("◐ bd-111"), "{rendered}");
+    assert!(rendered.contains("✓ bd-222"), "{rendered}");
+
+    // Attention jump (`A`) lands specifically on the closed-bead worktree
+    // (ready to review/merge/prune), skipping the in-progress worktree.
+    let action = app.repo_list.jump_next_attention();
+    assert!(
+        matches!(
+            action,
+            Some(Action::SelectWorktree {
+                ref worktree_path,
+                ..
+            }) if *worktree_path == wt_closed_path
+        ),
+        "expected jump to closed-bead worktree, got {action:?}"
+    );
+}
+
+#[test]
+fn query_status_reads_gitpane_bead_from_local_git_config() {
+    if !crate::git::git_test_available() {
+        return;
+    }
+    let tmp = tempfile::TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    let wt_dir = tmp.path().join("repo-wt");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+
+    let run_git = |dir: &std::path::Path, args: &[&str]| {
+        let out = crate::git::process::git_command(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run_git(&repo_dir, &["init", "-q", "-b", "main"]);
+    run_git(&repo_dir, &["config", "user.name", "Test"]);
+    run_git(&repo_dir, &["config", "user.email", "test@example.com"]);
+    std::fs::write(repo_dir.join("README.md"), "hello\n").unwrap();
+    run_git(&repo_dir, &["add", "README.md"]);
+    run_git(&repo_dir, &["commit", "-q", "-m", "init"]);
+    run_git(
+        &repo_dir,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat/custom-name",
+            wt_dir.to_str().unwrap(),
+        ],
+    );
+    run_git(
+        &repo_dir,
+        &[
+            "config",
+            "--local",
+            "branch.feat/custom-name.gitpaneBead",
+            "bd-9z8y",
+        ],
+    );
+
+    let status =
+        crate::git::status::query_status(&repo_dir, &crate::config::SubmoduleConfig::default())
+            .unwrap();
+    assert_eq!(status.worktree_info.len(), 1);
+    assert_eq!(
+        status.worktree_info[0].bound_task_id.as_deref(),
+        Some("bd-9z8y")
+    );
+}

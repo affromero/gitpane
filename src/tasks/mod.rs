@@ -5,6 +5,7 @@
 //! subprocess cost. Beads (`bd`, `.beads/`) is the first built-in backend.
 
 pub(crate) mod beads;
+pub(crate) mod binding;
 
 use std::path::Path;
 
