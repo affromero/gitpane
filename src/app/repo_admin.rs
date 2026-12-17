@@ -159,6 +159,7 @@ impl App {
                     self.repo_list.forget_submodule_disclosures(&id.0);
                     self.rebuild_watcher();
                     self.prune_github_cache(std::slice::from_ref(&id.0));
+                    self.prune_tasks_cache(std::slice::from_ref(&id.0));
                     // Fix selection
                     if self.repo_list.repos.is_empty() {
                         self.repo_list.state.select(None);
@@ -237,6 +238,7 @@ impl App {
                     // Prune per-repo state for vanished repos so HashSets
                     // don't keep growing across the session.
                     self.prune_github_cache(&diff.removed);
+                    self.prune_tasks_cache(&diff.removed);
                     for path in &diff.removed {
                         let id = RepoId(path.clone());
                         self.clear_repo_poll_state(&id);

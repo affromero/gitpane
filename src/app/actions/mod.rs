@@ -71,6 +71,7 @@ impl App {
                     self.repo_list.select_repo_row(idx);
                 }
                 self.github_touch_selection();
+                self.tasks_touch_selection();
             }
             Action::SelectStash {
                 repo_id,
@@ -106,6 +107,7 @@ impl App {
                     });
                 }
                 self.github_touch_selection();
+                self.tasks_touch_selection();
             }
             Action::ExitStashView => {
                 self.exit_stash_view()?;
@@ -123,6 +125,7 @@ impl App {
                 let display_name = format!("{}:{}", repo_name, worktree_branch);
                 self.activate_path_context(worktree_path.clone(), repo_id.clone(), display_name);
                 self.github_touch_selection();
+                self.tasks_touch_selection();
             }
             Action::SelectSubmodule {
                 ref repo_id,
@@ -142,6 +145,7 @@ impl App {
                 }
             }
             Action::RefreshAll => {
+                self.refresh_selected_tasks();
                 // User-initiated refresh: fetch from remote + show spinner
                 let mut to_spawn = Vec::new();
                 for entry in self.repo_list.repos.iter_mut() {
@@ -536,6 +540,7 @@ impl App {
         let display_name = format!("{}/{}", entry.name, sub_path.display());
         self.activate_path_context(sub_abs, repo_id.clone(), display_name);
         self.github_touch_selection();
+        self.tasks_touch_selection();
         Ok(())
     }
 

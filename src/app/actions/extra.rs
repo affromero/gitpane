@@ -843,6 +843,9 @@ impl App {
             Action::CycleGithubStateFilter => {
                 self.cycle_github_state_filter();
             }
+            Action::Tasks(tasks_action) => {
+                self.handle_tasks_action(tasks_action);
+            }
             Action::Error(ref msg) => {
                 tracing::error!("{}", msg);
                 // Sanitize: single line, max 120 chars for status bar

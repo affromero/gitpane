@@ -189,6 +189,7 @@ impl Component for StatusBar {
                 FocusPanel::Changes => "Changes",
                 FocusPanel::Graph => "Graph",
                 FocusPanel::GitHub => "GitHub",
+                FocusPanel::Tasks => "Tasks",
             };
             vec![
                 Span::styled(
@@ -211,6 +212,8 @@ impl Component for StatusBar {
                 Span::raw(" Graph  "),
                 key_span("=", s),
                 Span::raw(" GitHub  "),
+                key_span("T", s),
+                Span::raw(" Tasks  "),
                 key_span("r", s),
                 Span::raw(" Refresh  "),
                 key_span("R", s),

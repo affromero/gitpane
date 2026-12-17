@@ -9,6 +9,7 @@ mod git;
 mod hash;
 mod repo_id;
 mod session;
+mod tasks;
 mod theme;
 mod tui;
 mod update;

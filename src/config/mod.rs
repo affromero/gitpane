@@ -55,6 +55,8 @@ pub(crate) struct Config {
     #[serde(default)]
     pub github: GithubConfig,
     #[serde(default)]
+    pub tasks: TasksConfig,
+    #[serde(default)]
     pub open: OpenConfig,
     #[serde(default)]
     pub review: ReviewConfig,
@@ -223,6 +225,29 @@ pub(crate) struct GithubConfig {
     /// on PATH; absent, gitpane keeps the usual three panels with no error.
     #[serde(default = "default_github_enabled")]
     pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct TasksConfig {
+    /// Enable the local Tasks panel and worktree task integration. Opt-out:
+    /// enabled by default, with zero overhead on repos without a task store
+    /// (such as `.beads/`).
+    #[serde(default = "default_tasks_enabled")]
+    pub enabled: bool,
+    /// Task backend selection: `"auto"` (default) detects supported task
+    /// stores per repo (currently Beads `.beads/`), `"beads"` pins Beads, and
+    /// `"none"` disables task integration.
+    #[serde(default = "default_tasks_provider")]
+    pub provider: String,
+    /// Optional command template launched when starting work on a task (`w`).
+    /// Supports `{path}`, `{task_id}`, and `{task_title}` placeholders. Falls
+    /// back to `[open] command` (or a new multiplexer split) when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_command: Option<String>,
+    /// Optional placement for `launch_command` (same vocabulary as `[open]
+    /// placement`). Falls back to `[open] placement` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_placement: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

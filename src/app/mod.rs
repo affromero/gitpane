@@ -48,9 +48,12 @@ mod render;
 mod repo_admin;
 mod selection;
 mod stash;
+mod tasks;
 #[cfg(test)]
 mod tests;
 pub(crate) mod workflow;
+
+use tasks::AuxPanel;
 
 use guards::{
     GitOpGuard, MUTATING_GIT_OPS, StatusGuard, WatcherSlot, WorktreeRefreshGuard, emit_osc52_copy,
@@ -64,6 +67,7 @@ pub(crate) enum FocusPanel {
     Changes,
     Graph,
     GitHub,
+    Tasks,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +117,7 @@ pub(crate) struct App {
     graph_context_menu: GraphContextMenu,
     graph_filter_picker: GraphFilterPicker,
     github_panel: GithubPanel,
+    tasks: tasks::TasksController,
     confirm_dialog: ConfirmDialog,
     context_menu: ContextMenu,
     path_input: PathInput,
@@ -349,6 +354,7 @@ impl App {
             graph_context_menu: GraphContextMenu::new(theme.clone()),
             graph_filter_picker: GraphFilterPicker::new(theme.clone()),
             github_panel: GithubPanel::new(theme.clone()),
+            tasks: tasks::TasksController::new(theme.clone()),
             confirm_dialog: ConfirmDialog::new(theme.clone()),
             context_menu: ContextMenu::new(theme.clone()),
             path_input: PathInput::new(theme.clone()),
@@ -550,8 +556,9 @@ impl App {
     }
     /// Auto-load graph + file list for the selected repo.
     fn sync_selection(&mut self) {
-        // Retarget the GitHub panel onto the (new) selection, debounced.
+        // Retarget the GitHub and Tasks panels onto the (new) selection, debounced.
         self.github_touch_selection();
+        self.tasks_touch_selection();
         // A stash preview is pinned to an immutable OID. A sort, rescan, or
         // status refresh must not replace it with the current working tree
         // while that snapshot still exists. A deleted stash (or its repo)
@@ -604,6 +611,7 @@ impl App {
         self.graph_context_menu.set_theme(theme.clone());
         self.graph_filter_picker.set_theme(theme.clone());
         self.github_panel.set_theme(theme.clone());
+        self.tasks.panel.set_theme(theme.clone());
         self.confirm_dialog.set_theme(theme.clone());
         self.context_menu.set_theme(theme.clone());
         self.path_input.set_theme(theme.clone());

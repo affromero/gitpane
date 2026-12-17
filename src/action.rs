@@ -345,12 +345,34 @@ pub(crate) enum Action {
         generation: u64,
         result: Result<crate::git::github::ItemDetail, String>,
     },
+    /// Tasks panel lifecycle and detail actions.
+    Tasks(TasksAction),
     /// Apply a theme transiently (live preview), no persistence.
     PreviewTheme(String),
     /// Apply a theme and write `theme = "<name>"` to the active config file.
     CommitTheme(String),
     /// Re-apply the theme that was active when the picker opened, then close.
     CancelThemePreview,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum TasksAction {
+    SelectionSettled(u64),
+    Fetched {
+        repo_id: RepoId,
+        generation: u64,
+        result: Result<crate::tasks::TaskList, String>,
+    },
+    OpenDetail {
+        repo_id: RepoId,
+        id: String,
+        generation: u64,
+    },
+    DetailLoaded {
+        generation: u64,
+        result: Result<Box<crate::tasks::TaskDetail>, String>,
+    },
+    CycleFilter,
 }
 
 impl Action {
