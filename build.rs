@@ -22,12 +22,19 @@ const GIT_ENV_OVERRIDES: &[&str] = &[
 
 fn main() {
     println!("cargo:rerun-if-env-changed=GITPANE_BUILD_OVERWRITE_VERSION");
+    println!("cargo:rerun-if-env-changed=GITHUB_REF_TYPE");
+    println!("cargo:rerun-if-env-changed=GITHUB_REF_NAME");
 
     let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
     if let Ok(override_ver) = std::env::var("GITPANE_BUILD_OVERWRITE_VERSION")
         && !override_ver.is_empty()
     {
         println!("cargo:rustc-env=GITPANE_BUILD_VERSION={override_ver}");
+        return;
+    }
+
+    if is_release_tag_env(&pkg_version) {
+        println!("cargo:rustc-env=GITPANE_BUILD_VERSION={pkg_version}");
         return;
     }
 
@@ -103,6 +110,12 @@ fn resolve_common_dir(git_dir: &Path) -> PathBuf {
         }
     }
     git_dir.to_path_buf()
+}
+
+fn is_release_tag_env(pkg_version: &str) -> bool {
+    let expected_tag = format!("v{pkg_version}");
+    std::env::var("GITHUB_REF_TYPE").ok().as_deref() == Some("tag")
+        && std::env::var("GITHUB_REF_NAME").ok().as_deref() == Some(expected_tag.as_str())
 }
 
 fn git_stdout(manifest_dir: &Path, args: &[&str]) -> Option<String> {
