@@ -57,6 +57,25 @@ That's it. No cloning, no building from source. Runs on **Linux, macOS, and Wind
 > cd /usr/pkgsrc/devel/gitpane && make install     # build from pkgsrc source
 > ```
 
+### Install from source
+
+Requires Rust **1.95.0+** (edition 2024):
+
+```bash
+git clone https://github.com/affromero/gitpane.git
+cd gitpane
+cargo install --path . --locked
+```
+
+Or build a release binary and install it to `~/.local/bin`:
+
+```bash
+cargo build --release --bin gitpane
+install -m 0755 target/release/gitpane ~/.local/bin/gitpane
+```
+
+Local builds from a Git checkout automatically append the short commit hash to the version (for example `v0.23.0+c5dcf04` in the status bar, `gitpane --version`, and `gitpane diagnostic`), while tagged release builds (`vX.Y.Z`) and crates.io installs display the plain release version.
+
 Then run:
 
 ```bash

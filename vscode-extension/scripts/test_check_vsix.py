@@ -11,7 +11,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from unittest.mock import patch
 
-from check_vsix import TARGETS, verify_linux_glibc, verify_payload
+from check_vsix import (
+    TARGETS,
+    verify_backend_version,
+    verify_linux_glibc,
+    verify_payload,
+)
 from publish_marketplace import publish_packages
 
 
@@ -323,6 +328,27 @@ class PackageTests(unittest.TestCase):
         verify_linux_glibc(make_elf("GLIBC_2.28", 0), "2.28")
         with self.assertRaisesRegex(ValueError, r"GLIBC_2\.39 \(weak\)"):
             verify_linux_glibc(make_elf("GLIBC_2.39", 2), "2.28")
+
+    def test_backend_version_accepts_release_and_commit_suffix_only(
+        self,
+    ) -> None:
+        self.assertEqual(
+            verify_backend_version("gitpane 0.23.0\n", "0.23.0"),
+            "gitpane 0.23.0",
+        )
+        self.assertEqual(
+            verify_backend_version("gitpane 0.23.0+c5dcf04\n", "0.23.0"),
+            "gitpane 0.23.0+c5dcf04",
+        )
+        for bad in [
+            "gitpane 0.22.0",
+            "gitpane 0.23.0+abc",
+            "gitpane 0.23.0+nothex!",
+            "gitpane 0.23.0-dev",
+        ]:
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, "differs from"):
+                    verify_backend_version(bad, "0.23.0")
 
 
 if __name__ == "__main__":

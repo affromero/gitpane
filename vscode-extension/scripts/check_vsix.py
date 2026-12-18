@@ -4,6 +4,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import tempfile
 import tomllib
@@ -141,6 +142,22 @@ def verify_linux_glibc(data: bytes, max_glibc: str) -> None:
     module.verify_elf_glibc(data, max_glibc=max_glibc)
 
 
+def verify_backend_version(actual: str, expected_version: str) -> str:
+    """Accept exact release version or local Git build metadata (`+<7+ hex>`)."""
+    stripped = actual.strip()
+    expected = f"gitpane {expected_version}"
+    if stripped == expected:
+        return stripped
+    prefix = f"{expected}+"
+    if stripped.startswith(prefix):
+        suffix = stripped[len(prefix):]
+        if re.fullmatch(r"[0-9a-fA-F]{7,}", suffix):
+            return stripped
+    raise ValueError(
+        f"Packaged backend version `{stripped}` differs from `{expected}`"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", type=Path, required=True)
@@ -174,13 +191,11 @@ def main() -> None:
             capture_output=True,
             text=True,
         )
-        expected = f"gitpane {metadata['package']['version']}"
-        if result.stdout.strip() != expected:
-            raise ValueError(
-                f"Packaged backend version differs from {expected}"
-            )
+        verified = verify_backend_version(
+            result.stdout, metadata["package"]["version"]
+        )
         print(
-            f"Verified {args.target}: packaged files and {expected}",
+            f"Verified {args.target}: packaged files and {verified}",
             flush=True,
         )
         if args.run_integration:
