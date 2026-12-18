@@ -152,8 +152,7 @@ impl App {
             .unwrap_or(0)
     }
 
-    /// Whether the GitHub panel wants to appear this frame (before arbitration
-    /// with the Tasks panel over the shared 4th panel slot).
+    /// Whether the GitHub panel should appear this frame.
     pub(super) fn wants_github_panel(&self) -> bool {
         if !self.config.github.enabled {
             return false;
@@ -203,7 +202,7 @@ impl App {
         self.refresh_inbox_reviews(false);
     }
 
-    /// Manual `=` toggle: show/switch to the GitHub panel, or hide it if active.
+    /// Manual `=` toggle: show or hide the GitHub panel independently of Tasks.
     pub(super) fn toggle_github_panel(&mut self) {
         if !self.config.github.enabled {
             self.error_message = Some((
@@ -212,19 +211,17 @@ impl App {
             ));
             return;
         }
-        if self.active_aux_panel() == Some(AuxPanel::GitHub) {
-            self.tasks.preferred_aux = Some(AuxPanel::GitHub);
+        if self.wants_github_panel() {
             self.github_forced = Some(false);
-            self.tasks.forced = Some(false);
             if self.focus == FocusPanel::GitHub {
                 self.focus = FocusPanel::Graph;
             }
         } else {
-            self.tasks.preferred_aux = Some(AuxPanel::GitHub);
             self.github_forced = Some(true);
             self.request_github(true);
             self.refresh_github_panel();
         }
+        self.refresh_tasks_panel();
     }
 
     /// Spawn a `gh` fetch for the selected repo when due. `force` bypasses the
@@ -549,6 +546,72 @@ mod tests {
                 .issues[0]
                 .title,
             "Current result"
+        );
+    }
+
+    #[test]
+    fn open_github_items_auto_show_alongside_tasks_and_hide_tasks_switch_hint() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let repo_dir = tmp.path().join("repo");
+        std::fs::create_dir_all(repo_dir.join(".git")).unwrap();
+
+        let mut app = App::new(Config {
+            root_dirs: vec![],
+            ..Config::default()
+        })
+        .unwrap();
+        app.repo_list.sync_paths(vec![repo_dir.clone()]);
+        app.repo_list.select_repo_row(0);
+        let id = RepoId(app.repo_list.repos[0].path.clone());
+
+        let mut cache = GithubState {
+            owner_repo: Some(("owner".into(), "repo".into())),
+            ..GithubState::default()
+        };
+        let request = cache
+            .begin_request(GithubStateFilter::Open, false, Instant::now())
+            .unwrap();
+        app.github_cache.insert(id.clone(), cache);
+
+        // Open Tasks first while GitHub has no open items yet: Tasks shows [=] hint.
+        app.tasks.forced = Some(true);
+        let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
+        terminal.draw(|frame| app.draw(frame).unwrap()).unwrap();
+        assert!(!app.github_visible);
+        assert!(app.tasks.visible);
+        let before: String = (0..40)
+            .map(|y| {
+                (0..80)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            before.contains("[=]"),
+            "expected [=] hint when GitHub hidden:\n{before}"
+        );
+
+        // Open GitHub items arrive: both panels are visible simultaneously and
+        // the redundant [=] hint disappears from the Tasks title.
+        app.github_fetched(id, request, Ok(data("Open issue", "OPEN")));
+        terminal.draw(|frame| app.draw(frame).unwrap()).unwrap();
+        assert!(app.github_visible);
+        assert!(app.tasks.visible);
+        assert_eq!(app.visible_panel_count(), 5);
+        let after: String = (0..40)
+            .map(|y| {
+                (0..80)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !after.contains("[=]"),
+            "expected [=] hint hidden when GitHub is already visible:\n{after}"
         );
     }
 }

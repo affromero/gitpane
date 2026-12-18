@@ -112,6 +112,15 @@ impl BlockInfo {
 pub(crate) struct ProcessInfo {
     pub(crate) child_pid: Option<u32>,
     pub(crate) cwd: Option<PathBuf>,
+    pub(crate) foreground_name: Option<String>,
+}
+
+/// Parsed `rex --autostart=false block call -b <id> format`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FormatReply {
+    pub(crate) content: String,
+    pub(crate) id: Option<u64>,
+    pub(crate) total: Option<u64>,
 }
 
 /// Validate a Rex ID (`block:...`, `session:...`, `window:...`, or short label)
@@ -284,6 +293,8 @@ pub(crate) fn parse_process(bytes: &[u8]) -> Result<ProcessInfo, String> {
         pid: Option<u32>,
         #[serde(default)]
         cwd: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
     }
     #[derive(Deserialize)]
     struct Raw {
@@ -306,8 +317,49 @@ pub(crate) fn parse_process(bytes: &[u8]) -> Result<ProcessInfo, String> {
                 .filter(|s| !s.is_empty())
         })
         .map(PathBuf::from);
+    let foreground_name = raw
+        .foreground
+        .as_ref()
+        .and_then(|p| clean_single_line(p.name.as_deref(), 48))
+        .or_else(|| {
+            raw.child
+                .as_ref()
+                .and_then(|p| clean_single_line(p.name.as_deref(), 48))
+        });
     let child_pid = raw.child.and_then(|p| p.pid).filter(|pid| *pid > 0);
-    Ok(ProcessInfo { child_pid, cwd })
+    Ok(ProcessInfo {
+        child_pid,
+        cwd,
+        foreground_name,
+    })
+}
+
+pub(crate) fn parse_format_reply(bytes: &[u8]) -> Result<FormatReply, String> {
+    #[derive(Deserialize)]
+    struct Raw {
+        content: String,
+        #[serde(default)]
+        id: Option<u64>,
+        #[serde(default)]
+        total: Option<u64>,
+    }
+    let raw: Raw =
+        serde_json::from_slice(bytes).map_err(|e| format!("invalid Rex format response: {e}"))?;
+    Ok(FormatReply {
+        content: raw.content,
+        id: raw.id,
+        total: raw.total,
+    })
+}
+
+pub(crate) fn parse_blob_read_reply(bytes: &[u8]) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Raw {
+        data: String,
+    }
+    let raw: Raw = serde_json::from_slice(bytes)
+        .map_err(|e| format!("invalid Rex blob_read response: {e}"))?;
+    Ok(raw.data)
 }
 
 pub(crate) fn parse_program_status(bytes: &[u8]) -> Result<Option<AgentStatus>, String> {

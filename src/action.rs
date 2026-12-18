@@ -391,6 +391,13 @@ pub(crate) enum TasksAction {
         worktree_path: std::path::PathBuf,
         result: Result<(), String>,
     },
+    /// Bounded live foreground command + screen tail snapshots captured for
+    /// active multiplexer panes matching the currently selected repository.
+    ActivityTailsLoaded {
+        repo_id: RepoId,
+        generation: u64,
+        probes: Vec<(String, crate::session::activity::PaneActivityProbe)>,
+    },
 }
 
 impl Action {

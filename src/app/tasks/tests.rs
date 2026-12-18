@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::app::{App, AuxPanel, FocusPanel};
+use crate::app::{App, FocusPanel};
 use crate::config::Config;
 use crate::repo_id::RepoId;
 use crate::tasks::{TaskFilter, TaskItem, TaskList, TaskReadiness};
@@ -37,7 +37,7 @@ fn sample_ready_task() -> TaskList {
 }
 
 #[tokio::test]
-async fn aux_panel_switches_cleanly_between_tasks_and_github() {
+async fn github_and_tasks_panels_toggle_and_auto_show_independently() {
     let tmp = tempfile::TempDir::new().unwrap();
     let repo_dir = tmp.path().join("repo");
     std::fs::create_dir_all(repo_dir.join(".git")).unwrap();
@@ -46,37 +46,45 @@ async fn aux_panel_switches_cleanly_between_tasks_and_github() {
     let mut app = make_app_with_repo(repo_dir);
     let repo_id = RepoId(app.repo_list.repos[0].path.clone());
 
-    assert_eq!(app.active_aux_panel(), None);
+    assert!(!app.wants_github_panel());
+    assert!(!app.wants_tasks_panel());
 
-    // Pressing `T` forces the Tasks panel open.
+    // Pressing `T` opens Tasks without affecting GitHub.
     app.toggle_tasks_panel();
-    assert_eq!(app.active_aux_panel(), Some(AuxPanel::Tasks));
+    assert!(!app.wants_github_panel());
+    assert!(app.wants_tasks_panel());
 
-    // Pressing `=` while Tasks is open switches the 4th slot to GitHub.
+    // Pressing `=` opens GitHub alongside Tasks (both visible simultaneously).
     app.toggle_github_panel();
-    assert_eq!(app.active_aux_panel(), Some(AuxPanel::GitHub));
+    assert!(app.wants_github_panel());
+    assert!(app.wants_tasks_panel());
 
-    // Pressing `=` again hides the 4th panel rather than snapping back to Tasks.
+    // Pressing `=` again hides only GitHub and leaves Tasks open.
+    app.focus = FocusPanel::GitHub;
     app.toggle_github_panel();
-    assert_eq!(app.active_aux_panel(), None);
-
-    // Pressing `T` opens Tasks, and pressing `T` again hides it and moves focus off Tasks.
-    app.toggle_tasks_panel();
-    app.focus = FocusPanel::Tasks;
-    assert_eq!(app.active_aux_panel(), Some(AuxPanel::Tasks));
-    app.toggle_tasks_panel();
-    assert_eq!(app.active_aux_panel(), None);
+    assert!(!app.wants_github_panel());
+    assert!(app.wants_tasks_panel());
     assert_eq!(app.focus, FocusPanel::Graph);
 
-    // Receiving active tasks auto-shows the Tasks panel when not manually overridden.
+    // Pressing `T` hides Tasks and moves focus off Tasks.
+    app.focus = FocusPanel::Tasks;
+    app.toggle_tasks_panel();
+    assert!(!app.wants_github_panel());
+    assert!(!app.wants_tasks_panel());
+    assert_eq!(app.focus, FocusPanel::Graph);
+
+    // Receiving active tasks auto-shows Tasks while GitHub can stay open too.
     app.tasks_touch_selection();
     app.tasks.cache.remove(&repo_id);
     let state = app.tasks.cache.entry(repo_id.clone()).or_default();
-    let generation = state
+    let task_gen = state
         .begin_request(TaskFilter::Active, true, std::time::Instant::now())
         .unwrap();
-    app.apply_tasks_fetched(repo_id, generation, Ok(sample_ready_task()));
-    assert_eq!(app.active_aux_panel(), Some(AuxPanel::Tasks));
+    app.apply_tasks_fetched(repo_id, task_gen, Ok(sample_ready_task()));
+    app.toggle_github_panel();
+
+    assert!(app.wants_github_panel());
+    assert!(app.wants_tasks_panel());
 }
 
 #[tokio::test]
@@ -371,8 +379,10 @@ fn task_launch_argv_mode_expands_task_placeholders_without_shell() {
 }
 
 #[tokio::test]
-async fn git_graph_is_always_last_in_horizontal_and_vertical_layouts() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+async fn five_pane_layout_orders_github_tasks_and_graph_in_both_orientations() {
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
     use ratatui::{Terminal, backend::TestBackend};
 
     let tmp = tempfile::TempDir::new().unwrap();
@@ -381,44 +391,213 @@ async fn git_graph_is_always_last_in_horizontal_and_vertical_layouts() {
     std::fs::create_dir_all(repo_dir.join(".beads")).unwrap();
 
     let mut app = make_app_with_repo(repo_dir);
+    app.toggle_github_panel();
     app.toggle_tasks_panel();
 
-    // Horizontal (width >= 100): Repos | Changes | Tasks | Git Graph (last).
-    let mut wide = Terminal::new(TestBackend::new(140, 28)).unwrap();
+    // Horizontal (width >= 100): Repos | Changes | GitHub | Tasks | Git Graph (last).
+    let mut wide = Terminal::new(TestBackend::new(150, 28)).unwrap();
     wide.draw(|frame| app.draw(frame).unwrap()).unwrap();
     assert!(app.horizontal_layout);
+    assert!(app.github_visible);
     assert!(app.tasks.visible);
+    assert_eq!(app.visible_panel_count(), 5);
     assert!(app.repo_area.x < app.changes_area.x);
     assert!(app.changes_area.x < app.github_area.x);
+    assert!(app.github_area.x < app.tasks_area.x);
     assert!(
-        app.github_area.x < app.graph_area.x,
+        app.tasks_area.x < app.graph_area.x,
         "expected Tasks ({:?}) before Git Graph ({:?})",
-        app.github_area,
+        app.tasks_area,
         app.graph_area
     );
 
-    // Tab cycles left-to-right matching visual order: Repos -> Changes -> Tasks -> Graph -> Repos.
+    // Tab cycles forward in visual order across all 5 panels.
     app.focus = FocusPanel::Repos;
     let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
-    app.handle_key_event(tab).unwrap();
-    assert_eq!(app.focus, FocusPanel::Changes);
-    app.handle_key_event(tab).unwrap();
-    assert_eq!(app.focus, FocusPanel::Tasks);
-    app.handle_key_event(tab).unwrap();
-    assert_eq!(app.focus, FocusPanel::Graph);
-    app.handle_key_event(tab).unwrap();
-    assert_eq!(app.focus, FocusPanel::Repos);
+    for expected in [
+        FocusPanel::Changes,
+        FocusPanel::GitHub,
+        FocusPanel::Tasks,
+        FocusPanel::Graph,
+        FocusPanel::Repos,
+    ] {
+        app.handle_key_event(tab).unwrap();
+        assert_eq!(app.focus, expected);
+    }
 
-    // Vertical (width < 100): Repos / Changes / Tasks / Git Graph (bottommost).
-    let mut narrow = Terminal::new(TestBackend::new(80, 28)).unwrap();
+    // Shift+Tab cycles backward in visual order across all 5 panels.
+    let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
+    for expected in [
+        FocusPanel::Graph,
+        FocusPanel::Tasks,
+        FocusPanel::GitHub,
+        FocusPanel::Changes,
+        FocusPanel::Repos,
+    ] {
+        app.handle_key_event(back_tab).unwrap();
+        assert_eq!(app.focus, expected);
+    }
+
+    // Esc steps backward from Graph -> Tasks -> GitHub -> Changes -> Repos.
+    app.focus = FocusPanel::Graph;
+    let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+    for expected in [
+        FocusPanel::Tasks,
+        FocusPanel::GitHub,
+        FocusPanel::Changes,
+        FocusPanel::Repos,
+    ] {
+        app.handle_key_event(esc).unwrap();
+        assert_eq!(app.focus, expected);
+    }
+
+    // Vertical (width < 100): Repos / Changes / GitHub / Tasks / Git Graph (bottommost).
+    let mut narrow = Terminal::new(TestBackend::new(80, 40)).unwrap();
     narrow.draw(|frame| app.draw(frame).unwrap()).unwrap();
     assert!(!app.horizontal_layout);
     assert!(app.repo_area.y < app.changes_area.y);
     assert!(app.changes_area.y < app.github_area.y);
+    assert!(app.github_area.y < app.tasks_area.y);
     assert!(
-        app.github_area.y < app.graph_area.y,
+        app.tasks_area.y < app.graph_area.y,
         "expected Tasks ({:?}) above Git Graph ({:?})",
-        app.github_area,
+        app.tasks_area,
         app.graph_area
+    );
+
+    // Left-clicking inside GitHub vs Tasks focuses each pane independently.
+    app.handle_mouse_event(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: app.github_area.x + 2,
+        row: app.github_area.y + 1,
+        modifiers: KeyModifiers::NONE,
+    })
+    .unwrap();
+    assert_eq!(app.focus, FocusPanel::GitHub);
+
+    app.handle_mouse_event(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: app.tasks_area.x + 2,
+        row: app.tasks_area.y + 1,
+        modifiers: KeyModifiers::NONE,
+    })
+    .unwrap();
+    assert_eq!(app.focus, FocusPanel::Tasks);
+
+    // Dragging the vertical seam between GitHub and Tasks resizes them via border 2.
+    let before_tasks_y = app.tasks_area.y;
+    let seam_y = app.github_area.y + app.github_area.height;
+    app.handle_mouse_event(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: app.github_area.x,
+        row: seam_y,
+        modifiers: KeyModifiers::NONE,
+    })
+    .unwrap();
+    assert_eq!(app.dragging_border, Some(2));
+    app.handle_mouse_event(MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column: app.github_area.x,
+        row: seam_y + 2,
+        modifiers: KeyModifiers::NONE,
+    })
+    .unwrap();
+    app.handle_mouse_event(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: app.github_area.x,
+        row: seam_y + 2,
+        modifiers: KeyModifiers::NONE,
+    })
+    .unwrap();
+    narrow.draw(|frame| app.draw(frame).unwrap()).unwrap();
+    assert!(
+        app.tasks_area.y > before_tasks_y,
+        "expected dragging GitHub|Tasks seam down to move Tasks down ({} -> {})",
+        before_tasks_y,
+        app.tasks_area.y
+    );
+}
+
+#[tokio::test]
+async fn live_agent_auto_shows_fifth_pane_with_tail_and_jumps_on_g() {
+    use crate::action::Action;
+    use crate::session::activity::PaneActivityProbe;
+    use crate::session::backends::{AgentStatus, LivePane};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    std::fs::create_dir_all(repo_dir.join(".git")).unwrap();
+    let canonical_repo = repo_dir.canonicalize().unwrap();
+
+    // No `.beads/` or `TASKS.md` store at all: live activity alone auto-shows the 5th pane.
+    let mut app = make_app_with_repo(canonical_repo.clone());
+    let repo_id = RepoId(app.repo_list.repos[0].path.clone());
+    assert!(!app.wants_tasks_panel());
+
+    app.complete_liveness_probe(Ok(vec![LivePane {
+        handle: "block:agent-42".into(),
+        cwd: canonical_repo,
+        label: Some("desk / agent".into()),
+        status: AgentStatus::from_osc7501(
+            "working",
+            None,
+            Some("antigravity"),
+            None,
+            Some("Fix CI and ship 5-pane activity"),
+            None,
+        ),
+    }]));
+
+    assert!(app.wants_tasks_panel());
+    let generation = app.tasks.activity_gen;
+    app.apply_activity_tails(
+        repo_id,
+        generation,
+        vec![(
+            "block:agent-42".into(),
+            PaneActivityProbe {
+                foreground_command: Some("antigravity".into()),
+                screen_tail: Some(
+                    "✓ Merge PR 357\n◐ Wire live activity pane\n○ Record GIF\nRunning cargo test\n"
+                        .into(),
+                ),
+            },
+        )],
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(76, 36)).unwrap();
+    terminal.draw(|frame| app.draw(frame).unwrap()).unwrap();
+    assert!(app.tasks.visible);
+    let rendered: String = (0..36)
+        .map(|y| {
+            (0..76)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("Activity (1 live"), "{rendered}");
+    assert!(
+        rendered.contains("Goal: Fix CI and ship 5-pane activity"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("Now:  Running cargo test"), "{rendered}");
+    assert!(rendered.contains("✓ Merge PR 357"), "{rendered}");
+
+    // Pressing `G` while focused on a live activity row jumps directly to that pane.
+    app.focus = FocusPanel::Tasks;
+    app.handle_key_event(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT))
+        .unwrap();
+    let mut jumped = false;
+    while let Ok(action) = app.action_rx.try_recv() {
+        if matches!(action, Action::GotoSession(ref h) if h == "block:agent-42") {
+            jumped = true;
+        }
+    }
+    assert!(
+        jumped,
+        "expected G on live activity row to emit GotoSession"
     );
 }

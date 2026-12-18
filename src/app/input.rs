@@ -229,38 +229,49 @@ impl App {
                     match self.focus {
                         FocusPanel::Graph => {
                             self.git_graph.close_detail();
-                            self.focus = if self.github_visible {
-                                FocusPanel::GitHub
-                            } else if self.tasks.visible {
+                            self.focus = if self.tasks.visible {
                                 FocusPanel::Tasks
+                            } else if self.github_visible {
+                                FocusPanel::GitHub
                             } else {
                                 FocusPanel::Changes
                             };
                         }
-                        FocusPanel::GitHub | FocusPanel::Tasks => self.focus = FocusPanel::Changes,
+                        FocusPanel::Tasks => {
+                            self.focus = if self.github_visible {
+                                FocusPanel::GitHub
+                            } else {
+                                FocusPanel::Changes
+                            };
+                        }
+                        FocusPanel::GitHub => self.focus = FocusPanel::Changes,
                         FocusPanel::Changes => self.focus = FocusPanel::Repos,
                         FocusPanel::Repos => self.action_tx.send(Action::Quit)?,
                     }
                 }
             }
             KeyCode::Tab => {
-                // Cycle focus right in visual order (Repos -> Changes -> [Aux] -> Graph).
+                // Cycle focus forward in visual order:
+                // Repos -> Changes -> [GitHub] -> [Tasks] -> Graph.
                 self.focus = match self.focus {
                     FocusPanel::Repos => FocusPanel::Changes,
                     FocusPanel::Changes if self.github_visible => FocusPanel::GitHub,
                     FocusPanel::Changes if self.tasks.visible => FocusPanel::Tasks,
                     FocusPanel::Changes => FocusPanel::Graph,
+                    FocusPanel::GitHub if self.tasks.visible => FocusPanel::Tasks,
                     FocusPanel::GitHub | FocusPanel::Tasks => FocusPanel::Graph,
                     FocusPanel::Graph => FocusPanel::Repos,
                 };
             }
             KeyCode::BackTab => {
-                // Cycle focus left in visual order (Graph -> [Aux] -> Changes -> Repos).
+                // Cycle focus backward in visual order:
+                // Graph -> [Tasks] -> [GitHub] -> Changes -> Repos.
                 self.focus = match self.focus {
                     FocusPanel::Repos => FocusPanel::Graph,
-                    FocusPanel::Graph if self.github_visible => FocusPanel::GitHub,
                     FocusPanel::Graph if self.tasks.visible => FocusPanel::Tasks,
+                    FocusPanel::Graph if self.github_visible => FocusPanel::GitHub,
                     FocusPanel::Graph => FocusPanel::Changes,
+                    FocusPanel::Tasks if self.github_visible => FocusPanel::GitHub,
                     FocusPanel::GitHub | FocusPanel::Tasks => FocusPanel::Changes,
                     FocusPanel::Changes => FocusPanel::Repos,
                 };
@@ -311,7 +322,14 @@ impl App {
                 self.toggle_tasks_panel();
             }
             KeyCode::Char('G') => {
-                self.action_tx.send(Action::GotoSessionSelected)?;
+                if self.focus == FocusPanel::Tasks
+                    && let Some(handle) = self.tasks.panel.selected_activity_handle()
+                {
+                    self.action_tx
+                        .send(Action::GotoSession(handle.to_owned()))?;
+                } else {
+                    self.action_tx.send(Action::GotoSessionSelected)?;
+                }
             }
             KeyCode::Char('A')
                 if !key
@@ -358,7 +376,7 @@ impl App {
                     FocusPanel::Changes => self.file_list.selected_path(),
                     FocusPanel::Graph => self.git_graph.selected_text(),
                     FocusPanel::GitHub => self.github_panel.selected_url(),
-                    FocusPanel::Tasks => self.tasks.panel.selected_id().map(str::to_owned),
+                    FocusPanel::Tasks => self.tasks.panel.selected_copy_text(),
                 };
                 if let Some(text) = text {
                     emit_osc52_copy(&text);
@@ -587,30 +605,17 @@ impl App {
 
         // Border dragging for panel resize (works in both orientations)
         if self.repo_area.width > 0 {
-            // Compute border positions and mouse coordinate along the layout
-            // axis. border3 (aux|graph) only exists while an aux panel is shown.
-            let (border1, border2, border3, mouse_pos, total, origin) = if self.horizontal_layout {
+            let areas = self.visible_panel_areas();
+            let (mouse_pos, total, origin) = if self.horizontal_layout {
                 (
-                    self.repo_area.x + self.repo_area.width,
-                    self.changes_area.x + self.changes_area.width,
-                    self.github_area.x + self.github_area.width,
                     mouse.column,
-                    self.repo_area.width
-                        + self.changes_area.width
-                        + self.graph_area.width
-                        + self.github_area.width,
+                    areas.iter().map(|r| r.width).sum::<u16>(),
                     self.repo_area.x,
                 )
             } else {
                 (
-                    self.repo_area.y + self.repo_area.height,
-                    self.changes_area.y + self.changes_area.height,
-                    self.github_area.y + self.github_area.height,
                     mouse.row,
-                    self.repo_area.height
-                        + self.changes_area.height
-                        + self.graph_area.height
-                        + self.github_area.height,
+                    areas.iter().map(|r| r.height).sum::<u16>(),
                     self.repo_area.y,
                 )
             };
@@ -626,21 +631,23 @@ impl App {
                     {
                         self.dragging_border = None;
                     } else {
-                        // Grab the nearest border within the hit zone.
-                        let mut candidates = vec![
-                            (0u8, mouse_pos.abs_diff(border1)),
-                            (1, mouse_pos.abs_diff(border2)),
-                        ];
-                        if self.aux_panel_visible() {
-                            candidates.push((2, mouse_pos.abs_diff(border3)));
-                        }
-                        self.dragging_border = candidates
-                            .into_iter()
+                        // Grab the nearest visible seam within the hit zone.
+                        self.dragging_border = areas[..areas.len() - 1]
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, area)| {
+                                let edge = if self.horizontal_layout {
+                                    area.x + area.width
+                                } else {
+                                    area.y + area.height
+                                };
+                                (idx as u8, mouse_pos.abs_diff(edge))
+                            })
                             .filter(|(_, d)| *d <= GRAB_ZONE)
                             .min_by_key(|(_, d)| *d)
                             .map(|(id, _)| id);
                     }
-                    // Don't return — let the click propagate to panels
+                    // Don't return: let the click propagate to panels
                     // so items near borders remain clickable. The drag
                     // will only engage on MouseEventKind::Drag.
                 }
@@ -670,7 +677,7 @@ impl App {
                 self.focus = FocusPanel::Graph;
             } else if self.github_visible && self.github_area.contains(pos) {
                 self.focus = FocusPanel::GitHub;
-            } else if self.tasks.visible && self.github_area.contains(pos) {
+            } else if self.tasks.visible && self.tasks_area.contains(pos) {
                 self.focus = FocusPanel::Tasks;
             }
         }

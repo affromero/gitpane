@@ -99,16 +99,19 @@ fn panels_render_and_drag_after_shrinking_terminal() {
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     let mut app = power_test_app();
     app.config.github.enabled = true;
-    for show in [false, true] {
-        app.github_forced = Some(show);
+    app.config.tasks.enabled = true;
+    for (show_github, show_tasks) in [(false, false), (true, false), (false, true), (true, true)] {
+        app.github_forced = Some(show_github);
+        app.tasks.forced = Some(show_tasks);
+        let panels = 3 + usize::from(show_github) + usize::from(show_tasks);
         for width in [0, 1, 3, 20, 80, 99, 100, 160] {
             for height in 0..=22 {
-                app.border_frac = [0.3, 0.8, 0.9];
+                app.border_frac = [0.2, 0.5, 0.8, 0.9];
                 let mut terminal =
                     ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
                         .unwrap();
                 terminal.draw(|frame| app.draw(frame).unwrap()).unwrap();
-                for border in 0..if show { 3 } else { 2 } {
+                for border in 0..(panels - 1) as u8 {
                     app.dragging_border = Some(border);
                     app.handle_mouse_event(MouseEvent {
                         kind: MouseEventKind::Drag(MouseButton::Left),
@@ -119,9 +122,8 @@ fn panels_render_and_drag_after_shrinking_terminal() {
                     .unwrap();
                     terminal.draw(|frame| app.draw(frame).unwrap()).unwrap();
                     assert!(app.border_frac.iter().all(|v| v.is_finite()));
-                    assert!(app.border_frac[0] <= app.border_frac[1]);
-                    if show {
-                        assert!(app.border_frac[1] <= app.border_frac[2]);
+                    for pair in app.border_frac[..panels - 1].windows(2) {
+                        assert!(pair[0] <= pair[1]);
                     }
                 }
             }

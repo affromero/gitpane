@@ -1,3 +1,4 @@
+mod activity;
 mod detail;
 #[cfg(test)]
 mod tests;
@@ -9,7 +10,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
+    widgets::{Block, Borders, Paragraph},
 };
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -18,9 +19,11 @@ use crate::action::{Action, TasksAction};
 use crate::components::Component;
 use crate::components::scroll_pane;
 use crate::repo_id::RepoId;
+use crate::session::activity::LiveActivity;
 use crate::tasks::{TaskDetail, TaskItem, TaskReadiness};
 use crate::theme::Theme;
 
+use activity::{PanelEntry, RenderedRow, format_activity_detail, render_activity_rows};
 use detail::{DetailLineKind, format_detail};
 
 enum PanelStatus {
@@ -30,12 +33,16 @@ enum PanelStatus {
     Error(String),
 }
 
-/// Optional 4th panel showing local repository tasks (e.g. Beads `.beads/`).
-/// Mirrors `GithubPanel`: a pure view fed by `App`'s cached task state.
+/// Optional 5th panel showing live process/agent activity (goal, 1-2 live
+/// output lines, ASCII progress diagram) and local repository tasks (e.g.
+/// Beads `.beads/` or `TASKS.md`).
 pub(crate) struct TasksPanel {
+    activities: Vec<LiveActivity>,
     items: Vec<TaskItem>,
     provider_name: String,
-    state: ListState,
+    selected_entry: Option<PanelEntry>,
+    list_scroll: usize,
+    visible_row_owners: Vec<Option<PanelEntry>>,
     repo_name: String,
     repo_id: Option<RepoId>,
     filter_label: String,
@@ -48,6 +55,7 @@ pub(crate) struct TasksPanel {
     list_area: Rect,
     detail_area: Rect,
     detail: Option<TaskDetail>,
+    activity_detail_handle: Option<String>,
     detail_text: Option<(String, Vec<DetailLineKind>)>,
     detail_rows: Option<(u64, u16, scroll_pane::PaneRows)>,
     detail_loading: bool,
@@ -61,9 +69,12 @@ pub(crate) struct TasksPanel {
 impl TasksPanel {
     pub(crate) fn new(theme: Arc<Theme>) -> Self {
         Self {
+            activities: Vec::new(),
             items: Vec::new(),
             provider_name: String::new(),
-            state: ListState::default(),
+            selected_entry: None,
+            list_scroll: 0,
+            visible_row_owners: Vec::new(),
             repo_name: String::new(),
             repo_id: None,
             filter_label: "active".to_owned(),
@@ -76,6 +87,7 @@ impl TasksPanel {
             list_area: Rect::default(),
             detail_area: Rect::default(),
             detail: None,
+            activity_detail_handle: None,
             detail_text: None,
             detail_rows: None,
             detail_loading: false,
@@ -99,44 +111,92 @@ impl TasksPanel {
         self.linked_task_ids = ids;
     }
 
+    pub(crate) fn set_live_activities(&mut self, activities: Vec<LiveActivity>) {
+        let prev_handle = self.selected_activity_handle().map(str::to_owned);
+        let prev_task = self.selected_id().map(str::to_owned);
+        self.activities = activities;
+
+        // Refresh open live-activity detail in place so progress/output stay live.
+        if let Some(open_handle) = self.activity_detail_handle.clone() {
+            if let Some(act) = self.activities.iter().find(|a| a.handle == open_handle) {
+                let next_detail = format_activity_detail(act);
+                let text_changed = self
+                    .detail_text
+                    .as_ref()
+                    .is_none_or(|(prev, _)| prev != &next_detail.0);
+                if text_changed {
+                    self.detail_text = Some(next_detail);
+                    self.detail_rows = None;
+                    self.detail_generation = self.detail_generation.wrapping_add(1);
+                }
+            } else {
+                self.close_detail();
+            }
+        }
+
+        self.reconcile_selection(prev_handle.as_deref(), prev_task.as_deref());
+    }
+
     pub(crate) fn set_target(
         &mut self,
         repo_id: Option<RepoId>,
         repo_name: &str,
         filter_label: &str,
     ) {
-        let changed = self.repo_id != repo_id || self.filter_label != filter_label;
+        let repo_changed = self.repo_id != repo_id;
+        let filter_changed = self.filter_label != filter_label;
         self.repo_id = repo_id;
         self.repo_name = repo_name.to_owned();
         self.filter_label = filter_label.to_owned();
-        if changed {
+        if repo_changed {
+            self.activities.clear();
+        }
+        if repo_changed || filter_changed {
             self.items.clear();
-            self.state.select(None);
+            self.list_scroll = 0;
             self.close_detail();
             self.status = PanelStatus::Loading;
+            self.reconcile_selection(None, None);
         }
     }
 
     pub(crate) fn set_loading(&mut self, repo_name: &str) {
         self.repo_name = repo_name.to_owned();
         self.items.clear();
-        self.state.select(None);
         self.status = PanelStatus::Loading;
+        self.reconcile_selection(
+            self.selected_activity_handle()
+                .map(str::to_owned)
+                .as_deref(),
+            None,
+        );
     }
 
     pub(crate) fn set_no_store(&mut self, repo_name: &str) {
         self.repo_name = repo_name.to_owned();
         self.items.clear();
-        self.state.select(None);
-        self.close_detail();
+        if self.detail.is_some() {
+            self.close_detail();
+        }
         self.status = PanelStatus::NoStore;
+        self.reconcile_selection(
+            self.selected_activity_handle()
+                .map(str::to_owned)
+                .as_deref(),
+            None,
+        );
     }
 
     pub(crate) fn set_error(&mut self, repo_name: &str, message: String) {
         self.repo_name = repo_name.to_owned();
         self.items.clear();
-        self.state.select(None);
         self.status = PanelStatus::Error(message);
+        self.reconcile_selection(
+            self.selected_activity_handle()
+                .map(str::to_owned)
+                .as_deref(),
+            None,
+        );
     }
 
     pub(crate) fn set_data(
@@ -146,42 +206,90 @@ impl TasksPanel {
         repo_name: &str,
         filter_label: &str,
     ) {
-        let selected_id = self.selected_id().map(str::to_owned);
+        let prev_handle = self.selected_activity_handle().map(str::to_owned);
+        let prev_task = self.selected_id().map(str::to_owned);
         self.provider_name = provider.to_owned();
         self.repo_name = repo_name.to_owned();
         self.filter_label = filter_label.to_owned();
         self.items = items;
         self.status = PanelStatus::Ready;
-        if self.items.is_empty() {
-            self.state.select(None);
-        } else if let Some(id) = selected_id
+        self.reconcile_selection(prev_handle.as_deref(), prev_task.as_deref());
+    }
+
+    fn reconcile_selection(&mut self, prev_handle: Option<&str>, prev_task_id: Option<&str>) {
+        if let Some(handle) = prev_handle
+            && let Some(pos) = self.activities.iter().position(|a| a.handle == handle)
+        {
+            self.selected_entry = Some(PanelEntry::Activity(pos));
+            return;
+        }
+        if let Some(id) = prev_task_id
             && let Some(pos) = self.items.iter().position(|item| item.id == id)
         {
-            self.state.select(Some(pos));
-        } else {
-            let clamped = self
-                .state
-                .selected()
-                .map(|idx| idx.min(self.items.len() - 1))
-                .unwrap_or(0);
-            self.state.select(Some(clamped));
+            self.selected_entry = Some(PanelEntry::Task(pos));
+            return;
+        }
+        match self.selected_entry {
+            Some(PanelEntry::Activity(idx)) if idx < self.activities.len() => {}
+            Some(PanelEntry::Task(idx)) if idx < self.items.len() => {}
+            _ => {
+                if !self.activities.is_empty() {
+                    self.selected_entry = Some(PanelEntry::Activity(0));
+                } else if !self.items.is_empty() {
+                    self.selected_entry = Some(PanelEntry::Task(0));
+                } else {
+                    self.selected_entry = None;
+                }
+            }
         }
     }
 
+    pub(crate) fn selected_activity(&self) -> Option<&LiveActivity> {
+        match self.selected_entry {
+            Some(PanelEntry::Activity(idx)) => self.activities.get(idx),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn selected_activity_handle(&self) -> Option<&str> {
+        self.selected_activity().map(|a| a.handle.as_str())
+    }
+
     pub(crate) fn selected_item(&self) -> Option<&TaskItem> {
-        self.state.selected().and_then(|idx| self.items.get(idx))
+        match self.selected_entry {
+            Some(PanelEntry::Task(idx)) => self.items.get(idx),
+            _ => None,
+        }
     }
 
     pub(crate) fn selected_id(&self) -> Option<&str> {
         self.selected_item().map(|item| item.id.as_str())
     }
 
+    /// Text copied by `y`: task ID on a task row, or goal/live line on an
+    /// activity row.
+    pub(crate) fn selected_copy_text(&self) -> Option<String> {
+        if let Some(id) = self.selected_id() {
+            return Some(id.to_owned());
+        }
+        self.selected_activity().map(|act| {
+            act.goal
+                .clone()
+                .or_else(|| act.now_lines.first().cloned())
+                .unwrap_or_else(|| act.app.clone())
+        })
+    }
+
     pub(crate) fn has_detail(&self) -> bool {
-        self.detail.is_some() || self.detail_loading || self.detail_error.is_some()
+        self.detail.is_some()
+            || self.activity_detail_handle.is_some()
+            || self.detail_loading
+            || self.detail_error.is_some()
     }
 
     pub(crate) fn close_detail(&mut self) {
         self.detail = None;
+        self.activity_detail_handle = None;
         self.detail_text = None;
         self.detail_rows = None;
         self.detail_loading = false;
@@ -200,6 +308,7 @@ impl TasksPanel {
             return;
         }
         self.detail_loading = false;
+        self.activity_detail_handle = None;
         match result {
             Ok(detail) => {
                 self.detail_text = Some(format_detail(&detail));
@@ -245,6 +354,22 @@ impl TasksPanel {
     }
 
     fn request_selected_detail(&mut self) -> Option<Action> {
+        if let Some(act) = self.selected_activity().cloned() {
+            if self.activity_detail_handle.as_deref() == Some(act.handle.as_str()) {
+                self.close_detail();
+            } else {
+                self.detail_generation = self.detail_generation.wrapping_add(1);
+                self.detail = None;
+                self.detail_loading = false;
+                self.detail_error = None;
+                self.detail_scroll = 0;
+                self.detail_rows = None;
+                self.detail_text = Some(format_activity_detail(&act));
+                self.activity_detail_handle = Some(act.handle);
+            }
+            return Some(Action::Render);
+        }
+
         let repo_id = self.repo_id.clone()?;
         let id = self.selected_id()?.to_owned();
         if self.detail.as_ref().is_some_and(|d| d.id == id) {
@@ -253,6 +378,7 @@ impl TasksPanel {
         }
         self.detail_generation = self.detail_generation.wrapping_add(1);
         self.detail = None;
+        self.activity_detail_handle = None;
         self.detail_text = None;
         self.detail_rows = None;
         self.detail_error = None;
@@ -265,28 +391,41 @@ impl TasksPanel {
         }))
     }
 
+    fn entry_order(&self) -> Vec<PanelEntry> {
+        let mut order = Vec::with_capacity(self.activities.len() + self.items.len());
+        for idx in 0..self.activities.len() {
+            order.push(PanelEntry::Activity(idx));
+        }
+        for idx in 0..self.items.len() {
+            order.push(PanelEntry::Task(idx));
+        }
+        order
+    }
+
     fn select_next(&mut self) {
-        if self.items.is_empty() {
+        let order = self.entry_order();
+        if order.is_empty() {
             return;
         }
         let next = self
-            .state
-            .selected()
-            .map(|idx| (idx + 1).min(self.items.len() - 1))
+            .selected_entry
+            .and_then(|cur| order.iter().position(|e| *e == cur))
+            .map(|pos| (pos + 1).min(order.len() - 1))
             .unwrap_or(0);
-        self.state.select(Some(next));
+        self.selected_entry = Some(order[next]);
     }
 
     fn select_prev(&mut self) {
-        if self.items.is_empty() {
+        let order = self.entry_order();
+        if order.is_empty() {
             return;
         }
         let prev = self
-            .state
-            .selected()
-            .map(|idx| idx.saturating_sub(1))
+            .selected_entry
+            .and_then(|cur| order.iter().position(|e| *e == cur))
+            .map(|pos| pos.saturating_sub(1))
             .unwrap_or(0);
-        self.state.select(Some(prev));
+        self.selected_entry = Some(order[prev]);
     }
 
     pub(super) fn ensure_detail_rows(&mut self, area: Rect) -> bool {
@@ -390,8 +529,57 @@ impl TasksPanel {
         Line::from(spans)
     }
 
+    fn build_title(&self) -> String {
+        let switch_hint = if self.show_github_switch_hint {
+            " \u{00b7} [=]"
+        } else {
+            ""
+        };
+        let live_count = self.activities.len();
+        if self.repo_name.is_empty() {
+            return if live_count > 0 {
+                format!(" Activity ({live_count} live){switch_hint} ")
+            } else {
+                format!(" Tasks [T]{switch_hint} ")
+            };
+        }
+        let ready = self
+            .items
+            .iter()
+            .filter(|item| item.readiness == TaskReadiness::Ready)
+            .count();
+        let active = self
+            .items
+            .iter()
+            .filter(|item| item.readiness == TaskReadiness::InProgress)
+            .count();
+        let provider = if self.provider_name.is_empty() {
+            String::new()
+        } else {
+            format!("{} \u{00b7} ", self.provider_name)
+        };
+
+        if live_count > 0 && !self.items.is_empty() {
+            format!(
+                " Activity & Tasks ({live_count} live \u{00b7} {provider}{} \u{00b7} {ready}R/{active}W){switch_hint} ",
+                self.filter_label
+            )
+        } else if live_count > 0 {
+            format!(
+                " Activity ({live_count} live \u{00b7} {}){switch_hint} ",
+                self.repo_name
+            )
+        } else {
+            format!(
+                " Tasks ({provider}{} \u{00b7} {ready}R/{active}W){switch_hint} ",
+                self.filter_label
+            )
+        }
+    }
+
     fn draw_list(&mut self, frame: &mut Frame, area: Rect) {
         self.list_area = area;
+        self.visible_row_owners.clear();
         let f = &self.theme.file_list;
         let border_color = if self.focused && !self.has_detail() {
             f.border_focused
@@ -399,44 +587,15 @@ impl TasksPanel {
             f.border_unfocused
         };
 
-        let switch_hint = if self.show_github_switch_hint {
-            " \u{00b7} [=]"
-        } else {
-            ""
-        };
-        let title = if self.repo_name.is_empty() {
-            format!(" Tasks [T]{switch_hint} ")
-        } else {
-            let ready = self
-                .items
-                .iter()
-                .filter(|item| item.readiness == TaskReadiness::Ready)
-                .count();
-            let active = self
-                .items
-                .iter()
-                .filter(|item| item.readiness == TaskReadiness::InProgress)
-                .count();
-            let provider = if self.provider_name.is_empty() {
-                String::new()
-            } else {
-                format!("{} \u{00b7} ", self.provider_name)
-            };
-            format!(
-                " Tasks ({provider}{} \u{00b7} {ready}R/{active}W){switch_hint} ",
-                self.filter_label
-            )
-        };
-
         let block = Block::default()
-            .title(title)
+            .title(self.build_title())
             .borders(Borders::ALL)
             .border_style(Style::default().fg(border_color));
 
-        if self.items.is_empty() {
+        if self.activities.is_empty() && self.items.is_empty() {
             let msg = match &self.status {
                 PanelStatus::Loading => "Loading\u{2026}",
-                PanelStatus::NoStore => "No task store detected (.beads/ or TASKS.md)",
+                PanelStatus::NoStore => "No live sessions or task store (.beads/ or TASKS.md)",
                 PanelStatus::Error(error) => error.as_str(),
                 PanelStatus::Ready => "No matching tasks",
             };
@@ -447,22 +606,82 @@ impl TasksPanel {
             return;
         }
 
-        let (visible_range, mut local_state) = crate::components::list_viewport_window(
-            self.items.len(),
-            block.inner(area),
-            &mut self.state,
-        );
-        let items: Vec<ListItem> = self.items[visible_range]
-            .iter()
-            .map(|item| ListItem::new(self.row_line(item)))
-            .collect();
+        let inner = block.inner(area);
+        let max_width = usize::from(inner.width);
+        let compact_now = self.activities.len() > 1 || inner.height < 8;
 
-        let list = List::new(items).block(block).highlight_style(
-            Style::default()
-                .bg(f.selection_bg)
-                .add_modifier(Modifier::BOLD),
-        );
-        frame.render_stateful_widget(list, area, &mut local_state);
+        let mut rows: Vec<RenderedRow> = Vec::new();
+        for (idx, act) in self.activities.iter().enumerate() {
+            rows.extend(render_activity_rows(
+                idx,
+                act,
+                max_width,
+                compact_now,
+                &self.theme,
+            ));
+        }
+        if !self.activities.is_empty() && !self.items.is_empty() {
+            let sep_len = max_width.saturating_sub(10).min(24);
+            rows.push(RenderedRow {
+                line: Line::from(Span::styled(
+                    format!("\u{2500}\u{2500} Tasks {}", "\u{2500}".repeat(sep_len)),
+                    Style::default().fg(f.border_unfocused),
+                )),
+                owner: None,
+                is_header: false,
+            });
+        }
+        for (idx, item) in self.items.iter().enumerate() {
+            rows.push(RenderedRow {
+                line: self.row_line(item),
+                owner: Some(PanelEntry::Task(idx)),
+                is_header: true,
+            });
+        }
+
+        let height = usize::from(inner.height);
+        if height == 0 {
+            frame.render_widget(block, area);
+            return;
+        }
+
+        // Keep the selected entry's header row inside the viewport.
+        if let Some(selected) = self.selected_entry
+            && let Some(first_row) = rows
+                .iter()
+                .position(|r| r.owner == Some(selected) && r.is_header)
+        {
+            let last_row = rows
+                .iter()
+                .rposition(|r| r.owner == Some(selected))
+                .unwrap_or(first_row);
+            if first_row < self.list_scroll {
+                self.list_scroll = first_row;
+            } else if last_row >= self.list_scroll + height {
+                let desired = last_row + 1 - height;
+                self.list_scroll = desired.min(first_row);
+            }
+        }
+        let max_scroll = rows.len().saturating_sub(height);
+        self.list_scroll = self.list_scroll.min(max_scroll);
+
+        let end = (self.list_scroll + height).min(rows.len());
+        let highlight_style = Style::default()
+            .bg(f.selection_bg)
+            .add_modifier(Modifier::BOLD);
+
+        let mut visible_lines: Vec<Line<'static>> = Vec::with_capacity(end - self.list_scroll);
+        for row in &rows[self.list_scroll..end] {
+            self.visible_row_owners.push(row.owner);
+            let mut line = row.line.clone();
+            if row.is_header && row.owner.is_some() && row.owner == self.selected_entry {
+                line = line.patch_style(highlight_style);
+            }
+            visible_lines.push(line);
+        }
+
+        let paragraph = Paragraph::new(visible_lines).block(block);
+        frame.render_widget(paragraph, area);
     }
 }
 
@@ -524,12 +743,12 @@ impl Component for TasksPanel {
                 if self.list_area.contains(pos) {
                     let inner = scroll_pane::bordered_inner(self.list_area);
                     if inner.contains(pos) {
-                        let idx = usize::from(mouse.row - inner.y) + self.state.offset();
-                        if idx < self.items.len() {
-                            if self.state.selected() == Some(idx) {
+                        let row_idx = usize::from(mouse.row - inner.y);
+                        if let Some(Some(entry)) = self.visible_row_owners.get(row_idx).copied() {
+                            if self.selected_entry == Some(entry) {
                                 return Ok(self.request_selected_detail());
                             }
-                            self.state.select(Some(idx));
+                            self.selected_entry = Some(entry);
                             return Ok(Some(Action::Render));
                         }
                     }

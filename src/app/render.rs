@@ -1,11 +1,24 @@
 use super::*;
 
 impl App {
-    pub(super) fn normalize_panel_borders(&mut self, axis: u16, show_github: bool) {
-        if axis == 0 {
+    pub(super) fn visible_panel_areas(&self) -> Vec<Rect> {
+        let mut areas = Vec::with_capacity(5);
+        areas.push(self.repo_area);
+        areas.push(self.changes_area);
+        if self.github_visible {
+            areas.push(self.github_area);
+        }
+        if self.tasks.visible {
+            areas.push(self.tasks_area);
+        }
+        areas.push(self.graph_area);
+        areas
+    }
+
+    pub(super) fn normalize_panel_borders(&mut self, axis: u16, panels: u16) {
+        if axis == 0 || panels < 2 {
             return;
         }
-        let panels = if show_github { 4 } else { 3 };
         let gap = 3.min(axis / panels);
         let mut previous = 0;
         for index in 0..panels - 1 {
@@ -21,8 +34,9 @@ impl App {
         if axis == 0 {
             return;
         }
-        self.normalize_panel_borders(axis, self.aux_panel_visible());
-        let panels = if self.aux_panel_visible() { 4 } else { 3 };
+        let panels = self.visible_panel_count();
+        self.normalize_panel_borders(axis, panels);
+        let panels = usize::from(panels);
         let index = usize::from(index);
         if index >= panels - 1 {
             return;
@@ -67,13 +81,11 @@ impl App {
         let main_area = outer[0];
         let status_area = outer[1];
 
-        // Three-panel layout (plus an optional 4th GitHub or Tasks panel).
-        // Every border drags to resize in both orientations.
+        // Three-panel base layout plus independent optional GitHub and Tasks
+        // panels (up to 5 panes). Every border drags to resize in both modes.
         self.horizontal_layout = main_area.width >= 100;
-        let active_aux = self.active_aux_panel();
-        let show_aux = active_aux.is_some();
-        self.github_visible = active_aux == Some(AuxPanel::GitHub);
-        self.tasks.visible = active_aux == Some(AuxPanel::Tasks);
+        self.github_visible = self.wants_github_panel();
+        self.tasks.visible = self.wants_tasks_panel();
         // Never leave focus on a panel that isn't drawn this frame.
         if (!self.github_visible && self.focus == FocusPanel::GitHub)
             || (!self.tasks.visible && self.focus == FocusPanel::Tasks)
@@ -81,76 +93,57 @@ impl App {
             self.focus = FocusPanel::Graph;
         }
 
+        let panels = self.visible_panel_count();
         let axis = if self.horizontal_layout {
             main_area.width
         } else {
             main_area.height
         };
-        self.normalize_panel_borders(axis, show_aux);
+        self.normalize_panel_borders(axis, panels);
 
-        // Panel order: Repos | Changes | [Tasks / GitHub] | Git Graph (always last).
-        let (repo_area, changes_area, graph_area, github_area) = if self.horizontal_layout {
-            let w = main_area.width as f64;
-            let c1 = (self.border_frac[0] * w).round() as u16;
-            let c2 = ((self.border_frac[1] - self.border_frac[0]) * w).round() as u16;
-            if show_aux {
-                // Aux panel (Tasks or GitHub) sits in slot 3; Git Graph stays last
-                // and takes the remainder so dragging border 2 resizes them together.
-                let c3 = ((self.border_frac[2] - self.border_frac[1]) * w).round() as u16;
-                let chunks = Layout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints([
-                        Constraint::Length(c1),
-                        Constraint::Length(c2),
-                        Constraint::Length(c3),
-                        Constraint::Min(8),
-                    ])
-                    .split(main_area);
-                (chunks[0], chunks[1], chunks[3], chunks[2])
+        // Panel order: Repos | Changes | [GitHub] | [Tasks] | Git Graph (always last).
+        let axis_f = f64::from(axis);
+        let mut constraints = Vec::with_capacity(usize::from(panels));
+        let mut prev_frac = 0.0;
+        for &frac in self.border_frac.iter().take(usize::from(panels - 1)) {
+            let size = ((frac - prev_frac) * axis_f).round().max(0.0) as u16;
+            constraints.push(Constraint::Length(size));
+            prev_frac = frac;
+        }
+        constraints.push(Constraint::Min(if self.horizontal_layout { 8 } else { 3 }));
+        let chunks = Layout::default()
+            .direction(if self.horizontal_layout {
+                Direction::Horizontal
             } else {
-                let chunks = Layout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints([
-                        Constraint::Length(c1),
-                        Constraint::Length(c2),
-                        Constraint::Min(8),
-                    ])
-                    .split(main_area);
-                (chunks[0], chunks[1], chunks[2], Rect::default())
-            }
+                Direction::Vertical
+            })
+            .constraints(constraints)
+            .split(main_area);
+
+        let repo_area = chunks[0];
+        let changes_area = chunks[1];
+        let mut next = 2;
+        let github_area = if self.github_visible {
+            let rect = chunks[next];
+            next += 1;
+            rect
         } else {
-            let h = main_area.height as f64;
-            let r1 = (self.border_frac[0] * h).round() as u16;
-            let r2 = ((self.border_frac[1] - self.border_frac[0]) * h).round() as u16;
-            if show_aux {
-                let r3 = ((self.border_frac[2] - self.border_frac[1]) * h).round() as u16;
-                let chunks = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([
-                        Constraint::Length(r1),
-                        Constraint::Length(r2),
-                        Constraint::Length(r3),
-                        Constraint::Min(3),
-                    ])
-                    .split(main_area);
-                (chunks[0], chunks[1], chunks[3], chunks[2])
-            } else {
-                let chunks = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([
-                        Constraint::Length(r1),
-                        Constraint::Length(r2),
-                        Constraint::Min(3),
-                    ])
-                    .split(main_area);
-                (chunks[0], chunks[1], chunks[2], Rect::default())
-            }
+            Rect::default()
         };
+        let tasks_area = if self.tasks.visible {
+            let rect = chunks[next];
+            next += 1;
+            rect
+        } else {
+            Rect::default()
+        };
+        let graph_area = chunks[next];
 
         self.repo_area = repo_area;
         self.changes_area = changes_area;
         self.graph_area = graph_area;
         self.github_area = github_area;
+        self.tasks_area = tasks_area;
         self.status_area = status_area;
 
         self.repo_list.focused = self.focus == FocusPanel::Repos;
@@ -172,45 +165,28 @@ impl App {
         self.repo_list.pr_worktree_highlight = self.workflow.highlighted_worktree();
         self.repo_list.draw(frame, repo_area)?;
         self.file_list.draw(frame, changes_area)?;
-        match active_aux {
-            Some(AuxPanel::GitHub) => self.github_panel.draw(frame, github_area)?,
-            Some(AuxPanel::Tasks) => self.tasks.panel.draw(frame, github_area)?,
-            None => {}
+        if self.github_visible {
+            self.github_panel.draw(frame, github_area)?;
+        }
+        if self.tasks.visible {
+            self.tasks
+                .panel
+                .set_github_switch_hint(!self.github_visible && self.has_github_panel_hint());
+            self.tasks.panel.draw(frame, tasks_area)?;
         }
         self.git_graph.draw(frame, graph_area)?;
 
         // Paint thick seam borders in horizontal mode to signal "draggable".
-        // Vertical mode doesn't need this — the full-width horizontal borders
+        // Vertical mode doesn't need this: the full-width horizontal borders
         // are already easy grab targets, and painting over them destroys titles.
         if self.horizontal_layout {
             use ratatui::style::Style;
 
             let buf = frame.buffer_mut();
-            let third_x = if show_aux {
-                github_area.x
-            } else {
-                graph_area.x
-            };
-            let mut seams = vec![
-                (
-                    self.dragging_border == Some(0),
-                    repo_area.x + repo_area.width.saturating_sub(1),
-                    changes_area.x,
-                ),
-                (
-                    self.dragging_border == Some(1),
-                    changes_area.x + changes_area.width.saturating_sub(1),
-                    third_x,
-                ),
-            ];
-            if show_aux {
-                seams.push((
-                    self.dragging_border == Some(2),
-                    github_area.x + github_area.width.saturating_sub(1),
-                    graph_area.x,
-                ));
-            }
-            for (dragging, x_a, x_b) in seams {
+            for (idx, pair) in chunks.windows(2).enumerate() {
+                let dragging = self.dragging_border == Some(idx as u8);
+                let x_a = pair[0].x + pair[0].width.saturating_sub(1);
+                let x_b = pair[1].x;
                 let color = if dragging {
                     self.theme.overlay.border_drag_active
                 } else {
@@ -230,23 +206,11 @@ impl App {
             use ratatui::style::Style;
             let style = Style::default().fg(self.theme.overlay.border_drag_active);
             let buf = frame.buffer_mut();
-            let third_y = if show_aux {
-                github_area.y
-            } else {
-                graph_area.y
-            };
-            let mut seams = vec![
-                (self.dragging_border == Some(0), changes_area.y),
-                (self.dragging_border == Some(1), third_y),
-            ];
-            if show_aux {
-                seams.push((self.dragging_border == Some(2), graph_area.y));
-            }
-            for (dragging, y) in seams {
-                if !dragging {
+            for (idx, pair) in chunks.windows(2).enumerate() {
+                if self.dragging_border != Some(idx as u8) {
                     continue;
                 }
-                // Paint just the border characters (skip first col = title area preserved)
+                let y = pair[1].y;
                 for x in repo_area.x..repo_area.x + repo_area.width {
                     if let Some(cell) = buf.cell_mut(ratatui::layout::Position::new(x, y)) {
                         cell.set_style(style);

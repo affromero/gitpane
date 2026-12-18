@@ -189,3 +189,116 @@ fn keyboard_navigation_filter_and_detail_lifecycle() {
         })) if id == "demo-2" && title == "Wire parser into UI"
     ));
 }
+
+#[test]
+fn renders_live_activity_with_goal_now_lines_ascii_progress_and_detail() {
+    use crate::session::activity::{LiveActivity, ProgressStep, StepState};
+    use crate::session::backends::AgentState;
+
+    let mut panel = TasksPanel::new(Arc::new(Theme::default()));
+    panel.focused = true;
+    panel.set_target(Some(RepoId(PathBuf::from("/repo"))), "gitpane", "active");
+    panel.set_data("beads", sample_items(), "gitpane", "active");
+    panel.set_live_activities(vec![LiveActivity {
+        handle: "block:agent-1".into(),
+        location: "feat/five-pane".into(),
+        app: "antigravity".into(),
+        state: Some(AgentState::Working),
+        state_tag: "working 60%".into(),
+        goal: Some("gp-3aq: 5-pane live activity".into()),
+        now_lines: vec![
+            "Compiling gitpane v0.23.0".into(),
+            "Running 1200 unit tests".into(),
+        ],
+        steps: vec![
+            ProgressStep {
+                state: StepState::Done,
+                label: "PR 357".into(),
+            },
+            ProgressStep {
+                state: StepState::Current,
+                label: "5-pane UI".into(),
+            },
+            ProgressStep {
+                state: StepState::Pending,
+                label: "Demo GIF".into(),
+            },
+        ],
+        recent_tail: vec![
+            "Compiling gitpane v0.23.0".into(),
+            "Running 1200 unit tests".into(),
+        ],
+        cwd: PathBuf::from("/repo"),
+    }]);
+
+    let mut terminal = Terminal::new(TestBackend::new(76, 12)).unwrap();
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let rendered = buffer_text(&terminal);
+    assert!(rendered.contains("Activity & Tasks (1 live"), "{rendered}");
+    assert!(
+        rendered.contains("◐ antigravity [working 60%] · feat/five-pane"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("Goal: gp-3aq: 5-pane live activity"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("Now:  Compiling gitpane v0.23.0"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("Running 1200 unit tests"), "{rendered}");
+    assert!(rendered.contains("✓ PR 357"), "{rendered}");
+    assert!(rendered.contains("◐ 5-pane UI"), "{rendered}");
+    assert!(rendered.contains("── Tasks"), "{rendered}");
+    assert!(
+        rendered.contains("demo-1 Add streaming parser"),
+        "{rendered}"
+    );
+
+    // Existing task selection survives a background live-activity refresh;
+    // pressing `k` moves up to the live activity row, and Enter opens detail.
+    assert_eq!(panel.selected_id(), Some("demo-1"));
+    panel
+        .handle_key_event(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(panel.selected_activity_handle(), Some("block:agent-1"));
+    let open = panel
+        .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(matches!(open, Some(Action::Render)));
+    assert!(panel.has_detail());
+
+    let mut detail_terminal = Terminal::new(TestBackend::new(76, 28)).unwrap();
+    detail_terminal
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let detail_view = buffer_text(&detail_terminal);
+    assert!(
+        detail_view.contains("Goal: gp-3aq: 5-pane live activity"),
+        "{detail_view}"
+    );
+    assert!(detail_view.contains("── Progress ──"), "{detail_view}");
+    assert!(
+        detail_view.contains("[◐] 5-pane UI  <-- NOW"),
+        "{detail_view}"
+    );
+    assert!(detail_view.contains("── Live output ──"), "{detail_view}");
+    assert!(
+        detail_view.contains("Running 1200 unit tests"),
+        "{detail_view}"
+    );
+
+    // Esc closes detail; `j` moves selection from Activity down to the first Task.
+    panel
+        .handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    assert!(!panel.has_detail());
+    panel
+        .handle_key_event(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(panel.selected_activity_handle(), None);
+    assert_eq!(panel.selected_id(), Some("demo-1"));
+}
