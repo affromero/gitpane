@@ -258,6 +258,9 @@ impl App {
                     self.launch_review(path, tui)?;
                 }
             }
+            Action::ReviewInLeaf(ref id) => {
+                self.review_in_leaf(id, tui)?;
+            }
             Action::RunKeybinding(idx) => {
                 if let Some(path) = self.selected_launch_path() {
                     self.launch_keybinding(idx, path, tui)?;
@@ -391,6 +394,12 @@ impl App {
                 // Lives here (not handle_action_rest) because launch_open needs
                 // the Tui to suspend/restore for an inline editor.
                 self.open_file_external(id, path, tui)?;
+            }
+            Action::PreviewInLeaf(ref id, ref path) => {
+                self.preview_file_in_leaf(id, path, tui)?;
+            }
+            Action::DiffImageInRexStage(ref id, ref path) => {
+                self.diff_image_in_rexstage(id, path);
             }
             Action::OpenMergeTool(ref id, ref path) => {
                 self.open_merge_tool(id, path, tui)?;

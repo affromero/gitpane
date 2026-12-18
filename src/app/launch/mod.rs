@@ -1,5 +1,6 @@
 use super::*;
 
+pub(crate) mod preview;
 mod session;
 
 impl App {

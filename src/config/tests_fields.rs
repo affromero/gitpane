@@ -442,18 +442,28 @@ fn test_goto_config_parse_overrides_default() {
 fn test_session_config_defaults_and_override() {
     let default_cfg: Config = toml::from_str("").unwrap();
     assert_eq!(default_cfg.session.backend, "auto");
-    assert!(!default_cfg.session.emit_osc7501);
+    assert!(default_cfg.session.emit_osc7501);
 
-    let custom: Config = toml::from_str(
+    let partial: Config = toml::from_str(
         r#"
         [session]
         backend = "tmux"
-        emit_osc7501 = true
         "#,
     )
     .unwrap();
-    assert_eq!(custom.session.backend, "tmux");
-    assert!(custom.session.emit_osc7501);
+    assert_eq!(partial.session.backend, "tmux");
+    assert!(partial.session.emit_osc7501);
+
+    let opted_out: Config = toml::from_str(
+        r#"
+        [session]
+        backend = "tmux"
+        emit_osc7501 = false
+        "#,
+    )
+    .unwrap();
+    assert_eq!(opted_out.session.backend, "tmux");
+    assert!(!opted_out.session.emit_osc7501);
 }
 
 #[test]

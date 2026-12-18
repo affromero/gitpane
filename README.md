@@ -512,7 +512,7 @@ provider = "auto"        # "auto" | "beads" | "markdown" | "github" | "custom" |
 [session]
 # backend = "auto"         # Override multiplexer detection ("tmux", "rex", "orca", "herdr-app",
                            # "herdr-core", "herdr", "cmux", "zellij", "wezterm", "kitty", "none")
-# emit_osc7501 = false     # Opt in to emit OSC 7501 status for git operations and unfocused errors
+# emit_osc7501 = true      # Emit OSC 7501 status for git operations and unfocused errors (set false to opt out)
 
 [open]
 # Command run by `o` to open the selected repo/worktree. `{path}` is replaced
@@ -604,7 +604,7 @@ Multiplexers that expose structured OSC 7501 program status (Rex and Orca) upgra
 
 When multiple panes point into the same repository or worktree, the highest-priority state wins (`▲` > `✕` > `◐` > `✓` > `◉`). Press `A` to jump directly to the next repository or worktree whose agent needs attention (`▲`, `✕`, or `✓`), expanding collapsed worktrees automatically when needed.
 
-Set `[session] emit_osc7501 = true` if you want gitpane itself to emit OSC 7501 status sequences (`working` during Git operations, `error` on unfocused failures, `idle` once finished or refocused) so Rex or Orca can show gitpane's status in their own UI.
+Gitpane emits OSC 7501 status sequences by default (`working` during Git operations, `error` on unfocused failures, `idle` once finished or refocused) so Rex or Orca can show gitpane's status in their own UI. Set `[session] emit_osc7501 = false` to opt out.
 
 #### Rex (`rex`)
 
@@ -729,6 +729,9 @@ The command runs via `sh -c` in the target directory, so pipes work. `{base}` an
 | [difftastic](https://github.com/Wilfred/difftastic) (`difft`) | Structural diff, shows logic changes not whitespace noise |
 | [diffnav](https://github.com/dlvhdr/diffnav) | delta plus a GitHub style file tree |
 | [hunk](https://github.com/modem-dev/hunk) | Review first viewer built for agentic coders |
+| [Leaf](https://github.com/DeepanshuMishraa/leaf) | Rich terminal reader/diff viewer (images, SVGs, CSVs, PDFs, Markdown with LaTeX/Mermaid, 3D meshes, inline agent comments) |
+
+When `leaf` or `rexstage` is installed on `PATH`, Gitpane automatically adds optional right-click actions without replacing the built-in inline diff: **Review in Leaf** on repos and worktrees (`leaf diff --base {base}`), **Preview in Leaf** on changed files (`leaf open`, or `leaf browser --webkit` for local HTML on macOS), and **Diff image (RexStage)** on tracked modified image files (extracts `HEAD:<file>` and launches `rexstage diff`).
 
 **Outside tmux** the review runs *inline*: gitpane suspends, runs the viewer in your terminal (e.g. `git diff` through its pager), and restores when you quit it. Force this anywhere with `placement = "inline"`. (Only the no-command tmux-pane case still needs tmux.)
 

@@ -1,10 +1,10 @@
-//! Opt-in OSC 7501 Program Status Protocol emission (`[session] emit_osc7501`).
+//! Opt-out OSC 7501 Program Status Protocol emission (`[session] emit_osc7501`).
 //!
 //! Wire grammar (Program Status Protocol v1):
 //! `ESC ] 7501 ; state=<state>:app=gitpane[:msg=<base64>] ESC \`
 //!
 //! Values are strictly sanitized before base64 encoding, and nothing is written
-//! unless emission is explicitly opted in AND stdout is a TTY.
+//! when emission is disabled or stdout is not a TTY.
 
 use std::io::{IsTerminal, Write};
 
@@ -61,7 +61,7 @@ pub(crate) fn format_sequence(state: AgentState, message: Option<&str>) -> Strin
     }
 }
 
-/// Emit an OSC 7501 status sequence to stdout when opted in and stdout is a TTY.
+/// Emit an OSC 7501 status sequence to stdout when enabled and stdout is a TTY.
 pub(crate) fn emit(enabled: bool, state: AgentState, message: Option<&str>) {
     if !enabled || !std::io::stdout().is_terminal() {
         return;

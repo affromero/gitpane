@@ -134,8 +134,8 @@ provider = "auto"
 
 # Emit OSC 7501 program-status sequences from gitpane itself so agent-aware
 # multiplexers (Rex, Orca) show when gitpane is busy or reports an error while
-# unfocused. Opt-in (default: false).
-# emit_osc7501 = false
+# unfocused. Enabled by default (set false to opt out).
+# emit_osc7501 = true
 
 [open]
 # Command run by `o` to open the selected repo/worktree. `{path}` is its dir.

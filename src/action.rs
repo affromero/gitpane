@@ -171,8 +171,14 @@ pub(crate) enum Action {
         is_submodule: bool,
         conflicted: bool,
     },
+    /// Review the selected repo/worktree diff in Leaf (`leaf diff --base`).
+    ReviewInLeaf(RepoId),
     /// Open a file in the configured `[open]` command, or the OS default app.
     OpenFile(RepoId, std::path::PathBuf),
+    /// Preview a changed file in Leaf (`leaf open` / `leaf browser --webkit`).
+    PreviewInLeaf(RepoId, std::path::PathBuf),
+    /// Diff a tracked modified image against `HEAD` in RexStage.
+    DiffImageInRexStage(RepoId, std::path::PathBuf),
     OpenMergeTool(RepoId, std::path::PathBuf),
     /// Reveal a file in the OS file manager (Finder on macOS).
     RevealFile(RepoId, std::path::PathBuf),
@@ -408,6 +414,8 @@ impl Action {
         matches!(
             self,
             Self::OpenFile(..)
+                | Self::PreviewInLeaf(..)
+                | Self::DiffImageInRexStage(..)
                 | Self::OpenMergeTool(..)
                 | Self::RevealFile(..)
                 | Self::StageFile(..)

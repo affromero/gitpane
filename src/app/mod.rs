@@ -43,7 +43,7 @@ mod fetch_diagnostics;
 mod github;
 mod guards;
 mod input;
-mod launch;
+pub(crate) mod launch;
 mod render;
 mod repo_admin;
 mod rex_selection;
@@ -229,7 +229,7 @@ pub(crate) struct App {
     power: PowerState,
     /// A `ReposRootChanged` arrived while deep asleep; replay it on wake.
     discovery_deferred: bool,
-    /// Tracks terminal window focus (`FocusGained` / `FocusLost`) for opt-in
+    /// Tracks terminal window focus (`FocusGained` / `FocusLost`) for
     /// OSC 7501 error badges.
     window_focused: bool,
     /// True after emitting an unfocused OSC 7501 `error` badge until cleared.

@@ -355,9 +355,9 @@ pub(crate) struct SessionConfig {
     #[serde(default = "default_session_backend")]
     pub backend: String,
     /// Emit OSC 7501 program status escape sequences while explicit git
-    /// operations (`push`, `pull`, `rebase`, `commit`, worktree ops) run.
-    /// Opt-in so a passive dashboard never spams multiplexer attention inboxes.
-    #[serde(default)]
+    /// operations (`push`, `pull`, `rebase`, `commit`, worktree ops) run or an
+    /// unfocused error occurs. Enabled by default (opt out with `false`).
+    #[serde(default = "default_emit_osc7501")]
     pub emit_osc7501: bool,
 }
 

@@ -263,11 +263,15 @@ pub(super) fn default_session_backend() -> String {
     "auto".to_string()
 }
 
+pub(super) fn default_emit_osc7501() -> bool {
+    true
+}
+
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
             backend: default_session_backend(),
-            emit_osc7501: false,
+            emit_osc7501: default_emit_osc7501(),
         }
     }
 }
