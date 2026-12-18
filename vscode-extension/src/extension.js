@@ -9,6 +9,7 @@ const { GraphProvider } = require('./graph-provider');
 const { ComparisonPanels } = require('./comparison-panels');
 const { BranchReviewProvider } = require('./branch-review-provider');
 const { GithubProvider } = require('./github-provider');
+const { PrInbox } = require('./pr-inbox');
 const { SubmoduleProvider } = require('./submodule-provider');
 const { SessionProvider } = require('./session-provider');
 const { sessionSnapshotFields } = require('./session-liveness');
@@ -247,6 +248,7 @@ class GitpaneViewProvider {
         ? { expandWorktrees: this.worktreeExpansion ?? this.worktreeDisplay.value } : {}),
       launcherKeys: this.worktreeDisplay?.launcherKeys || [],
       reviewConfigured: this.worktreeDisplay?.reviewConfigured === true,
+      inboxEnabled: this.prInbox?.enabled === true,
       ...(this.theme?.value ? { theme: this.theme.payload() } : {}),
       ...(this.theme && !this.theme.value ? { themeClear: true } : {}),
       emptyMessage: children.find(node => node.type === 'info')?.message,
@@ -802,6 +804,7 @@ async function activate(context) {
     const repo = provider.currentRepository(id);
     if (repo && guard()) sidebarGraph.open(repo, () => guard() && !!provider.currentRepository(id));
   });
+  const prInbox = new PrInbox({ vscode, tree, backend, provider, worktreeDisplay, workspaceViews });
   provider.openWorktreeGraph = openWorktreeGraph;
   provider.openLauncherShortcut = (repo, guard, selector) => launchers.open(repo, guard, selector);
   provider.actions = new SidebarActions({ vscode, mutations,
@@ -898,15 +901,15 @@ async function activate(context) {
       if (refreshed.includes(sidebarGraph.repoKey)) await sidebarGraph.pollRevision();
     },
     refresh: () => provider.refresh() });
-  const settings = new ViewSettings(vscode, context, tree, provider, [graph, sidebarGraph, comparisons]);
-  context.subscriptions.push(settings, backend, theme, worktreeDisplay, themePicker, tree, provider, links, graph, comparisons, workspaceViews, review, github, sessions, terminals, launchers, submodules, pins, hidden, workspaceRepositories, mutations,
+  const settings = new ViewSettings(vscode, context, tree, provider, [graph, sidebarGraph, comparisons], prInbox);
+  context.subscriptions.push(settings, backend, theme, worktreeDisplay, themePicker, tree, provider, links, graph, comparisons, workspaceViews, review, github, prInbox, sessions, terminals, launchers, submodules, pins, hidden, workspaceRepositories, mutations,
     vscode.window.registerWebviewViewProvider('gitpane.repositories', provider),
     vscode.window.registerWebviewViewProvider('gitpane.changes', { resolveWebviewView: view => workspaceViews.resolveChangesView(view) }),
     vscode.window.registerWebviewViewProvider('gitpane.commitGraph', { resolveWebviewView: view => workspaceViews.resolveGraphView(view) }),
     vscode.workspace.registerTextDocumentContentProvider('gitpane-empty', { provideTextDocumentContent: () => '' }),
     vscode.workspace.registerTextDocumentContentProvider('gitpane-link', links),
     vscode.workspace.registerFileSystemProvider('gitpane-blob', links, { isReadonly: true, isCaseSensitive: true }),
-    vscode.commands.registerCommand('gitpane.refresh', () => provider.refresh(true)),
+    vscode.commands.registerCommand('gitpane.refresh', () => { prInbox.refreshNow(); return provider.refresh(true); }),
     vscode.commands.registerCommand('gitpane.pickTheme', () => themePicker.open()),
     vscode.commands.registerCommand('gitpane.fetchWorkspace', () => workspaceFetch.run()),
     vscode.commands.registerCommand('gitpane.addWorkspaceRepository', async () => {

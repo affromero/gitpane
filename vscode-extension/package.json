@@ -26,6 +26,7 @@
     },
     "commands": [
       { "command": "gitpane.refresh", "title": "Gitpane: Refresh", "icon": "$(refresh)" },
+      { "command": "gitpane.openInbox", "title": "Gitpane: Open PR Inbox", "icon": "$(inbox)" },
       { "command": "gitpane.openSettings", "title": "Gitpane: Open Settings", "icon": "$(settings-gear)" },
       { "command": "gitpane.fetchWorkspace", "title": "Gitpane: Fetch Workspace", "icon": "$(cloud-download)" },
       { "command": "gitpane.manageSubmodulePins", "title": "Gitpane: Manage Submodule Pins", "icon": "$(pinned)" },
@@ -39,8 +40,12 @@
     ],
     "menus": {
       "editor/title": [{ "command": "gitpane.openRemainingChange", "when": "gitpane.canOpenRemainingChange", "group": "navigation" }],
-      "commandPalette": [{ "command": "gitpane.openRemainingChange", "when": "gitpane.canOpenRemainingChange" }],
-      "view/title": [{ "command": "gitpane.sort", "when": "view == gitpane.repositories", "group": "navigation" },
+      "commandPalette": [
+        { "command": "gitpane.openRemainingChange", "when": "gitpane.canOpenRemainingChange" },
+        { "command": "gitpane.openInbox", "when": "!gitpane.inboxDisabled" }
+      ],
+      "view/title": [{ "command": "gitpane.openInbox", "when": "view == gitpane.repositories && !gitpane.inboxDisabled", "group": "navigation" },
+        { "command": "gitpane.sort", "when": "view == gitpane.repositories", "group": "navigation" },
         { "command": "gitpane.openSettings", "when": "view == gitpane.repositories", "group": "navigation" },
         { "command": "gitpane.pickTheme", "when": "view == gitpane.repositories", "group": "navigation" },
         { "command": "gitpane.addWorkspaceRepository", "when": "view == gitpane.repositories", "group": "navigation" },
@@ -123,6 +128,21 @@
           "scope": "window",
           "order": 40,
           "description": "Monitor live multiplexer sessions and show their indicators while the Explorer view is visible. Gitpane's native session configuration still applies."
+        },
+        "gitpane.githubInbox": {
+          "type": "string",
+          "enum": ["native", "selected", "local", "global", "off"],
+          "enumDescriptions": [
+            "Use [github] inbox (and enabled) from Gitpane's configuration.",
+            "Show pull requests for the currently selected repository only.",
+            "Show pull requests across all repositories in this workspace.",
+            "Show pull requests across all of GitHub.",
+            "Disable the PR inbox, toolbar action, and review count badge."
+          ],
+          "default": "native",
+          "scope": "window",
+          "order": 45,
+          "description": "Scope of the PR inbox and review-request badge. Set to off to opt out."
         },
         "gitpane.graph.firstParent": {
           "type": "boolean",
