@@ -2,10 +2,20 @@
 
 All notable changes to gitpane are documented here.
 
-## [Unreleased]
+## [0.23.0] - 2026-12-17
 
 ### Added
-- Add a pluggable `TaskProvider` layer with four built-in backends (**Beads** `.beads/` via `bd`, zero-dependency **Markdown** `TASKS.md` / `.tasks/TASKS.md`, **GitHub Issues** via `gh`, and a **Custom JSON** command adapter via `[tasks]`), a TUI Tasks panel (`T`) sharing the 4th panel slot with GitHub (`=`), provider-neutral local Git config worktree bindings (`branch.<name>.gitpaneTask`, with fallback to `gitpaneBead` and branch names), compact worktree task badges, closed-task `A` attention triage, an instant `w` claim-to-worktree-to-agent launchpad with injection-safe `{task_id}`/`{task_title}` env placeholders, `gitpane diagnostic` task reporting, and VS Code bridge/extension parity (`tasks_list`, `tasks_detail`, `task_work_start`, **Tasks** menu, and worktree badges). (closes [#347](https://github.com/affromero/gitpane/issues/347))
+- Add a pluggable `TaskProvider` layer with four built-in backends (**Beads** `.beads/` via `bd`, zero-dependency **Markdown** `TASKS.md` / `.tasks/TASKS.md`, **GitHub Issues** via `gh`, and a **Custom JSON** command adapter via `[tasks]`), a TUI Tasks panel (`T`) sharing the 4th panel slot with GitHub (`=`), provider-neutral local Git config worktree bindings (`branch.<name>.gitpaneTask`, with fallback to `gitpaneBead` and branch names), compact worktree task badges, closed-task `A` attention triage, an instant `w` claim-to-worktree-to-agent launchpad with injection-safe `{task_id}`/`{task_title}` env placeholders, `gitpane diagnostic` task reporting, and VS Code bridge/extension parity (`tasks_list`, `tasks_detail`, `task_work_start`, **Tasks** menu, and worktree badges). ([#354](https://github.com/affromero/gitpane/pull/354), closes [#347](https://github.com/affromero/gitpane/issues/347))
+- Add mouse hover symbol explanations in the bottom status bar (including OSC 7501 agent app and message details), a themed vertically scrollable `?` Symbols and Keybindings overlay, and horizontal scrolling on the bottom status bar via wheel, clickable overflow arrows, and drag. ([#353](https://github.com/affromero/gitpane/pull/353), closes [#350](https://github.com/affromero/gitpane/issues/350))
+- Add configurable PR inbox scoping, live review badge counts, and bridge RPCs (`pr_inbox`, `pr_inbox_count`) with VS Code Explorer parity. ([#352](https://github.com/affromero/gitpane/pull/352), closes [#351](https://github.com/affromero/gitpane/issues/351))
+
+### Fixed
+- Keep visible unfocused gitpane panes awake in Rex and official Herdr desktop so live agent indicators, linked worktrees, and status polling stay current while working in sibling panes, and schedule a resync `PollLocal` when waking directly from `DeepSleep` into `Doze`. ([#349](https://github.com/affromero/gitpane/pull/349), closes [#348](https://github.com/affromero/gitpane/issues/348))
+- Display checked-out branch names (`main`, feature branches, `(no branch)`, or `HEAD`), upstream sync counts (`↑N`/`↓N`), and live session indicators on unpinned submodule rows in the TUI, matching the VS Code extension. ([#344](https://github.com/affromero/gitpane/pull/344), closes [#343](https://github.com/affromero/gitpane/issues/343))
+- Keep the TUI PR inbox review count fresh and scoped to configured repositories rather than tracking stale or unselected repos. ([#352](https://github.com/affromero/gitpane/pull/352), closes [#351](https://github.com/affromero/gitpane/issues/351))
+
+### Changed
+- Update `walkdir` to 3.1.0, `ureq` to 3.6.0, `flate2` to 1.1.11, and `getrandom` to 0.4.4. ([#345](https://github.com/affromero/gitpane/pull/345))
 
 ## [0.22.0] - 2026-12-14
 
