@@ -442,3 +442,21 @@ fn live_rex_ephemeral_server_roundtrip() {
         String::from_utf8_lossy(&focus_out.stderr)
     );
 }
+
+#[test]
+fn parses_rex_process_foreground_name_format_and_blob_read() {
+    let proc_json = br#"{"child":{"pid":100,"name":"zsh","cwd":"/tmp"},"foreground":{"pid":200,"name":"antigravity","cwd":"/repo"}}"#;
+    let info = parse_process(proc_json).unwrap();
+    assert_eq!(info.child_pid, Some(100));
+    assert_eq!(info.cwd, Some(PathBuf::from("/repo")));
+    assert_eq!(info.foreground_name.as_deref(), Some("antigravity"));
+
+    let fmt_json = br#"{"content":"first chunk","id":7,"total":24000}"#;
+    let fmt = parse_format_reply(fmt_json).unwrap();
+    assert_eq!(fmt.content, "first chunk");
+    assert_eq!(fmt.id, Some(7));
+    assert_eq!(fmt.total, Some(24000));
+
+    let blob_json = br#"{"id":7,"data":"tail output\n","total":24000,"eof":true}"#;
+    assert_eq!(parse_blob_read_reply(blob_json).unwrap(), "tail output\n");
+}

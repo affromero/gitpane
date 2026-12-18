@@ -1,3 +1,4 @@
+mod activity;
 #[cfg(test)]
 mod tests;
 
@@ -28,13 +29,6 @@ const TASKS_COOLDOWN: Duration = Duration::from_secs(15);
 /// Selection debounce before spawning `bd`, matching GitHub's 400ms window so
 /// scrolling rapidly through the repo list doesn't spawn processes per row.
 const TASKS_SELECT_DEBOUNCE: Duration = Duration::from_millis(400);
-
-/// Which panel currently owns the optional 4th auxiliary panel slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum AuxPanel {
-    GitHub,
-    Tasks,
-}
 
 #[derive(Default)]
 struct TaskSnapshot {
@@ -138,12 +132,14 @@ impl RepoTasksState {
     }
 }
 
-/// Owns the Tasks panel view, per-repo task cache, and 4th-panel arbitration.
+/// Owns the Tasks panel view, per-repo task cache, live activity probes, and
+/// visibility override.
 pub(in crate::app) struct TasksController {
     pub panel: TasksPanel,
     cache: HashMap<RepoId, RepoTasksState>,
+    activity_probes: HashMap<String, crate::session::activity::PaneActivityProbe>,
+    activity_gen: u64,
     pub forced: Option<bool>,
-    pub preferred_aux: Option<AuxPanel>,
     pub visible: bool,
     select_gen: u64,
     filter: TaskFilter,
@@ -154,8 +150,9 @@ impl TasksController {
         Self {
             panel: TasksPanel::new(theme),
             cache: HashMap::new(),
+            activity_probes: HashMap::new(),
+            activity_gen: 0,
             forced: None,
-            preferred_aux: None,
             visible: false,
             select_gen: 0,
             filter: TaskFilter::Active,
@@ -187,55 +184,23 @@ impl App {
             .unwrap_or(0)
     }
 
-    /// True when the Tasks panel would auto-show or was explicitly forced open.
+    /// True when the Activity & Tasks panel would auto-show (active tasks or
+    /// live running processes/agents) or was explicitly forced open.
     pub(in crate::app) fn wants_tasks_panel(&self) -> bool {
         if !self.config.tasks.enabled {
             return false;
         }
         match self.tasks.forced {
             Some(forced) => forced,
-            None => self.selected_tasks_active_count() > 0,
-        }
-    }
-
-    /// Arbitrate which panel occupies the optional 4th panel slot this frame.
-    pub(in crate::app) fn active_aux_panel(&self) -> Option<AuxPanel> {
-        let wants_tasks = self.wants_tasks_panel();
-        let wants_github = self.wants_github_panel();
-        match self.tasks.preferred_aux {
-            Some(AuxPanel::Tasks) => {
-                if wants_tasks {
-                    Some(AuxPanel::Tasks)
-                } else if wants_github {
-                    Some(AuxPanel::GitHub)
-                } else {
-                    None
-                }
-            }
-            Some(AuxPanel::GitHub) => {
-                if wants_github {
-                    Some(AuxPanel::GitHub)
-                } else if wants_tasks {
-                    Some(AuxPanel::Tasks)
-                } else {
-                    None
-                }
-            }
             None => {
-                if wants_tasks {
-                    Some(AuxPanel::Tasks)
-                } else if wants_github {
-                    Some(AuxPanel::GitHub)
-                } else {
-                    None
-                }
+                self.selected_tasks_active_count() > 0 || self.selected_live_activity_count() > 0
             }
         }
     }
 
-    /// True when either auxiliary panel (GitHub or Tasks) was drawn last frame.
-    pub(in crate::app) fn aux_panel_visible(&self) -> bool {
-        self.github_visible || self.tasks.visible
+    /// Number of panels drawn in the last frame (3, 4, or 5).
+    pub(in crate::app) fn visible_panel_count(&self) -> u16 {
+        3 + u16::from(self.github_visible) + u16::from(self.tasks.visible)
     }
 
     /// Selection changed: reset manual overrides and schedule a debounced fetch.
@@ -244,9 +209,9 @@ impl App {
             return;
         }
         self.tasks.forced = None;
-        self.tasks.preferred_aux = None;
         self.tasks.filter = TaskFilter::Active;
         self.retarget_tasks_panel();
+        self.refresh_live_activity(false);
         self.tasks.select_gen = self.tasks.select_gen.wrapping_add(1);
         let generation = self.tasks.select_gen;
         let tx = self.action_tx.clone();
@@ -256,7 +221,7 @@ impl App {
         });
     }
 
-    /// Manual `T` toggle: show/switch to the Tasks panel, or hide it if active.
+    /// Manual `T` toggle: show or hide the Tasks panel independently of GitHub.
     pub(in crate::app) fn toggle_tasks_panel(&mut self) {
         if !self.config.tasks.enabled {
             self.error_message = Some((
@@ -265,18 +230,16 @@ impl App {
             ));
             return;
         }
-        if self.active_aux_panel() == Some(AuxPanel::Tasks) {
-            self.tasks.preferred_aux = Some(AuxPanel::Tasks);
+        if self.wants_tasks_panel() {
             self.tasks.forced = Some(false);
-            self.github_forced = Some(false);
             if self.focus == FocusPanel::Tasks {
                 self.focus = FocusPanel::Graph;
             }
         } else {
-            self.tasks.preferred_aux = Some(AuxPanel::Tasks);
             self.tasks.forced = Some(true);
             self.request_tasks(true);
             self.refresh_tasks_panel();
+            self.refresh_live_activity(true);
         }
     }
 
@@ -287,6 +250,7 @@ impl App {
         }
         self.request_tasks(true);
         self.refresh_tasks_panel();
+        self.refresh_live_activity(true);
     }
 
     pub(in crate::app) fn prune_tasks_cache(&mut self, removed: &[PathBuf]) {
@@ -387,6 +351,7 @@ impl App {
         self.sync_worktree_task_badges();
         if self.tasks_target().map(|t| t.0) == Some(repo_id) {
             self.refresh_tasks_panel();
+            self.refresh_live_activity(false);
         }
     }
 
@@ -412,6 +377,7 @@ impl App {
                         self.request_tasks_for(id, path, TaskFilter::All, false);
                     }
                     self.refresh_tasks_panel();
+                    self.refresh_live_activity(true);
                 }
             }
             TasksAction::Fetched {
@@ -500,6 +466,13 @@ impl App {
                     self.action_tx.send(Action::RefreshRepo(repo_id))?;
                 }
             },
+            TasksAction::ActivityTailsLoaded {
+                repo_id,
+                generation,
+                probes,
+            } => {
+                self.apply_activity_tails(repo_id, generation, probes);
+            }
         }
         Ok(())
     }
@@ -674,7 +647,7 @@ impl App {
         self.retarget_tasks_panel();
         self.tasks
             .panel
-            .set_github_switch_hint(self.has_github_panel_hint());
+            .set_github_switch_hint(!self.wants_github_panel() && self.has_github_panel_hint());
         let Some((id, _, name)) = self.tasks_target() else {
             return;
         };

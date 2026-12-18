@@ -27,9 +27,18 @@ impl TasksPanel {
         let f = &self.theme.file_list;
         let g = &self.theme.graph;
 
-        let title = match &self.detail {
-            Some(d) => format!(" {}: {} (Esc to close) ", d.id, d.title),
-            None => " Task detail (Esc to close) ".to_string(),
+        let title = if let Some(d) = &self.detail {
+            format!(" {}: {} (Esc to close) ", d.id, d.title)
+        } else if let Some(handle) = &self.activity_detail_handle {
+            let label = self
+                .activities
+                .iter()
+                .find(|a| a.handle == *handle)
+                .map(|a| format!("{} [{}]", a.app, a.state_tag))
+                .unwrap_or_else(|| "Activity".to_owned());
+            format!(" {label} (G jump \u{00b7} Esc close) ")
+        } else {
+            " Task detail (Esc to close) ".to_string()
         };
         let block = Block::default()
             .title(title)

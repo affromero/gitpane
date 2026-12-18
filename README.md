@@ -223,7 +223,7 @@ remote default. To remove the comparison, run
 - **Custom keybindings**: Bind your own keys to shell commands with `[[keybindings]]`, each run against the selected repo/worktree with `{path}` substitution and the same placement options as `[open]`. Extend gitpane with your own verbs without waiting on a feature.
 - **Agent liveness & status**: Marks any repo or worktree with a live multiplexer session across tmux, Rex, Orca, Herdr (desktop, core, legacy), cmux, Zellij, WezTerm, and Kitty. Multiplexers that report OSC 7501 agent status (Rex and Orca) display semantic glyphs (`▲` blocked, `✕` error, `◐` working, `✓` done) instead of the generic `◉` active marker. Press `A` to jump to the next repo or worktree needing attention. Toggle with `[ui] show_liveness`.
 - **Symbol hover, scrollable `?` legend, and status bar scroll**: Hover any glyph in the Repositories panel to see its explanation (including OSC 7501 agent app and status message) across the full bottom bar. Press `?` for a themed, vertically scrollable Symbols & Keybindings overlay, or scroll, click `‹`/`›`, or drag along the bottom status bar to pan through every symbol and shortcut on narrow panes.
-- **Pluggable Tasks & launchpad**: Inspect local or remote tasks via **Beads** (`.beads/`), **Markdown** (`TASKS.md`), **GitHub Issues**, or a **Custom JSON** command in the `T` Tasks panel (sharing the 4th panel slot with GitHub `=`), see compact task badges on bound worktrees, and press `w` to claim a task, create a bound worktree, and launch an agent in one step (with VS Code Explorer parity).
+- **Live Activity & Pluggable Tasks (5th pane)**: Auto-shows an independent `T` **Activity & Tasks** panel alongside GitHub (`=`) for up to 5 panes (`Repos`, `Changes`, `GitHub`, `Activity & Tasks`, `Git Graph`). For live multiplexer agents and processes (Rex, tmux, Orca, and others), it surfaces the final goal (bound task or OSC 7501 status), 1 to 2 live lines of current output, and a compact ASCII progress flow (`✓ done ─▶ ◐ current ─▶ ○ next`, plus a full vertical diagram on `Enter` and direct pane jump with `G`). Below live activity, inspect local or remote tasks via **Beads** (`.beads/`), **Markdown** (`TASKS.md`), **GitHub Issues**, or a **Custom JSON** command, see compact task badges on bound worktrees, and press `w` to claim a task, create a bound worktree, and launch an agent in one step (with VS Code Explorer parity).
 - **Filesystem awareness**: Watches repo roots and Git metadata for commits, checkouts, and new repos. Local polling catches nested worktree file changes without overwhelming Linux inotify.
 - **Commit graph**: Lane based graph with colored box drawing characters, up to 200 commits.
 - **Split diff views**: Click a file to see its diff side by side. Click a commit to see its files, with the diff of the highlighted file alongside them. Panes with more rows than fit carry a scrollbar thumb and a `seen/total` counter (`12/340`, ending at `340/340`), so a long diff never hides how much is left.
@@ -346,9 +346,15 @@ Each pull request row shows its rolled-up CI status: a green `✓` when checks p
 | `c` | Cycle state filter: open → all → closed |
 | `p` | Hide the panel |
 
-### Tasks panel
+### Activity & Tasks panel
 
-Shares the optional 4th panel slot with the GitHub panel. Activates automatically when the selected repo has a local task store (`.beads/` or `TASKS.md` / `.tasks/TASKS.md`, opt-out via `[tasks] enabled = false`), paying zero subprocess cost on repos without one. Press `T` to toggle or switch to Tasks, and `=` to switch to GitHub.
+Opens independently alongside the GitHub panel (`Repos`, `Changes`, `GitHub`, `Activity & Tasks`, `Git Graph`, up to 5 panes in both horizontal and vertical layouts). Activates automatically when the selected repo has either live running multiplexer sessions/agents or a local task store (`.beads/` or `TASKS.md` / `.tasks/TASKS.md`, opt-out via `[tasks] enabled = false`), paying zero task-subprocess cost on repos without a store. Press `T` to toggle Activity & Tasks and `=` to toggle GitHub independently.
+
+For each live agent or process in the selected repo and its worktrees, the Activity section displays:
+- State glyph, app or foreground command, status tag (`working`, `blocked: permission`, `done`, `error`), and worktree/pane label.
+- **Goal**: the bound worktree task title or OSC 7501 title/message.
+- **Now**: 1 to 2 live lines of current output captured from Rex (`format`/`blob_read`) or tmux (`capture-pane`).
+- **Progress diagram**: a compact ASCII flow (`✓ done ─▶ ◐ current ─▶ ○ next`) parsed from live terminal checklist steps or repo tasks. Press `Enter` on a live activity row for a full vertical ASCII progress diagram and recent output tail, or `G` to jump straight to that pane.
 
 | Provider (`[tasks] provider`) | Store / CLI | Auto-detected | Claim (`w`) |
 |-------------------------------|-------------|---------------|-------------|

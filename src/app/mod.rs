@@ -54,8 +54,6 @@ mod tasks;
 mod tests;
 pub(crate) mod workflow;
 
-use tasks::AuxPanel;
-
 use guards::{
     GitOpGuard, MUTATING_GIT_OPS, StatusGuard, WatcherSlot, WorktreeRefreshGuard, emit_osc52_copy,
     first_stderr_line,
@@ -140,8 +138,10 @@ pub(crate) struct App {
     repo_area: Rect,
     changes_area: Rect,
     graph_area: Rect,
-    /// Area of the optional 4th (GitHub) panel; `Rect::default()` when hidden.
+    /// Area of the optional GitHub panel; `Rect::default()` when hidden.
     github_area: Rect,
+    /// Area of the optional Tasks panel; `Rect::default()` when hidden.
+    tasks_area: Rect,
     /// Bottom status bar rect from the last frame (for horizontal scroll / drag).
     status_area: Rect,
     /// Active symbol hover explanation for the bottom status bar.
@@ -167,16 +167,13 @@ pub(crate) struct App {
     /// clipboard empty right after "Copied to clipboard". Lazily created on
     /// first use; reset on error so a stale connection is retried fresh.
     clipboard: Option<arboard::Clipboard>,
-    /// Which border is being dragged: 0 = repos|changes, 1 = changes|graph,
-    /// 2 = graph|github (only when the 4th panel is shown).
+    /// Which border is being dragged: 0..visible_panels-1 in visual order.
     dragging_border: Option<u8>,
     text_selection: selection::TextSelection,
-    /// Fraction of the layout axis for each border (0.0..1.0). Index 0 is the
-    /// repos/changes split, 1 the changes/(aux or graph) split, and 2 the
-    /// aux/graph split (live only when the GitHub or Tasks panel is shown;
-    /// Git Graph is always last). Applies to width in horizontal mode, height
-    /// in vertical mode.
-    border_frac: [f64; 3],
+    /// Fraction of the layout axis for each border (0.0..1.0) in visual order
+    /// (Repos, Changes, optional GitHub, optional Tasks, Graph). Applies to
+    /// width in horizontal mode, height in vertical mode.
+    border_frac: [f64; 4],
     /// True when the layout is horizontal (side-by-side panels)
     horizontal_layout: bool,
     /// Newer version available (set by background update check)
@@ -383,6 +380,7 @@ impl App {
             changes_area: Rect::default(),
             graph_area: Rect::default(),
             github_area: Rect::default(),
+            tasks_area: Rect::default(),
             status_area: Rect::default(),
             hover_hint: None,
             github_cache: HashMap::new(),
@@ -395,7 +393,7 @@ impl App {
             clipboard: None,
             dragging_border: None,
             text_selection: selection::TextSelection::default(),
-            border_frac: [0.25, 0.50, 0.72],
+            border_frac: [0.22, 0.44, 0.63, 0.82],
             horizontal_layout: false,
             update_version: None,
             update_position,

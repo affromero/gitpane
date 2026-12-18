@@ -46,7 +46,7 @@ impl App {
             self.git_graph.text_selection_area(position)
         } else if self.github_visible && self.github_area.contains(position) {
             self.github_panel.text_selection_area(position)
-        } else if self.tasks.visible && self.github_area.contains(position) {
+        } else if self.tasks.visible && self.tasks_area.contains(position) {
             self.tasks.panel.text_selection_area(position)
         } else {
             None
@@ -89,7 +89,7 @@ impl App {
             self.git_graph.handle_mouse_event(mouse)?
         } else if self.github_visible && self.github_area.contains(pos) {
             self.github_panel.handle_mouse_event(mouse)?
-        } else if self.tasks.visible && self.github_area.contains(pos) {
+        } else if self.tasks.visible && self.tasks_area.contains(pos) {
             self.tasks.panel.handle_mouse_event(mouse)?
         } else {
             None

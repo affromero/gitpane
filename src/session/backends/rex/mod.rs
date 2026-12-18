@@ -19,8 +19,9 @@ use crate::session::liveness;
 
 use parse::{
     BlockInfo, MAX_BLOCKS, RexContext, ServerStatus, SessionInspect, build_focus_argv,
-    build_launch_argv, build_placement_choices, parse_process, parse_program_status,
-    parse_server_status, parse_session_inspect, parse_sessions, valid_id,
+    build_launch_argv, build_placement_choices, parse_blob_read_reply, parse_format_reply,
+    parse_process, parse_program_status, parse_server_status, parse_session_inspect,
+    parse_sessions, valid_id,
 };
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -274,6 +275,52 @@ pub(crate) fn pane_sessions() -> Result<Vec<LivePane>, String> {
 /// Best-effort canonicalized live panes for TUI polling.
 pub(crate) fn probe_live_panes() -> Result<Vec<LivePane>, String> {
     Ok(canonicalize_panes_best_effort(pane_sessions()?))
+}
+
+/// Capture the foreground command name and last ~4 KiB of visible plain text
+/// from a single Rex terminal block. Bounded by `PROBE_TIMEOUT` and capped at
+/// 4096 bytes so large scrollback buffers stay instant.
+pub(crate) fn capture_pane_activity(
+    block_id: &str,
+) -> Option<crate::session::activity::PaneActivityProbe> {
+    if !valid_id(block_id) {
+        return None;
+    }
+    let foreground_command = run_rex_checked(&["block", "call", "-b", block_id, "process"])
+        .ok()
+        .and_then(|out| parse_process(&out.stdout).ok())
+        .and_then(|info| info.foreground_name);
+
+    const TAIL_BYTES: u64 = 4096;
+    let format_args =
+        format!(r#"{{"format":"text","trim":true,"unwrap":true,"max_bytes":{TAIL_BYTES}}}"#);
+    let screen_tail = run_rex_checked(&["block", "call", "-b", block_id, "format", &format_args])
+        .ok()
+        .and_then(|out| parse_format_reply(&out.stdout).ok())
+        .map(|reply| {
+            if let (Some(id), Some(total)) = (reply.id, reply.total)
+                && total > TAIL_BYTES
+            {
+                let offset = total.saturating_sub(TAIL_BYTES);
+                let read_args =
+                    format!(r#"{{"id":{id},"offset":{offset},"max_bytes":{TAIL_BYTES}}}"#);
+                if let Ok(blob) =
+                    run_rex_checked(&["block", "call", "-b", block_id, "blob_read", &read_args])
+                    && let Ok(tail) = parse_blob_read_reply(&blob.stdout)
+                {
+                    return tail;
+                }
+            }
+            reply.content
+        });
+
+    if foreground_command.is_none() && screen_tail.is_none() {
+        return None;
+    }
+    Some(crate::session::activity::PaneActivityProbe {
+        foreground_command,
+        screen_tail,
+    })
 }
 
 /// Placement picker choices for TUI `placement = "ask"`.

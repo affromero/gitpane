@@ -319,6 +319,75 @@ fn run_focus_command(
     })
 }
 
+impl Multiplexer {
+    /// Capture the foreground command and recent visible screen text for a
+    /// single live pane when the active backend supports bounded inspection.
+    pub(crate) fn capture_pane_activity(
+        self,
+        handle: &str,
+    ) -> Option<crate::session::activity::PaneActivityProbe> {
+        match self {
+            Self::Rex => rex::capture_pane_activity(handle),
+            Self::Tmux => capture_tmux_pane_activity(handle),
+            _ => None,
+        }
+    }
+
+    /// Handle of the multiplexer pane hosting this gitpane instance, if known,
+    /// so live activity views do not report gitpane itself.
+    pub(crate) fn current_pane_handle(self) -> Option<String> {
+        let var = match self {
+            Self::Rex => "REX_BLOCK",
+            Self::Tmux => "TMUX_PANE",
+            Self::WezTerm => "WEZTERM_PANE",
+            Self::Kitty => "KITTY_WINDOW_ID",
+            Self::Zellij => "ZELLIJ_PANE_ID",
+            Self::Herdr | Self::HerdrCore | Self::HerdrApp => "HERDR_PANE_ID",
+            Self::Orca => "ORCA_PANE_KEY",
+            Self::Cmux => "CMUX_SURFACE_ID",
+            Self::None => return None,
+        };
+        std::env::var(var).ok().filter(|v| !v.trim().is_empty())
+    }
+}
+
+fn capture_tmux_pane_activity(handle: &str) -> Option<crate::session::activity::PaneActivityProbe> {
+    if handle.is_empty() || handle.starts_with('-') {
+        return None;
+    }
+    let timeout = std::time::Duration::from_secs(2);
+    let mut cmd_proc = std::process::Command::new("tmux");
+    cmd_proc.args([
+        "display-message",
+        "-p",
+        "-t",
+        handle,
+        "#{pane_current_command}",
+    ]);
+    let foreground_command = liveness::probe_output(&mut cmd_proc, timeout)
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| {
+            let text = String::from_utf8_lossy(&out.stdout);
+            types::clean_single_line(Some(text.as_ref()), 48)
+        });
+
+    let mut cap = std::process::Command::new("tmux");
+    cap.args(["capture-pane", "-p", "-J", "-t", handle, "-S", "-40"]);
+    let screen_tail = liveness::probe_output(&mut cap, timeout)
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+
+    if foreground_command.is_none() && screen_tail.is_none() {
+        return None;
+    }
+    Some(crate::session::activity::PaneActivityProbe {
+        foreground_command,
+        screen_tail,
+    })
+}
+
 fn first_stderr(stderr: &[u8], fallback: &str) -> String {
     let text = String::from_utf8_lossy(stderr);
     text.lines()

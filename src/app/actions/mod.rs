@@ -412,9 +412,11 @@ impl App {
             Ok(panes) => {
                 self.liveness_error = None;
                 self.repo_list.set_live_panes(panes);
+                self.refresh_live_activity(true);
             }
             Err(error) => {
                 self.repo_list.set_live_panes(Vec::new());
+                self.refresh_live_activity(false);
                 if self.liveness_error.is_none() {
                     let _ = self.action_tx.send(Action::Error(format!(
                         "{} liveness failed: {error}",
