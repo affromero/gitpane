@@ -52,6 +52,13 @@ const errors = [];
 const warnings = [];
 const snapshots = [];
 const children = [];
+const outputLogs = [];
+const recordOutput = chunk => {
+  const text = String(chunk).trimEnd();
+  if (!text) return;
+  outputLogs.push(text);
+  if (outputLogs.length > 200) outputLogs.shift();
+};
 const terminals = [];
 const openedFolders = [];
 let provider;
@@ -132,7 +139,7 @@ async function main() {
       registerTextDocumentContentProvider: (scheme, handler) => { documents.set(scheme, handler); return event(); },
       registerFileSystemProvider: (scheme, handler) => { documents.set(scheme, handler); return event(); },
       fs: { stat: async value => fs.promises.stat(value.fsPath) } },
-    window: { createOutputChannel: () => ({ append() {}, appendLine() {}, dispose() {} }),
+    window: { createOutputChannel: () => ({ append: recordOutput, appendLine: recordOutput, dispose() {} }),
       createTerminal: options => { terminals.push(options); return { show() {}, dispose() {} }; },
       registerWebviewViewProvider: (name, value) => {
         views.set(name, value);
@@ -167,8 +174,13 @@ async function main() {
         // Backend workers must use the same isolated Git diagnostics as fixture commands.
         command[2] = { ...command[2], env: isolatedGitEnv(command[2]?.env || process.env) };
         const child = childProcess.spawn(...command);
-        const closed = new Promise(resolve => child.once('close', resolve));
-        children.push({ child, closed });
+        const entry = { child, args: command[1] || [], exitCode: undefined, signal: undefined, closed: undefined };
+        entry.closed = new Promise(resolve => child.once('close', (code, signal) => {
+          entry.exitCode = code;
+          entry.signal = signal;
+          resolve(code);
+        }));
+        children.push(entry);
         return child;
       } };
       return load.call(this, name, ...args);
@@ -1690,7 +1702,17 @@ async function main() {
   console.log('PASS five submodules stay grouped across overlapping refreshes and active pin validation session');
 }
 
-main().catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; }).finally(async () => {
+main().catch(error => {
+  console.error(error.stack || String(error));
+  if (outputLogs.length) console.error('Recent Gitpane output:\n' + outputLogs.slice(-40).join('\n'));
+  const exited = children.filter(entry => entry.exitCode !== undefined && (entry.exitCode !== 0 || entry.signal));
+  if (exited.length) {
+    console.error('Non-clean child exits:', exited.slice(-10).map(entry => ({
+      args: entry.args, code: entry.exitCode, signal: entry.signal
+    })));
+  }
+  process.exitCode = 1;
+}).finally(async () => {
   for (const disposable of context?.subscriptions || []) disposable.dispose();
   for (const entry of children) {
     let timer;

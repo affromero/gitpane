@@ -31,12 +31,18 @@ async function openPinValidationSession(manager) {
       throw new BridgeError('workspace_changed', 'Submodule pin validation was cancelled.');
     }
     if (manager.pinValidationClient) throw new BridgeError('busy', 'A pinned submodule check is already running.');
-    client = manager.createClient(snapshot.executable, { onStderr: chunk => manager.output?.append(chunk), timeoutMs: 30000 });
+    let failure;
+    client = manager.createClient(snapshot.executable, {
+      onStderr: chunk => manager.output?.append(chunk),
+      onFailure: error => { failure ||= error; },
+      timeoutMs: 30000
+    });
     manager.pinValidationClient = client;
     await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
     const current = () => !closing && !manager.disposed && epoch === manager.validationEpoch && pinEpoch === manager.pinValidationEpoch &&
       client === manager.pinValidationClient && snapshot.generation === manager.generation;
     if (!current()) throw new BridgeError('workspace_changed', 'Submodule pin validation was cancelled.');
+    if (failure) throw failure;
     return {
       close,
       validate: async (root, chain) => {
@@ -47,6 +53,7 @@ async function openPinValidationSession(manager) {
         if (!current() || !manager.isCurrentMutation(snapshot, resolved)) {
           throw new BridgeError('workspace_changed', 'Workspace changed before validating the submodule pin.');
         }
+        if (failure) throw failure;
         let result;
         try { result = await client.validateSubmodulePin(root, chain); }
         catch (error) {
@@ -128,7 +135,12 @@ function validatePointerBatch(manager, repo, identity, snapshots) {
 
 async function openPreviewFetchSession(manager) {
   const snapshot = await manager.mutationSnapshot();
-  const client = manager.createClient(snapshot.executable, { onStderr: chunk => manager.output?.append(chunk), timeoutMs: 45000 });
+  let failure;
+  const client = manager.createClient(snapshot.executable, {
+    onStderr: chunk => manager.output?.append(chunk),
+    onFailure: error => { failure ||= error; },
+    timeoutMs: 45000
+  });
   manager.fetchClients.add(client);
   let closing;
   const close = () => {
@@ -144,6 +156,7 @@ async function openPreviewFetchSession(manager) {
     if (manager.disposed || snapshot.generation !== manager.generation) {
       throw new BridgeError('workspace_changed', 'Workspace changed before checking fetch.');
     }
+    if (failure) throw failure;
     return {
       close,
       preview: async repo => {
@@ -151,6 +164,7 @@ async function openPreviewFetchSession(manager) {
         if (closing || !manager.isCurrentMutation(snapshot, repoPath)) {
           throw new BridgeError('workspace_changed', 'Workspace changed before checking fetch.');
         }
+        if (failure) throw failure;
         const result = await client.previewFetch(repoPath);
         const currentPath = await manager.realpath(repo);
         if (closing || !manager.isCurrentMutation(snapshot, repoPath) || currentPath !== repoPath) {

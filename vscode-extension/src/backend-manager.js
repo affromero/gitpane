@@ -43,6 +43,7 @@ class BackendManager {
     });
     this.extensionPath = context.extensionPath;
     this.client = undefined;
+    this.clientError = undefined;
     this.changesClient = undefined;
     this.changesConfiguration = undefined;
     this.changesEpoch = 0;
@@ -125,9 +126,10 @@ class BackendManager {
     this.roots = undefined;
     this.rootSources = undefined;
     this.rootIdentities = undefined;
-    this.setState('initializing');
+    this.clientError = undefined;
     const configured = this.configure(generation);
     this.configuration = configured;
+    this.setState('initializing');
     configured.catch(error => {
       if (!this.disposed && generation === this.generation) this.setState('error', error);
     });
@@ -194,7 +196,10 @@ class BackendManager {
       const callbacks = {
         onStderr: chunk => this.output?.append(chunk),
         onFailure: error => {
-          if (!this.disposed && this.client === client) this.setState('error', error);
+          if (!this.disposed && this.client === client) {
+            this.clientError = error;
+            this.setState('error', error);
+          }
         }
       };
       const client = this.createClient(executable, callbacks);
@@ -208,6 +213,7 @@ class BackendManager {
       const { roots, sources } = scope;
       const known = sources.map(source => this.workspaceIdentities.get(source)?.token);
       try {
+        this.clientError = undefined;
         const handshake = await client.initialize(roots, known.every(token => token !== undefined) ? known : undefined, sources);
         client.deferredGraphStats = handshake?.capabilities?.deferred_graph_stats === true;
         const result = await client.workspaceRootIdentities();
@@ -218,6 +224,7 @@ class BackendManager {
         }
         const current = await this.workspaceRoots(generation);
         if (this.disposed || generation !== this.generation || client !== this.client) return;
+        if (this.clientError) throw this.clientError;
         if (!sameWorkspaceScope(current, scope)) continue;
         for (let index = 0; index < roots.length; index++) {
           const token = result.roots[index].identity;
@@ -322,7 +329,10 @@ class BackendManager {
         if (generation !== this.generation) continue;
         throw error;
       }
-      if (generation === this.generation) return;
+      if (generation === this.generation) {
+        if (this.clientError) throw this.clientError;
+        return;
+      }
     }
     throw new BridgeError('disposed', 'Gitpane backend has been disposed.');
   }
@@ -335,9 +345,10 @@ class BackendManager {
     const client = isChanges ? await this.getChangesClient(changesEpoch) : this.client;
     const current = () => isChanges ? client === this.changesClient : client === this.client;
     try {
-      if (isChanges && changesEpoch !== this.changesEpoch) {
+      if (isChanges && (changesEpoch !== this.changesEpoch || !current())) {
         throw new BridgeError('workspace_changed', 'Change scan was cancelled.');
       }
+      if (!isChanges && this.clientError) throw this.clientError;
       let result;
       const external = this.externalSelections.get(repo);
       if (external && (isChanges || ['graph', 'graph_revision', 'commit_files', 'repo_identity_validate'].includes(method))) {
@@ -536,6 +547,7 @@ class BackendManager {
       const current = () => epoch === this.validationEpoch && paths.every(value => this.isCurrentMutation(snapshot, value));
       if (!current()) throw new BridgeError('workspace_changed', 'Workspace changed before submodule validation.');
       const client = await this.getValidationClient(epoch);
+      if (!current() || client !== this.validationClient) throw new BridgeError('workspace_changed', 'Workspace changed before submodule validation.');
       const result = await client.validateSubmoduleChain(chain);
       const resolved = await Promise.all(chain.flatMap(link => [link.repo, link.child_repo]).map(value => this.realpath(value)));
       if (!current() || client !== this.validationClient || paths.some((value, index) => value !== resolved[index])) {
@@ -564,7 +576,7 @@ class BackendManager {
         throw new BridgeError('workspace_changed', 'Workspace changed before validating the submodule pin.');
       }
       const client = await this.getValidationClient(epoch);
-      if (epoch !== this.validationEpoch || !this.isCurrentMutation(snapshot, resolved)) throw new BridgeError('workspace_changed', 'Submodule pin validation was cancelled.');
+      if (epoch !== this.validationEpoch || client !== this.validationClient || !this.isCurrentMutation(snapshot, resolved)) throw new BridgeError('workspace_changed', 'Submodule pin validation was cancelled.');
       const result = await client.validateSubmodulePin(root, chain);
       if (epoch !== this.validationEpoch || client !== this.validationClient || !this.isCurrentMutation(snapshot, resolved) ||
         await this.realpath(root) !== resolved || !this.isCurrentMutation(snapshot, resolved)) {

@@ -13,6 +13,8 @@ All notable changes to gitpane are documented here.
 - Keep visible unfocused gitpane panes awake in Rex and official Herdr desktop so live agent indicators, linked worktrees, and status polling stay current while working in sibling panes, and schedule a resync `PollLocal` when waking directly from `DeepSleep` into `Doze`. ([#349](https://github.com/affromero/gitpane/pull/349), closes [#348](https://github.com/affromero/gitpane/issues/348))
 - Display checked-out branch names (`main`, feature branches, `(no branch)`, or `HEAD`), upstream sync counts (`↑N`/`↓N`), and live session indicators on unpinned submodule rows in the TUI, matching the VS Code extension. ([#344](https://github.com/affromero/gitpane/pull/344), closes [#343](https://github.com/affromero/gitpane/issues/343))
 - Keep the TUI PR inbox review count fresh and scoped to configured repositories rather than tracking stale or unselected repos. ([#352](https://github.com/affromero/gitpane/pull/352), closes [#351](https://github.com/affromero/gitpane/issues/351))
+- Restore the last selected repository per Rex pane across TUI restarts. ([#355](https://github.com/affromero/gitpane/pull/355))
+- Eliminate VS Code `BackendManager` reconfiguration and worker-abort lifecycle races that could mark an aborted backend ready or mask transport failures as `not_initialized`. (closes [#356](https://github.com/affromero/gitpane/issues/356))
 
 ### Changed
 - Update `walkdir` to 3.1.0, `ureq` to 3.6.0, `flate2` to 1.1.11, and `getrandom` to 0.4.4. ([#345](https://github.com/affromero/gitpane/pull/345))
