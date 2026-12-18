@@ -13,12 +13,14 @@ use crate::theme::Theme;
 
 mod attention;
 mod hierarchy;
+mod hover;
 mod item;
 mod layout;
 mod render;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use hover::HoverHint;
 use layout::*;
 
 /// Result of `RepoList::sync_paths` — the paths that newly appeared and the

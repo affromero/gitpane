@@ -27,6 +27,8 @@ impl App {
     pub(in crate::app) fn cancel_mouse_gestures(&mut self) {
         self.text_selection.clear();
         self.dragging_border = None;
+        self.hover_hint = None;
+        self.status_bar.cancel_drag();
         self.repo_list.cancel_drag();
         self.file_list.cancel_drag();
         self.git_graph.cancel_drag();

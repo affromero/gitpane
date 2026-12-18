@@ -16,11 +16,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const CHILD_INDENT: &str = "  ";
-const WORKTREE_PREFIX: &str = "  ⎇ ";
-const WORKTREE_MATCH_PREFIX: &str = "› ⎇ ";
+pub(super) const CHILD_INDENT: &str = "  ";
+pub(super) const WORKTREE_PREFIX: &str = "  ⎇ ";
+pub(super) const WORKTREE_MATCH_PREFIX: &str = "› ⎇ ";
 
-fn checkout_indent_nested(nested: bool) -> &'static str {
+pub(super) fn checkout_indent_nested(nested: bool) -> &'static str {
     if nested { CHILD_INDENT } else { "" }
 }
 
@@ -38,7 +38,7 @@ fn truncate_graphemes_to_width(text: &str, max_width: usize) -> String {
     out
 }
 
-fn ellipsize_to_width(text: &str, max_width: usize) -> String {
+pub(super) fn ellipsize_to_width(text: &str, max_width: usize) -> String {
     if max_width == 0 {
         return String::new();
     }
