@@ -222,10 +222,12 @@ remote default. To remove the comparison, run
 - **Open / jump in**: Press `o` (or the `Open` context menu item) to drop into the selected repo or worktree, a new tmux pane at its directory by default, or any `[open]` command you configure (`cursor {path}`, `code {path}`, ...). Turns the overview into a launchpad instead of a dead end.
 - **Custom keybindings**: Bind your own keys to shell commands with `[[keybindings]]`, each run against the selected repo/worktree with `{path}` substitution and the same placement options as `[open]`. Extend gitpane with your own verbs without waiting on a feature.
 - **Agent liveness & status**: Marks any repo or worktree with a live multiplexer session across tmux, Rex, Orca, Herdr (desktop, core, legacy), cmux, Zellij, WezTerm, and Kitty. Multiplexers that report OSC 7501 agent status (Rex and Orca) display semantic glyphs (`▲` blocked, `✕` error, `◐` working, `✓` done) instead of the generic `◉` active marker. Press `A` to jump to the next repo or worktree needing attention. Toggle with `[ui] show_liveness`.
+- **Symbol hover, scrollable `?` legend, and status bar scroll**: Hover any glyph in the Repositories panel to see its explanation (including OSC 7501 agent app and status message) across the full bottom bar. Press `?` for a themed, vertically scrollable Symbols & Keybindings overlay, or scroll, click `‹`/`›`, or drag along the bottom status bar to pan through every symbol and shortcut on narrow panes.
+- **Pluggable Tasks & launchpad**: Inspect local or remote tasks via **Beads** (`.beads/`), **Markdown** (`TASKS.md`), **GitHub Issues**, or a **Custom JSON** command in the `T` Tasks panel (sharing the 4th panel slot with GitHub `=`), see compact task badges on bound worktrees, and press `w` to claim a task, create a bound worktree, and launch an agent in one step (with VS Code Explorer parity).
 - **Filesystem awareness**: Watches repo roots and Git metadata for commits, checkouts, and new repos. Local polling catches nested worktree file changes without overwhelming Linux inotify.
 - **Commit graph**: Lane based graph with colored box drawing characters, up to 200 commits.
 - **Split diff views**: Click a file to see its diff side by side. Click a commit to see its files, with the diff of the highlighted file alongside them. Panes with more rows than fit carry a scrollbar thumb and a `seen/total` counter (`12/340`, ending at `340/340`), so a long diff never hides how much is left.
-- **Full mouse support**: Click to select, drag visible text to copy, right click for context menu, scroll wheel everywhere, and click or drag a scroll indicator to jump through a long pane. Panel borders remain draggable.
+- **Full mouse support**: Click to select, hover symbols for bottom-bar explanations, drag visible text to copy, right click for context menu, scroll wheel everywhere (including horizontal scroll/drag on the bottom status bar), and click or drag a scroll indicator to jump through a long pane. Panel borders remain draggable.
 - **Push / Pull / Rebase**: Right click context menu with git operations that account for ahead and behind state, plus `p`/`P` pull/push shortcuts. A branch with a configured upstream is pulled/pushed bare so git's own config (including renamed upstream branches) decides the destination; without one, gitpane resolves the repo's real remote (`origin` when present, else the workspace's own remote, as in Gerrit/mirror setups) and passes `<remote> <branch>` explicitly.
 - **Commit**: Press `c` in the Repos or Changes panel to write a summary and an optional description, then commit what is staged. Hooks and signing run as they do on the command line, and a rejected commit keeps your message. With nothing staged, gitpane offers to stage everything first.
 - **Add and remove repos**: Press `a` to add any repo with tab completing path input. Press `d` to remove. Press `R` to rescan.
@@ -241,7 +243,7 @@ remote default. To remove the comparison, run
 
 | Key | Action |
 |-----|--------|
-| `?` | Toggle keybindings help overlay |
+| `?` | Toggle scrollable Symbols & Keybindings overlay (`j`/`k`, arrows, PageUp/PageDown, wheel; `Esc`/`q`/`?` or click outside to close) |
 | `Tab` / `Shift+Tab` | Cycle focus between panels |
 | `r` | Refresh all repo statuses |
 | `R` | Rescan directories for repos (clears exclusions) |
@@ -253,7 +255,7 @@ remote default. To remove the comparison, run
 | `p` | Pull the selected repo/worktree |
 | `P` | Push the selected repo/worktree |
 | `=` | Toggle the GitHub panel (issues/PRs) for the selected repo |
-| `T` | Toggle the local Tasks panel (Beads `.beads/`) for the selected repo |
+| `T` | Toggle the Tasks panel (Beads, Markdown, GitHub, or Custom) for the selected repo |
 | `a` | Add a repo (opens path input with tab completion) |
 | `d` | Remove selected repo, or worktree if a worktree row is selected (with confirmation) |
 | `s` | Cycle sort order (A-Z / Z-A / Dirty first) |
@@ -396,11 +398,13 @@ For `provider = "custom"` (Linear, Jira, Taskwarrior, Shortcut, Plane, or intern
 | Action | Effect |
 |--------|--------|
 | Left click | Select item, switch panel focus |
+| Hover repo-list symbol | Show full-width symbol explanation (including agent app/message) in the bottom status bar |
 | Click selected row | Open diff / commit detail |
 | Click / drag a scroll indicator | Jump to that position / scrub through the pane |
+| Scroll / drag / click `‹` `›` on status bar | Pan horizontally through the symbol legend and key hints on narrow panes |
 | Right click (repo list) | Context menu (push, pull, copy path) |
-| Scroll wheel | Navigate lists or scroll diffs |
-| `Menu` | Keyboard context menu — same menu as right-click, for terminals and multiplexers (e.g. herdr) that intercept the gesture |
+| Scroll wheel | Navigate lists, scroll diffs, or scroll the `?` help overlay |
+| `Menu` | Keyboard context menu (same menu as right-click, for terminals and multiplexers such as herdr that intercept right-click) |
 
 ### Path input (`a`)
 
@@ -900,41 +904,51 @@ Then inspect `/tmp/gitpane.log` for any errors during config load or repo scanni
 ```mermaid
 flowchart TD
     subgraph rt["tokio runtime"]
-        tui["Event loop<br/>(tui.rs)"]
-        watcher["notify watcher<br/>(watcher.rs)"]
-        app["Action dispatch<br/>(app/ handle_action)"]
-        git["gix via spawn_blocking<br/>(status · graph · commit_files · fetch)"]
-        session["session/<br/>launcher (tmux/terminal) · liveness"]
+        tui["Event loop & power probe (tui.rs)"]
+        watcher["notify watcher (watcher/)"]
+        app["Action dispatch & workflow (app/)"]
+        git["gix via spawn_blocking (git/: status, graph, diffs, github)"]
+        tasks["TaskProvider layer (tasks/: Beads, Markdown, GitHub, Custom)"]
+        session["Multiplexer registry (session/: tmux, Rex, Orca, Herdr, ...)"]
         subgraph comps["Components"]
-            repolist["RepoList"]
+            repolist["RepoList (+ hover hints)"]
             filelist["FileList (split diff)"]
             gitgraph["GitGraph (drill down)"]
-            overlays["ContextMenu · PathInput<br/>Picker · StatusBar"]
+            fourth["GithubPanel / TasksPanel"]
+            overlays["Overlays & Scrollable StatusBar"]
         end
     end
 
+    bridge["JSON-RPC bridge (bridge/)"]
+    vscode["VS Code Extension"]
     kbd["Keyboard & mouse"]
     fs[("Filesystem")]
     cfg[("config.toml")]
-    ui["Rendered UI"]
+    ui["Rendered TUI"]
 
     kbd -->|crossterm events| tui
     fs -->|change events| watcher
-    cfg -.->|load| app
+    cfg -.->|load & sync| app
     tui -->|Event| app
     watcher -->|Event| app
     app -->|Action| comps
     app <-->|spawn_blocking / results| git
-    app -->|launch & attach| session
+    app <-->|provider queries & bindings| tasks
+    app -->|launch, focus, liveness, visibility| session
     comps -->|draw| ui
+    vscode <-->|stdio JSON-RPC| bridge
+    bridge <--> git
+    bridge <--> tasks
+    bridge <--> session
 ```
 
-- **[ratatui](https://github.com/ratatui/ratatui)** + **[crossterm](https://github.com/crossterm-rs/crossterm)**: TUI rendering with full mouse support.
+- **[ratatui](https://github.com/ratatui/ratatui)** + **[crossterm](https://github.com/crossterm-rs/crossterm)**: TUI rendering with full mouse support (selection, hover hints, scrollbars, and horizontal status-bar panning).
 - **[gix](https://github.com/GitoxideLabs/gitoxide)** (gitoxide): Branch, status, ahead/behind, graph, and commit diffs in pure Rust, with SHA-1 and SHA-256 repositories. Repositories that use reftable, a sparse index, or `core.fsmonitor` read status through the `git` CLI when it is installed and the repository is trusted.
 - **[notify](https://github.com/notify-rs/notify)**: Filesystem watching with configurable debounce.
-- **[tokio](https://github.com/tokio-rs/tokio)**: Async runtime. Git queries run in `spawn_blocking` to keep the UI responsive.
+- **[tokio](https://github.com/tokio-rs/tokio)**: Async runtime. Git, task-provider, and multiplexer queries run off the UI thread (`spawn_blocking`) to keep input responsive.
+- **Shared core + bridge**: The VS Code extension reuses the same `git/`, `tasks/`, and `session/` layers through `bridge/` over stdio JSON-RPC.
 
-Message passing architecture: terminal events → actions → component updates → render. Each component implements a `Component` trait with `draw`, `handle_key_event`, `handle_mouse_event`, and `update`.
+Message passing architecture: terminal and watcher events become `Event`s, `app/` dispatches `Action`s, and components update and render. Each widget implements a `Component` trait with `draw`, `handle_key_event`, `handle_mouse_event`, and `update`.
 
 ## Development
 
@@ -1012,48 +1026,71 @@ Use `--help` to adjust workspace size or the number of runs.
 
 ```
 src/
-├── main.rs              # Entry point, CLI parsing
+├── main.rs              # Entry point, CLI parsing, bridge subcommand
 ├── lib.rs               # Crate and module wiring
 ├── action.rs            # Action enum (message passing)
-├── event.rs             # Terminal event types (incl. paste)
-├── tui.rs               # Terminal setup, event loop
+├── event.rs             # Terminal and watcher event types
+├── tui.rs               # Terminal setup, event loop, visibility/power probes
 ├── repo_id.rs           # Repo identity (path newtype)
-├── watcher.rs           # Filesystem watcher to repo index mapping
-├── diagnostic.rs        # Startup environment diagnostics
-├── update/              # GitHub release check and prebuilt self-updater
+├── diagnostic.rs        # Startup, multiplexer, and task diagnostics
+├── watcher/             # Filesystem watcher and repo/worktree routing
+├── update/              # GitHub release check and SHA-256 prebuilt self-updater
+├── theme/               # Built-in presets and custom TOML theme loader
 ├── app/                 # Main loop and action dispatch, split by concern
-│   ├── mod.rs           # App state, run() event loop, helpers
-│   ├── actions.rs       # handle_action (dispatch, first half)
-│   ├── actions_extra.rs # handle_action_rest (dispatch, second half)
-│   ├── launch.rs        # open/review/goto launching, git op spawning
-│   ├── input.rs         # Key and mouse handling
-│   └── render.rs        # Layout and drawing
-├── config/              # TOML config load/save
+│   ├── mod.rs           # App state, run() event loop, event handlers
+│   ├── actions/         # Action dispatch (handle_action / handle_action_rest)
+│   ├── launch/          # Open, review, goto, and git op spawning
+│   ├── tasks/           # Tasks panel coordination and claim-to-worktree launchpad
+│   ├── workflow/        # PR inbox overlay and worktree pulse highlights
+│   ├── selection/       # Terminal text drag-selection and clipboard copy
+│   ├── fetch_diagnostics/ # F7 fetch diagnostics modal
+│   ├── github.rs        # GitHub issues/PRs panel data loading
+│   ├── input.rs         # Key and mouse routing (incl. hover and help scroll)
+│   └── render.rs        # Responsive layout, panel drawing, scrollable ? help
+├── config/              # TOML config load/save, defaults, cross-pane sync
 │   ├── mod.rs           # Config structs, load/save
 │   ├── defaults.rs      # serde defaults and Default impls
 │   ├── terminal.rs      # Terminal auto-detect table for goto
+│   ├── sync.rs          # Shared repo membership sync across panes
 │   └── load.rs          # Config path resolution
-├── session/             # tmux and terminal session integration
-│   ├── launcher.rs      # Placement planning, tmux/terminal launch
-│   └── liveness.rs      # Live tmux pane detection per repo
+├── session/             # Multi-backend multiplexer integration
+│   ├── backends/        # Registry: tmux, Rex, Orca, Herdr, cmux, Zellij, WezTerm, Kitty + OSC 7501
+│   ├── launcher/        # Backend-neutral placement planning and shell-safe launch
+│   ├── liveness.rs      # Live pane and agent status aggregation per repo
+│   ├── visibility.rs    # tmux, Rex, and Herdr desktop visibility probes
+│   └── env.rs           # Multiplexer auto-detection and nesting disambiguation
+├── tasks/               # Pluggable TaskProvider layer and worktree bindings
+│   ├── beads/           # Beads (.beads/ via bd) provider
+│   ├── markdown.rs      # Zero-dependency TASKS.md provider
+│   ├── github.rs        # GitHub Issues provider (via gh)
+│   ├── custom.rs        # Custom JSON command adapter
+│   └── binding.rs       # Local Git config branch.<name>.gitpaneTask bindings
+├── bridge/              # Stdio JSON-RPC backend powering the VS Code extension
 ├── components/
-│   ├── mod.rs           # Component trait
-│   ├── repo_list/       # Left panel: repos, status, ◉ live marker
-│   ├── file_list/       # Middle panel: changed files + split diff
-│   ├── git_graph/       # Right panel: commit graph and drill down
-│   ├── context_menu.rs  # Right click overlay (grouped by topic)
+│   ├── mod.rs           # Component trait and viewport helpers
+│   ├── repo_list/       # Repos, worktrees, submodules, attention, and hover hit-testing
+│   ├── file_list/       # Changed files + split diff viewer
+│   ├── git_graph/       # Commit graph, search, and commit detail drill-down
+│   ├── github_panel.rs  # Optional 4th panel: GitHub issues and PRs
+│   ├── tasks_panel/     # Optional 4th panel: pluggable Tasks list and detail view
+│   ├── graph_menu/      # Graph context menu and filter picker
+│   ├── scroll_pane/     # Shared scrollable pane with thumb and seen/total counter
+│   ├── commit_box/      # Commit summary/body editor modal
+│   ├── context_menu.rs  # Right-click / Menu overlay
 │   ├── path_input.rs    # Add repo / new worktree input overlay
 │   ├── picker.rs        # Generic selection overlay (placement, session)
 │   ├── confirm_dialog.rs # Confirmation overlay
 │   ├── theme_picker.rs  # Theme selection overlay
-│   └── status_bar.rs    # Bottom bar with keybinding hints
+│   └── status_bar.rs    # Horizontally scrollable bottom bar + full-width hover hints
 └── git/
     ├── mod.rs
     ├── scanner.rs       # Repo discovery via walkdir
     ├── status/          # Branch, files, ahead/behind, submodules, worktrees
-    ├── graph/           # Lane based commit graph builder
-    ├── graph_render.rs  # Box drawing character rendering
-    └── commit_files.rs  # Commit file list and per file diffs
+    ├── graph/           # Lane-based commit graph builder
+    ├── graph_render.rs  # Box-drawing character rendering
+    ├── commit_files/    # Commit file list and per-file diffs
+    ├── github/          # GitHub CLI queries for issues, PRs, and inbox
+    └── process/         # Hook-isolated Git subprocess wrapper with timeouts
 ```
 
 ## Related Projects
