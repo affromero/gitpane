@@ -11,7 +11,11 @@ async function openChangesSession(manager, repo) {
     (!external || (manager.externalSelections.get(repo) === external && external.guard()));
   if (!valid()) throw new BridgeError('workspace_changed', 'Workspace changed before checking the file.');
   if (manager.verifyClients.size >= 4) throw new BridgeError('busy', 'Too many file checks are running. Try again.');
-  const client = manager.createClient(snapshot.executable, { onStderr: chunk => manager.output?.append(chunk) });
+  let failure;
+  const client = manager.createClient(snapshot.executable, {
+    onStderr: chunk => manager.output?.append(chunk),
+    onFailure: error => { failure ||= error; }
+  });
   manager.verifyClients.add(client);
   let closed = false;
   const close = () => {
@@ -28,6 +32,7 @@ async function openChangesSession(manager, repo) {
   };
   const run = async operation => {
     if (!await current()) throw new BridgeError('workspace_changed', 'Workspace changed before checking the file.');
+    if (failure) throw failure;
     let result;
     try { result = await operation(); }
     catch (error) {
@@ -40,6 +45,7 @@ async function openChangesSession(manager, repo) {
   try {
     await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
     if (!await current()) throw new BridgeError('workspace_changed', 'Workspace changed before checking the file.');
+    if (failure) throw failure;
     const externalRead = (method, params) => client.request('external_worktree_read',
       { selection: external.selection, method, params: { repo, ...params } });
     return {
