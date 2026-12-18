@@ -136,6 +136,10 @@ pub(crate) struct App {
     graph_area: Rect,
     /// Area of the optional 4th (GitHub) panel; `Rect::default()` when hidden.
     github_area: Rect,
+    /// Bottom status bar rect from the last frame (for horizontal scroll / drag).
+    status_area: Rect,
+    /// Active symbol hover explanation for the bottom status bar.
+    hover_hint: Option<crate::components::repo_list::HoverHint>,
     /// Cached issue/PR data per repo (see [`github::GithubState`]).
     github_cache: HashMap<RepoId, github::GithubState>,
     /// Manual override for the GitHub panel: `None` auto (show when the repo has
@@ -172,8 +176,11 @@ pub(crate) struct App {
     update_version: Option<String>,
     /// Where to render the update notification
     update_position: UpdatePosition,
-    /// Show the keybindings help overlay
+    /// Show the keybindings and symbols help overlay
     show_help: bool,
+    help_scroll: u16,
+    help_max_scroll: u16,
+    help_area: Rect,
     workflow: workflow::Overlay,
     fetch_diagnostics: Option<fetch_diagnostics::Panel>,
     /// Limits concurrent poll/refresh tasks to avoid CPU spikes
@@ -367,6 +374,8 @@ impl App {
             changes_area: Rect::default(),
             graph_area: Rect::default(),
             github_area: Rect::default(),
+            status_area: Rect::default(),
+            hover_hint: None,
             github_cache: HashMap::new(),
             github_forced: None,
             github_visible: false,
@@ -382,6 +391,9 @@ impl App {
             update_version: None,
             update_position,
             show_help: false,
+            help_scroll: 0,
+            help_max_scroll: 0,
+            help_area: Rect::default(),
             workflow: workflow::Overlay::default(),
             fetch_diagnostics: None,
             poll_semaphore,
@@ -862,6 +874,7 @@ impl App {
                 }
             }
             Event::Resize(w, h) => {
+                self.hover_hint = None;
                 self.action_tx.send(Action::Resize(w, h))?;
             }
             Event::RepoChanged(ref path) => {
@@ -930,6 +943,9 @@ impl App {
             }
             Event::FocusLost => {
                 self.window_focused = false;
+                if self.hover_hint.take().is_some() {
+                    self.action_tx.send(Action::Render)?;
+                }
             }
             Event::Power(state) => {
                 let previous = self.power;

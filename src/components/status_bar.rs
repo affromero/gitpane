@@ -1,7 +1,8 @@
 use color_eyre::Result;
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
@@ -11,7 +12,11 @@ use std::time::Instant;
 
 use crate::app::{FocusPanel, SortOrder};
 use crate::components::Component;
-use crate::theme::{StatusBarTheme, Theme};
+use crate::components::repo_list::HoverHint;
+use crate::theme::{RepoListTheme, StatusBarTheme, Theme};
+
+const STATUS_WHEEL_STEP: u16 = 6;
+const STATUS_ARROW_STEP: u16 = 12;
 
 pub(crate) struct StatusBar {
     started_at: Instant,
@@ -24,6 +29,14 @@ pub(crate) struct StatusBar {
     /// legend on the left is replaced by this hint so key help stays visible
     /// in the most overlooked corner of the screen.
     pub overlay_hint: Option<String>,
+    /// Symbol explanation shown across the status bar while hovering a glyph.
+    pub hover_hint: Option<HoverHint>,
+    scroll_x: u16,
+    max_scroll: u16,
+    content_area: Rect,
+    left_arrow_x: Option<u16>,
+    right_arrow_x: Option<u16>,
+    drag_anchor_x: Option<u16>,
     theme: Arc<Theme>,
 }
 
@@ -37,12 +50,94 @@ impl StatusBar {
             success: None,
             inbox_hint: None,
             overlay_hint: None,
+            hover_hint: None,
+            scroll_x: 0,
+            max_scroll: 0,
+            content_area: Rect::default(),
+            left_arrow_x: None,
+            right_arrow_x: None,
+            drag_anchor_x: None,
             theme,
         }
     }
 
     pub fn set_theme(&mut self, theme: Arc<Theme>) {
         self.theme = theme;
+    }
+
+    #[cfg(test)]
+    pub fn scroll_x(&self) -> u16 {
+        self.scroll_x
+    }
+
+    #[cfg(test)]
+    pub fn max_scroll(&self) -> u16 {
+        self.max_scroll
+    }
+
+    pub fn scroll_left(&mut self, cols: u16) -> bool {
+        let next = self.scroll_x.saturating_sub(cols);
+        let changed = next != self.scroll_x;
+        self.scroll_x = next;
+        changed
+    }
+
+    pub fn scroll_right(&mut self, cols: u16) -> bool {
+        let next = self.scroll_x.saturating_add(cols).min(self.max_scroll);
+        let changed = next != self.scroll_x;
+        self.scroll_x = next;
+        changed
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.drag_anchor_x.is_some()
+    }
+
+    pub fn cancel_drag(&mut self) {
+        self.drag_anchor_x = None;
+    }
+
+    /// Handle mouse scroll, overflow-arrow clicks, and horizontal drag panning
+    /// on the status bar. Returns `true` when the scroll offset changed.
+    pub fn handle_mouse_event(&mut self, mouse: MouseEvent) -> bool {
+        let pos = Position::new(mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollUp => {
+                self.scroll_left(STATUS_WHEEL_STEP)
+            }
+            MouseEventKind::ScrollRight | MouseEventKind::ScrollDown => {
+                self.scroll_right(STATUS_WHEEL_STEP)
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if self.left_arrow_x == Some(mouse.column) {
+                    self.scroll_left(STATUS_ARROW_STEP)
+                } else if self.right_arrow_x == Some(mouse.column) {
+                    self.scroll_right(STATUS_ARROW_STEP)
+                } else if self.content_area.contains(pos) && self.max_scroll > 0 {
+                    self.drag_anchor_x = Some(mouse.column);
+                    false
+                } else {
+                    false
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let Some(prev) = self.drag_anchor_x else {
+                    return false;
+                };
+                self.drag_anchor_x = Some(mouse.column);
+                let delta = i32::from(prev) - i32::from(mouse.column);
+                let next =
+                    (i32::from(self.scroll_x) + delta).clamp(0, i32::from(self.max_scroll)) as u16;
+                let changed = next != self.scroll_x;
+                self.scroll_x = next;
+                changed
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.drag_anchor_x = None;
+                false
+            }
+            _ => false,
+        }
     }
 }
 
@@ -75,8 +170,9 @@ fn toast_line<'a>(
 
 impl Component for StatusBar {
     fn draw(&mut self, frame: &mut Frame, area: Rect) -> Result<()> {
-        let s = &self.theme.status_bar;
-        let r = &self.theme.repo_list;
+        let theme = self.theme.clone();
+        let s = &theme.status_bar;
+        let r = &theme.repo_list;
         let version_text = format!("v{} ", gitpane::VERSION);
         let version_len = version_text.len() as u16;
         let inbox = self.inbox_hint.map(|count| {
@@ -108,6 +204,7 @@ impl Component for StatusBar {
             .right_aligned();
         frame.render_widget(version, version_area);
 
+        self.reset_scroll_geometry();
         if let Some((ref msg, when)) = self.error {
             if when.elapsed().as_secs() < 5 {
                 let error_bar = Paragraph::new(toast_line(
@@ -146,6 +243,27 @@ impl Component for StatusBar {
             }
         }
 
+        // Hover explanation uses the full width of the status bar so symbol
+        // descriptions stay readable even on narrow side panes.
+        if let Some(hint) = &self.hover_hint {
+            let hover_line = Line::from(vec![
+                Span::raw(" "),
+                Span::styled(
+                    hint.glyph.as_str(),
+                    Style::default().fg(hint.color).add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(" "),
+                Span::styled(
+                    hint.description.as_str(),
+                    Style::default().fg(s.legend_text),
+                ),
+            ]);
+            let bar = Paragraph::new(hover_line).style(Style::default().fg(s.bar_default));
+            frame.render_widget(ratatui::widgets::Clear, area);
+            frame.render_widget(bar, area);
+            return Ok(());
+        }
+
         let elapsed = self.started_at.elapsed().as_secs();
 
         let spans: Vec<Span<'_>> = if let Some(hint) = self.overlay_hint.as_deref() {
@@ -164,22 +282,11 @@ impl Component for StatusBar {
                 Span::raw(" Pull  "),
                 key_span("P", s),
                 Span::raw(" Push  "),
+                key_span("?", s),
+                Span::raw(" Help  "),
                 dim_sep(s),
-                Span::styled(" * ", Style::default().fg(r.dirty_marker)),
-                Span::styled("dirty ", Style::default().fg(s.legend_text)),
-                Span::styled("\u{2191}", Style::default().fg(r.ahead)),
-                Span::styled("push ", Style::default().fg(s.legend_text)),
-                Span::styled("\u{2193}", Style::default().fg(r.behind)),
-                Span::styled("pull ", Style::default().fg(s.legend_text)),
-                Span::styled("\u{21e1}", Style::default().fg(r.unpushed_submodule)),
-                Span::styled(" subs unpushed ", Style::default().fg(s.legend_text)),
-                Span::styled("$", Style::default().fg(r.stash)),
-                Span::styled(" stash ", Style::default().fg(s.legend_text)),
-                Span::styled("\u{25c9}", Style::default().fg(r.live)),
-                Span::styled(" live ", Style::default().fg(s.legend_text)),
-                Span::styled("[n]", Style::default().fg(r.file_count)),
-                Span::styled(" files  ", Style::default().fg(s.legend_text)),
             ];
+            v.extend(symbol_legend_spans(r, s));
             v.push(dim_sep(s));
             v.extend(key_hint_spans(s, self.sort_order.label()));
             v
@@ -190,7 +297,7 @@ impl Component for StatusBar {
                 FocusPanel::Graph => "Graph",
                 FocusPanel::GitHub => "GitHub",
             };
-            vec![
+            let mut v = vec![
                 Span::styled(
                     format!(" {} ", focus_label),
                     Style::default()
@@ -203,6 +310,13 @@ impl Component for StatusBar {
                 Span::raw(" Pull  "),
                 key_span("P", s),
                 Span::raw(" Push  "),
+                key_span("?", s),
+                Span::raw(" Help  "),
+                dim_sep(s),
+            ];
+            v.extend(symbol_legend_spans(r, s));
+            v.push(dim_sep(s));
+            v.extend([
                 key_span("Tab", s),
                 Span::raw(" Switch  "),
                 key_span("Enter", s),
@@ -225,19 +339,116 @@ impl Component for StatusBar {
                 Span::raw(format!(" Sort ({})  ", self.sort_order.label())),
                 key_span("w", s),
                 Span::raw(" Worktrees  "),
+                key_span("m", s),
+                Span::raw(" Submodules  "),
                 key_span("S", s),
                 Span::raw(" Stash  "),
                 key_span("t", s),
                 Span::raw(" Theme  "),
                 key_span("q", s),
                 Span::raw(" Quit"),
-            ]
+            ]);
+            v
         };
 
-        let bar = Paragraph::new(Line::from(spans)).style(Style::default().fg(s.bar_default));
-        frame.render_widget(bar, content_area);
+        let line = Line::from(spans);
+        let line_width = line.width() as u16;
+        self.content_area = content_area;
+
+        if line_width <= content_area.width || content_area.width < 3 {
+            self.max_scroll = 0;
+            self.scroll_x = 0;
+            self.left_arrow_x = None;
+            self.right_arrow_x = None;
+            let bar = Paragraph::new(line).style(Style::default().fg(s.bar_default));
+            frame.render_widget(bar, content_area);
+            return Ok(());
+        }
+
+        let max_scroll = line_width.saturating_sub(content_area.width.saturating_sub(1));
+        self.max_scroll = max_scroll;
+        self.scroll_x = self.scroll_x.min(max_scroll);
+
+        let show_left = self.scroll_x > 0;
+        let show_right = self.scroll_x < max_scroll;
+        self.left_arrow_x = show_left.then_some(content_area.x);
+        self.right_arrow_x =
+            show_right.then_some(content_area.x + content_area.width.saturating_sub(1));
+
+        let arrow_style = Style::default()
+            .fg(s.legend_text)
+            .add_modifier(Modifier::BOLD);
+        if show_left {
+            let left_rect = Rect::new(content_area.x, content_area.y, 1, 1);
+            frame.render_widget(
+                Paragraph::new(Span::styled("\u{2039}", arrow_style)),
+                left_rect,
+            );
+        }
+        if show_right {
+            let right_x = content_area.x + content_area.width.saturating_sub(1);
+            let right_rect = Rect::new(right_x, content_area.y, 1, 1);
+            frame.render_widget(
+                Paragraph::new(Span::styled("\u{203a}", arrow_style)),
+                right_rect,
+            );
+        }
+
+        let inner_x = content_area.x + u16::from(show_left);
+        let inner_w = content_area
+            .width
+            .saturating_sub(u16::from(show_left) + u16::from(show_right));
+        let inner_rect = Rect::new(inner_x, content_area.y, inner_w, 1);
+        let bar = Paragraph::new(line)
+            .style(Style::default().fg(s.bar_default))
+            .scroll((0, self.scroll_x));
+        frame.render_widget(bar, inner_rect);
         Ok(())
     }
+}
+
+impl StatusBar {
+    fn reset_scroll_geometry(&mut self) {
+        self.content_area = Rect::default();
+        self.left_arrow_x = None;
+        self.right_arrow_x = None;
+    }
+}
+
+/// Compact symbol legend included in the scrollable status bar so every glyph
+/// can be inspected directly by panning on narrow terminals.
+fn symbol_legend_spans<'a>(r: &'a RepoListTheme, s: &'a StatusBarTheme) -> Vec<Span<'a>> {
+    let label = |text: &'static str| Span::styled(text, Style::default().fg(s.legend_text));
+    vec![
+        Span::styled("*", Style::default().fg(r.dirty_marker)),
+        label(" dirty "),
+        Span::styled("\u{2191}", Style::default().fg(r.ahead)),
+        label("push "),
+        Span::styled("\u{2193}", Style::default().fg(r.behind)),
+        label("pull "),
+        Span::styled("\u{25b2}", Style::default().fg(r.agent_blocked)),
+        label(" blocked "),
+        Span::styled("\u{2715}", Style::default().fg(r.agent_error)),
+        label(" err "),
+        Span::styled("\u{25d0}", Style::default().fg(r.agent_working)),
+        label(" work "),
+        Span::styled("\u{2713}", Style::default().fg(r.agent_done)),
+        label(" done "),
+        Span::styled("\u{25c9}", Style::default().fg(r.live)),
+        label(" live "),
+        Span::styled("\u{25bc}", Style::default().fg(r.worktree_count)),
+        label(" wt "),
+        Span::styled("\u{25c8}", Style::default().fg(r.dirty_submodule)),
+        label(" sub "),
+        Span::styled("\u{21e1}", Style::default().fg(r.unpushed_submodule)),
+        label(" sub\u{2191} "),
+        Span::styled("$", Style::default().fg(r.stash)),
+        label(" stash "),
+        Span::styled("\u{26a0}", Style::default().fg(r.fetch_failed)),
+        label(" fetch "),
+        Span::styled("[n]", Style::default().fg(r.file_count)),
+        label(" files  "),
+    ]
 }
 
 /// The always-on key help tail shared by the status bar variants.
@@ -384,5 +595,121 @@ mod tests {
         // No settle point: the pulse keeps going until the toast expires.
         assert!(pulse_on(1200));
         assert!(!pulse_on(4350));
+    }
+
+    #[test]
+    fn narrow_status_bar_scrolls_horizontally_to_reveal_all_symbols() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mut bar = StatusBar::new(Arc::new(Theme::default()));
+        bar.started_at = Instant::now() - Duration::from_secs(61);
+        bar.inbox_hint = Some(2);
+        let mut terminal = Terminal::new(TestBackend::new(46, 1)).unwrap();
+
+        let render_line = |bar: &mut StatusBar, term: &mut Terminal<TestBackend>| -> String {
+            term.draw(|frame| bar.draw(frame, frame.area()).unwrap())
+                .unwrap();
+            let buf = term.backend().buffer();
+            (0..46)
+                .filter(|&x| x == 0 || buf[(x - 1, 0)].symbol() != "🔔")
+                .map(|x| buf[(x, 0)].symbol())
+                .collect()
+        };
+
+        let initial = render_line(&mut bar, &mut terminal);
+        assert!(
+            initial.contains("\u{203a}"),
+            "expected right arrow: {initial:?}"
+        );
+        assert!(
+            !initial.contains("\u{2039}"),
+            "unexpected left arrow at 0: {initial:?}"
+        );
+        assert!(bar.max_scroll() > 0);
+
+        // Scroll right with mouse wheel until we can see the agent glyphs in the legend.
+        let mut saw_working = false;
+        for _ in 0..40 {
+            let ev = MouseEvent {
+                kind: MouseEventKind::ScrollRight,
+                column: 5,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            };
+            bar.handle_mouse_event(ev);
+            let line = render_line(&mut bar, &mut terminal);
+            if line.contains("\u{25d0}") && line.contains("work") {
+                saw_working = true;
+                assert!(
+                    line.contains("\u{2039}"),
+                    "expected left arrow when scrolled: {line:?}"
+                );
+                break;
+            }
+        }
+        assert!(
+            saw_working,
+            "scrolling right must reveal the agent working symbol"
+        );
+
+        // Dragging right pans back toward column 0.
+        let before_drag = bar.scroll_x();
+        bar.handle_mouse_event(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 4,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        bar.handle_mouse_event(MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: 10,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        bar.handle_mouse_event(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: 10,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(bar.scroll_x() < before_drag);
+    }
+
+    #[test]
+    fn hover_hint_uses_full_width_and_preserves_scroll_offset() {
+        use crate::components::repo_list::HoverHint;
+
+        let mut bar = StatusBar::new(Arc::new(Theme::default()));
+        bar.inbox_hint = Some(2);
+        let mut terminal = Terminal::new(TestBackend::new(46, 1)).unwrap();
+        terminal
+            .draw(|frame| bar.draw(frame, frame.area()).unwrap())
+            .unwrap();
+        bar.scroll_right(12);
+        let saved_scroll = bar.scroll_x();
+        assert!(saved_scroll > 0);
+
+        bar.hover_hint = Some(HoverHint {
+            glyph: "\u{25d0}".into(),
+            color: Color::Cyan,
+            description: "Agent working (claude): running tests".into(),
+        });
+        terminal
+            .draw(|frame| bar.draw(frame, frame.area()).unwrap())
+            .unwrap();
+        let line: String = (0..46)
+            .map(|x| terminal.backend().buffer()[(x, 0)].symbol())
+            .collect();
+        assert!(line.contains("\u{25d0} Agent working (claude)"), "{line:?}");
+        assert!(
+            !line.contains("F6 Inbox"),
+            "hover should reclaim full width: {line:?}"
+        );
+
+        bar.hover_hint = None;
+        terminal
+            .draw(|frame| bar.draw(frame, frame.area()).unwrap())
+            .unwrap();
+        assert_eq!(bar.scroll_x(), saved_scroll);
     }
 }

@@ -51,7 +51,7 @@ pub(super) fn indicator_columns(
     out
 }
 
-fn repo_attention_start(nested: bool, entry: &RepoEntry, layout: &RowLayout) -> u16 {
+pub(super) fn repo_attention_start(nested: bool, entry: &RepoEntry, layout: &RowLayout) -> u16 {
     let (nested, label) = row_label_with_nested(nested, entry);
     let decoration = if nested {
         NESTED_CONNECTOR.chars().count() + NESTED_BADGE.chars().count()

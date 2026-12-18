@@ -136,12 +136,50 @@ impl App {
             }
         }
 
-        // Help overlay: ? toggles, any other key dismisses
+        // Help overlay: ? toggles; scroll keys navigate; Esc / q / ? close.
         if key.code == KeyCode::Char('?') {
             self.show_help = !self.show_help;
+            self.help_scroll = 0;
             return Ok(());
         } else if self.show_help {
-            self.show_help = false;
+            let page = self.help_area.height.saturating_sub(3).max(1);
+            match key.code {
+                KeyCode::Char('j') | KeyCode::Down => {
+                    self.help_scroll = self.help_scroll.saturating_add(1).min(self.help_max_scroll);
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    self.help_scroll = self.help_scroll.saturating_sub(1);
+                }
+                KeyCode::PageDown | KeyCode::Char(' ') => {
+                    self.help_scroll = self
+                        .help_scroll
+                        .saturating_add(page)
+                        .min(self.help_max_scroll);
+                }
+                KeyCode::PageUp => {
+                    self.help_scroll = self.help_scroll.saturating_sub(page);
+                }
+                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.help_scroll = self
+                        .help_scroll
+                        .saturating_add(page)
+                        .min(self.help_max_scroll);
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.help_scroll = self.help_scroll.saturating_sub(page);
+                }
+                KeyCode::Char('g') | KeyCode::Home => {
+                    self.help_scroll = 0;
+                }
+                KeyCode::Char('G') | KeyCode::End => {
+                    self.help_scroll = self.help_max_scroll;
+                }
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    self.show_help = false;
+                    self.help_scroll = 0;
+                }
+                _ => {}
+            }
             return Ok(());
         }
 
@@ -410,12 +448,29 @@ impl App {
             return Ok(());
         }
 
+        if self.show_help {
+            let pos = ratatui::layout::Position::new(mouse.column, mouse.row);
+            match mouse.kind {
+                MouseEventKind::ScrollDown => {
+                    self.help_scroll = self.help_scroll.saturating_add(3).min(self.help_max_scroll);
+                }
+                MouseEventKind::ScrollUp => {
+                    self.help_scroll = self.help_scroll.saturating_sub(3);
+                }
+                MouseEventKind::Down(MouseButton::Left) if !self.help_area.contains(pos) => {
+                    self.show_help = false;
+                    self.help_scroll = 0;
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+
         if self.picker.visible
             || self.theme_picker.visible
             || self.path_input.visible
             || self.commit_box.visible
             || self.confirm_dialog.visible
-            || self.show_help
         {
             return Ok(());
         }
@@ -430,6 +485,32 @@ impl App {
         }
 
         let pos = ratatui::layout::Position::new(mouse.column, mouse.row);
+
+        // Mouse hover: update symbol explanation in the bottom bar and only
+        // trigger a redraw when the resolved hint actually changes.
+        if matches!(mouse.kind, MouseEventKind::Moved) {
+            let next_hover = if self.dragging_border.is_none()
+                && !self.text_selection.is_pressed()
+                && !self.status_bar.is_dragging()
+                && self.repo_area.contains(pos)
+            {
+                self.repo_list.hover_hint_at(mouse.column, mouse.row)
+            } else {
+                None
+            };
+            if next_hover != self.hover_hint {
+                self.hover_hint = next_hover;
+                self.action_tx.send(Action::Render)?;
+            }
+            return Ok(());
+        }
+
+        // Bottom status bar horizontal scroll, overflow-arrow clicks, and drag.
+        if self.status_bar.is_dragging() || self.status_area.contains(pos) {
+            self.hover_hint = None;
+            self.status_bar.handle_mouse_event(mouse);
+            return Ok(());
+        }
         if matches!(
             mouse.kind,
             MouseEventKind::Down(_)
@@ -469,6 +550,7 @@ impl App {
         // still holding: a release outside the panel that started the drag is
         // routed to whatever is under the pointer, never back to that panel.
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+            self.status_bar.cancel_drag();
             self.repo_list.cancel_drag();
             self.file_list.cancel_drag();
             self.git_graph.cancel_drag();
