@@ -22,6 +22,7 @@ mod session;
 mod stash;
 mod status;
 mod submodule;
+mod tasks;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -594,6 +595,8 @@ fn process(
         "github_detail" => github::detail(scope, params(request.params)?),
         "github_inbox_list" => github::inbox_list(scope, params(request.params)?),
         "github_inbox_inspect" => github::inbox_inspect(scope, params(request.params)?),
+        "tasks_list" => tasks::list(scope, params(request.params)?),
+        "tasks_detail" => tasks::detail(scope, params(request.params)?),
         "sort_repositories" => repo_sort::sort(scope, params(request.params)?),
         _ => Err(BridgeError::new("invalid_request", "unknown bridge method")),
     }
@@ -610,6 +613,7 @@ fn process_mutation(scope: &Scope, request: Request) -> Result<Value, BridgeErro
         "worktree_create" => mutation::worktree_create(scope, params(request.params)?),
         "worktree_remove" => mutation::worktree_remove(scope, params(request.params)?),
         "worktree_prune" => mutation::worktree_prune(scope, params(request.params)?),
+        "task_work_start" => tasks::work_start(scope, params(request.params)?),
         _ => Err(BridgeError::new(
             "invalid_request",
             "expected a mutation request",

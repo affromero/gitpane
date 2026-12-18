@@ -345,12 +345,52 @@ pub(crate) enum Action {
         generation: u64,
         result: Result<crate::git::github::ItemDetail, String>,
     },
+    /// Tasks panel lifecycle and detail actions.
+    Tasks(TasksAction),
     /// Apply a theme transiently (live preview), no persistence.
     PreviewTheme(String),
     /// Apply a theme and write `theme = "<name>"` to the active config file.
     CommitTheme(String),
     /// Re-apply the theme that was active when the picker opened, then close.
     CancelThemePreview,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum TasksAction {
+    SelectionSettled(u64),
+    Fetched {
+        repo_id: RepoId,
+        generation: u64,
+        result: Result<crate::tasks::TaskList, String>,
+    },
+    OpenDetail {
+        repo_id: RepoId,
+        id: String,
+        generation: u64,
+    },
+    DetailLoaded {
+        generation: u64,
+        result: Result<Box<crate::tasks::TaskDetail>, String>,
+    },
+    CycleFilter,
+    /// Instant launchpad (`w` in Tasks panel): claim task, create bound
+    /// worktree, and launch agent (or jump to an existing bound worktree).
+    WorkOnSelected {
+        repo_id: RepoId,
+        id: String,
+        title: String,
+        readiness: crate::tasks::TaskReadiness,
+    },
+    /// Completion of the background claim + worktree creation + `gitpaneTask`
+    /// config write; handled in `handle_action` so the agent can launch with `&mut Tui`.
+    WorkStarted {
+        repo_id: RepoId,
+        task_id: String,
+        task_title: String,
+        branch: String,
+        worktree_path: std::path::PathBuf,
+        result: Result<(), String>,
+    },
 }
 
 impl Action {

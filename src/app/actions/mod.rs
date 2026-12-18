@@ -71,6 +71,7 @@ impl App {
                     self.repo_list.select_repo_row(idx);
                 }
                 self.github_touch_selection();
+                self.tasks_touch_selection();
             }
             Action::SelectStash {
                 repo_id,
@@ -106,6 +107,7 @@ impl App {
                     });
                 }
                 self.github_touch_selection();
+                self.tasks_touch_selection();
             }
             Action::ExitStashView => {
                 self.exit_stash_view()?;
@@ -123,6 +125,7 @@ impl App {
                 let display_name = format!("{}:{}", repo_name, worktree_branch);
                 self.activate_path_context(worktree_path.clone(), repo_id.clone(), display_name);
                 self.github_touch_selection();
+                self.tasks_touch_selection();
             }
             Action::SelectSubmodule {
                 ref repo_id,
@@ -142,6 +145,7 @@ impl App {
                 }
             }
             Action::RefreshAll => {
+                self.refresh_selected_tasks();
                 // User-initiated refresh: fetch from remote + show spinner
                 let mut to_spawn = Vec::new();
                 for entry in self.repo_list.repos.iter_mut() {
@@ -161,7 +165,10 @@ impl App {
                 }
                 self.refresh_inbox_reviews(true);
             }
-            Action::PollLocal => self.poll_local(),
+            Action::PollLocal => {
+                self.poll_local();
+                self.poll_beads_repos_for_badges();
+            }
             Action::PollFetch => {
                 // Remote fetch poll (updates ahead/behind, no spinner)
                 let to_spawn: Vec<_> = self
@@ -351,14 +358,25 @@ impl App {
                 self.picker.hide();
                 match self.pending_pick.take() {
                     Some(PendingPick::Launch(p)) => {
-                        let plan = crate::session::launcher::plan_with_target(
-                            p.command.as_deref(),
-                            value,
-                            &p.dir.to_string_lossy(),
-                            &p.target.to_string_lossy(),
-                            p.base.as_deref(),
-                            self.mux,
-                        );
+                        let plan = if let Some((id, title)) = &p.task {
+                            crate::session::launcher::plan_for_task(
+                                p.command.as_deref(),
+                                value,
+                                &p.dir.to_string_lossy(),
+                                &p.target.to_string_lossy(),
+                                Some((id.as_str(), title.as_str())),
+                                self.mux,
+                            )
+                        } else {
+                            crate::session::launcher::plan_with_target(
+                                p.command.as_deref(),
+                                value,
+                                &p.dir.to_string_lossy(),
+                                &p.target.to_string_lossy(),
+                                p.base.as_deref(),
+                                self.mux,
+                            )
+                        };
                         self.run_launch_plan(plan, p.dir, p.label, tui)?;
                     }
                     Some(PendingPick::GotoSession) => self.goto_session(value),
@@ -376,6 +394,9 @@ impl App {
             }
             Action::OpenMergeTool(ref id, ref path) => {
                 self.open_merge_tool(id, path, tui)?;
+            }
+            Action::Tasks(tasks_action) => {
+                self.handle_tasks_action(tasks_action, tui)?;
             }
             other => self.handle_action_rest(other)?,
         }
@@ -538,6 +559,7 @@ impl App {
         let display_name = format!("{}/{}", entry.name, sub_path.display());
         self.activate_path_context(sub_abs, repo_id.clone(), display_name);
         self.github_touch_selection();
+        self.tasks_touch_selection();
         Ok(())
     }
 

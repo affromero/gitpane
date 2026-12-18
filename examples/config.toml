@@ -93,6 +93,38 @@ enabled = true
 # Setting `enabled = false` above disables both the GitHub panel and the inbox.
 inbox = "selected"
 
+[tasks]
+# Task tracker integration. Opt-out: enabled by default, with zero subprocess
+# overhead on repos without a task store. Shares the optional 4th panel slot
+# with GitHub (`T` toggles Tasks, `=` toggles GitHub).
+enabled = true
+# Provider selection:
+#   "auto"     (default) detects `.beads/` first, then `TASKS.md` / `.tasks/TASKS.md`
+#   "beads"    pins Beads (`.beads/` via `bd`)
+#   "markdown" pins Markdown checklists (`TASKS.md` / `.tasks/TASKS.md`, zero deps)
+#   "github"   uses GitHub Issues via `gh`
+#   "custom"   runs the JSON commands configured below (Linear, Jira, Taskwarrior, etc.)
+#   "none"     disables task integration
+provider = "auto"
+# Optional command run when starting work on a task (`w` in the Tasks panel).
+# Supports `{path}`, `{task_id}`, and `{task_title}` placeholders (passed safely
+# via env vars in shell placements). Falls back to `[open] command` (or a new
+# multiplexer split) when unset. Pressing `w` on an already-bound task jumps to
+# its existing worktree instead of creating a duplicate.
+# launch_command = 'claude "Work on {task_id}: {task_title}"'
+# launch_command = 'codex "Work on {task_id}: {task_title}"'
+# launch_command = 'agy "Work on {task_id}: {task_title}"'
+# Optional placement for `launch_command` (same vocabulary as `[open] placement`).
+# Use "split-right" for 1-2 agents beside gitpane, "new-tab" for 3+ parallel
+# worktrees in Rex or tmux, or "ask" to choose per task.
+# launch_placement = "new-tab"
+# Custom JSON provider commands (used only when provider = "custom").
+# Dynamic arguments arrive via env vars: GITPANE_TASK_FILTER, GITPANE_TASK_ID,
+# and GITPANE_REPO_PATH.
+# list_command = "my-tracker list --json"
+# detail_command = "my-tracker show --json"
+# claim_command = "my-tracker claim --json"
+
 [session]
 # Multiplexer backend override. "auto" (default) detects the active multiplexer
 # from the environment and local socket reachability.

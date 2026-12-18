@@ -48,9 +48,12 @@ mod render;
 mod repo_admin;
 mod selection;
 mod stash;
+mod tasks;
 #[cfg(test)]
 mod tests;
 pub(crate) mod workflow;
+
+use tasks::AuxPanel;
 
 use guards::{
     GitOpGuard, MUTATING_GIT_OPS, StatusGuard, WatcherSlot, WorktreeRefreshGuard, emit_osc52_copy,
@@ -64,6 +67,7 @@ pub(crate) enum FocusPanel {
     Changes,
     Graph,
     GitHub,
+    Tasks,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +117,7 @@ pub(crate) struct App {
     graph_context_menu: GraphContextMenu,
     graph_filter_picker: GraphFilterPicker,
     github_panel: GithubPanel,
+    tasks: tasks::TasksController,
     confirm_dialog: ConfirmDialog,
     context_menu: ContextMenu,
     path_input: PathInput,
@@ -166,9 +171,10 @@ pub(crate) struct App {
     dragging_border: Option<u8>,
     text_selection: selection::TextSelection,
     /// Fraction of the layout axis for each border (0.0..1.0). Index 0 is the
-    /// repos/changes split, 1 the changes/graph split, and 2 the graph/github
-    /// split (live only when the GitHub panel is shown). Applies to width in
-    /// horizontal mode, height in vertical mode.
+    /// repos/changes split, 1 the changes/(aux or graph) split, and 2 the
+    /// aux/graph split (live only when the GitHub or Tasks panel is shown;
+    /// Git Graph is always last). Applies to width in horizontal mode, height
+    /// in vertical mode.
     border_frac: [f64; 3],
     /// True when the layout is horizontal (side-by-side panels)
     horizontal_layout: bool,
@@ -249,6 +255,7 @@ struct PendingLaunch {
     target: std::path::PathBuf,
     command: Option<String>,
     base: Option<String>,
+    task: Option<(String, String)>,
     label: &'static str,
 }
 
@@ -356,6 +363,7 @@ impl App {
             graph_context_menu: GraphContextMenu::new(theme.clone()),
             graph_filter_picker: GraphFilterPicker::new(theme.clone()),
             github_panel: GithubPanel::new(theme.clone()),
+            tasks: tasks::TasksController::new(theme.clone()),
             confirm_dialog: ConfirmDialog::new(theme.clone()),
             context_menu: ContextMenu::new(theme.clone()),
             path_input: PathInput::new(theme.clone()),
@@ -386,7 +394,7 @@ impl App {
             clipboard: None,
             dragging_border: None,
             text_selection: selection::TextSelection::default(),
-            border_frac: [0.25, 0.50, 0.78],
+            border_frac: [0.25, 0.50, 0.72],
             horizontal_layout: false,
             update_version: None,
             update_position,
@@ -562,8 +570,9 @@ impl App {
     }
     /// Auto-load graph + file list for the selected repo.
     fn sync_selection(&mut self) {
-        // Retarget the GitHub panel onto the (new) selection, debounced.
+        // Retarget the GitHub and Tasks panels onto the (new) selection, debounced.
         self.github_touch_selection();
+        self.tasks_touch_selection();
         // A stash preview is pinned to an immutable OID. A sort, rescan, or
         // status refresh must not replace it with the current working tree
         // while that snapshot still exists. A deleted stash (or its repo)
@@ -616,6 +625,7 @@ impl App {
         self.graph_context_menu.set_theme(theme.clone());
         self.graph_filter_picker.set_theme(theme.clone());
         self.github_panel.set_theme(theme.clone());
+        self.tasks.panel.set_theme(theme.clone());
         self.confirm_dialog.set_theme(theme.clone());
         self.context_menu.set_theme(theme.clone());
         self.path_input.set_theme(theme.clone());

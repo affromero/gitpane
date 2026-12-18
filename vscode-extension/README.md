@@ -83,6 +83,13 @@ setting. Use the worktree count or press `w` on a repository to show or hide
 its worktrees without opening the repository's file list. Gitpane remembers that
 choice for the workspace. Restart the extension host after editing the setting.
 
+Linked worktrees bound to a task (`branch.<name>.gitpaneTask`, with fallback to
+`gitpaneBead`) show a compact task badge beside their live session indicator.
+Use the repository menu action **Tasks** to browse active, ready, all, or closed
+tasks from the configured provider (Beads `.beads/`, Markdown `TASKS.md`, GitHub
+Issues, or custom JSON commands), inspect task details and dependency edges, or
+claim a task and create (or jump to) a bound worktree in one step.
+
 The view updates as workspace folders and detected repositories change. While
 visible, it also refreshes local Git status periodically. The `$` indicator
 opens a repository's stash list. Stash entries are view-only.

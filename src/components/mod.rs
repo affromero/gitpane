@@ -10,6 +10,7 @@ pub(crate) mod picker;
 pub(crate) mod repo_list;
 pub(crate) mod scroll_pane;
 pub(crate) mod status_bar;
+pub(crate) mod tasks_panel;
 pub(crate) mod theme_picker;
 
 use color_eyre::Result;

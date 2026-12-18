@@ -152,10 +152,9 @@ impl App {
             .unwrap_or(0)
     }
 
-    /// Whether the 4th panel should be visible this frame. Off entirely when the
-    /// feature is disabled; otherwise a manual `p` override wins, and the default
-    /// auto-shows only when the selected repo has open issues or PRs.
-    pub(super) fn show_github_panel(&self) -> bool {
+    /// Whether the GitHub panel wants to appear this frame (before arbitration
+    /// with the Tasks panel over the shared 4th panel slot).
+    pub(super) fn wants_github_panel(&self) -> bool {
         if !self.config.github.enabled {
             return false;
         }
@@ -163,6 +162,16 @@ impl App {
             Some(forced) => forced,
             None => self.selected_github_open_count() > 0,
         }
+    }
+
+    /// True when the selected repo has a github.com remote so the Tasks panel
+    /// can show a subtle `GitHub [=]` switch hint.
+    pub(super) fn has_github_panel_hint(&self) -> bool {
+        self.config.github.enabled
+            && self
+                .github_target()
+                .and_then(|(id, _, _)| self.github_cache.get(&id))
+                .is_some_and(|state| state.owner_repo.is_some())
     }
 
     /// Selection changed: reset any manual override and schedule a debounced
@@ -194,8 +203,7 @@ impl App {
         self.refresh_inbox_reviews(false);
     }
 
-    /// Manual `p` toggle: flip the panel's forced visibility. Forcing it open on
-    /// a repo with no cached data kicks off a fetch.
+    /// Manual `=` toggle: show/switch to the GitHub panel, or hide it if active.
     pub(super) fn toggle_github_panel(&mut self) {
         if !self.config.github.enabled {
             self.error_message = Some((
@@ -204,9 +212,16 @@ impl App {
             ));
             return;
         }
-        let now_visible = self.show_github_panel();
-        self.github_forced = Some(!now_visible);
-        if self.github_forced == Some(true) {
+        if self.active_aux_panel() == Some(AuxPanel::GitHub) {
+            self.tasks.preferred_aux = Some(AuxPanel::GitHub);
+            self.github_forced = Some(false);
+            self.tasks.forced = Some(false);
+            if self.focus == FocusPanel::GitHub {
+                self.focus = FocusPanel::Graph;
+            }
+        } else {
+            self.tasks.preferred_aux = Some(AuxPanel::GitHub);
+            self.github_forced = Some(true);
             self.request_github(true);
             self.refresh_github_panel();
         }

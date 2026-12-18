@@ -82,6 +82,7 @@ impl App {
                         .is_some_and(|s| s.is_dirty);
                     let status_clone = status.clone();
                     self.repo_list.update_status(idx, status_clone);
+                    self.sync_worktree_task_badges();
                     if self.has_active_git_op(id) {
                         self.repo_list.repos[idx].git_op = true;
                     }

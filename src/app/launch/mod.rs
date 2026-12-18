@@ -203,6 +203,7 @@ impl App {
             target,
             command: self.config.open.command.clone(),
             base: None,
+            task: None,
             label: "open",
         })
     }
@@ -522,10 +523,55 @@ impl App {
                 target: path,
                 command: self.config.open.command.clone(),
                 base: None,
+                task: None,
                 label: "open",
             },
             tui,
         )
+    }
+
+    /// Launch the task's agent command (falling back to `[open]`) in `path`
+    /// with `{task_id}` and `{task_title}` populated safely.
+    pub(super) fn launch_task(
+        &mut self,
+        path: std::path::PathBuf,
+        task_id: String,
+        task_title: String,
+        tui: &mut Tui,
+    ) -> Result<()> {
+        let command = self
+            .config
+            .tasks
+            .launch_command
+            .clone()
+            .or_else(|| self.config.open.command.clone());
+        let placement = self
+            .config
+            .tasks
+            .launch_placement
+            .clone()
+            .unwrap_or_else(|| self.config.open.placement.clone());
+        let plan = crate::session::launcher::plan_for_task(
+            command.as_deref(),
+            &placement,
+            &path.to_string_lossy(),
+            &path.to_string_lossy(),
+            Some((&task_id, &task_title)),
+            self.mux,
+        );
+        if matches!(plan, crate::session::launcher::LaunchPlan::Ask) {
+            self.start_placement_picker(PendingLaunch {
+                dir: path.clone(),
+                target: path,
+                command,
+                base: None,
+                task: Some((task_id, task_title)),
+                label: "task",
+            });
+        } else {
+            self.run_launch_plan(plan, path, "task", tui)?;
+        }
+        Ok(())
     }
 
     fn launch_open_request(&mut self, request: PendingLaunch, tui: &mut Tui) -> Result<()> {
@@ -571,6 +617,7 @@ impl App {
                 target: path,
                 command: Some(command),
                 base: None,
+                task: None,
                 label: "keybinding",
             });
         } else {
@@ -613,6 +660,7 @@ impl App {
                 target: path,
                 command: Some(command),
                 base: Some(base),
+                task: None,
                 label: "review",
             });
         } else {

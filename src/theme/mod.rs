@@ -57,6 +57,14 @@ pub(crate) struct RepoListTheme {
     pub agent_done: Color,
     /// Agent status marker when a session reports `error`.
     pub agent_error: Color,
+    /// Task badge color when a task is ready to claim.
+    pub task_ready: Color,
+    /// Task badge color when a task is actively in progress.
+    pub task_in_progress: Color,
+    /// Task badge color when a task is blocked on dependencies.
+    pub task_blocked: Color,
+    /// Task badge color when a task is closed (worktree ready to land/prune).
+    pub task_closed: Color,
     pub border_focused: Color,
     pub border_unfocused: Color,
     pub selection_bg: Color,
@@ -86,6 +94,10 @@ impl Default for RepoListTheme {
             agent_blocked: Color::Indexed(208),
             agent_done: Color::Green,
             agent_error: Color::Red,
+            task_ready: Color::Green,
+            task_in_progress: Color::Cyan,
+            task_blocked: Color::Indexed(208),
+            task_closed: Color::Green,
             border_focused: Color::Cyan,
             border_unfocused: Color::DarkGray,
             selection_bg: Color::Indexed(237),

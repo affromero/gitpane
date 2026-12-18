@@ -38,7 +38,10 @@ const FIELDS = {
 };
 
 const OPTIONAL_FIELDS = {
-  repo_list: ['agent_working', 'agent_blocked', 'agent_done', 'agent_error']
+  repo_list: [
+    'agent_working', 'agent_blocked', 'agent_done', 'agent_error',
+    'task_ready', 'task_in_progress', 'task_blocked', 'task_closed'
+  ]
 };
 
 function validateTheme(theme) {

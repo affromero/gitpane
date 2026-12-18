@@ -185,10 +185,11 @@ impl RepoList {
             )
         })
         .collect::<Vec<_>>();
-        let branch_budget = if control.is_some() || !base_lags.is_empty() {
+        let task_badge = self.worktree_tasks.get(&wt.path);
+        let branch_budget = if control.is_some() || !base_lags.is_empty() || task_badge.is_some() {
             let prefix_width: usize = spans.iter().map(Span::width).sum();
             let control_width = control.as_ref().map_or(0, |control| control.width() + 1);
-            let status_width = if base_lags.is_empty() {
+            let mut status_width = if base_lags.is_empty() && task_badge.is_none() {
                 0
             } else {
                 base_lags.iter().map(Span::width).sum::<usize>()
@@ -203,6 +204,15 @@ impl RepoList {
                         0
                     }
             };
+            if let Some(badge) = task_badge {
+                if wt.file_count > 0 {
+                    status_width += format!("[{}] ", wt.file_count).chars().count();
+                }
+                if crate::session::liveness::live_summary(&wt.path, &self.live_panes).is_some() {
+                    status_width += 2;
+                }
+                status_width += badge.id.chars().count() + 3;
+            }
             usize::from(width).saturating_sub(prefix_width + control_width + status_width + 1)
         } else {
             usize::MAX
@@ -264,6 +274,21 @@ impl RepoList {
             spans.push(Span::styled(
                 format!("{glyph} "),
                 Style::default().fg(color),
+            ));
+        }
+        if let Some(badge) = self.worktree_tasks.get(&wt.path) {
+            let badge_color = match badge.readiness {
+                crate::tasks::TaskReadiness::Ready => t.task_ready,
+                crate::tasks::TaskReadiness::InProgress => t.task_in_progress,
+                crate::tasks::TaskReadiness::Blocked => t.task_blocked,
+                crate::tasks::TaskReadiness::Closed => t.task_closed,
+                crate::tasks::TaskReadiness::Deferred | crate::tasks::TaskReadiness::Other => {
+                    t.branch_default
+                }
+            };
+            spans.push(Span::styled(
+                format!("{} {} ", badge.readiness.glyph(), badge.id),
+                Style::default().fg(badge_color),
             ));
         }
         let item = ListItem::new(Line::from(spans));

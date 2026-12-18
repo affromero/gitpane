@@ -91,9 +91,15 @@ pub(crate) fn shell_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Expand placeholders in the original template only. Inserted paths and refs
-/// may themselves contain placeholder text, which must remain literal data.
-fn substitute_placeholders(template: &str, dir: &str, base: Option<&str>) -> String {
+/// Expand placeholders in the original template only. Inserted paths, refs,
+/// and task fields may themselves contain placeholder text, which must remain
+/// literal data.
+fn substitute_placeholders(
+    template: &str,
+    dir: &str,
+    base: Option<&str>,
+    task: Option<(&str, &str)>,
+) -> String {
     let mut output = String::new();
     let mut cursor = 0;
     for (offset, _) in template.match_indices('{') {
@@ -101,6 +107,10 @@ fn substitute_placeholders(template: &str, dir: &str, base: Option<&str>) -> Str
             Some(("{path}", dir))
         } else if template[offset..].starts_with("{base}") {
             base.map(|b| ("{base}", b))
+        } else if template[offset..].starts_with("{task_id}") {
+            task.map(|(id, _)| ("{task_id}", id))
+        } else if template[offset..].starts_with("{task_title}") {
+            task.map(|(_, title)| ("{task_title}", title))
         } else {
             None
         };
@@ -114,12 +124,17 @@ fn substitute_placeholders(template: &str, dir: &str, base: Option<&str>) -> Str
     output
 }
 
-/// Build argv with path/base substitution after whitespace splitting, keeping
-/// each expanded value within its argument. No shell quoting is needed.
-fn substitute_argv(template: &str, dir: &str, base: Option<&str>) -> Vec<String> {
+/// Build argv with path/base/task substitution after whitespace splitting,
+/// keeping each expanded value within its argument. No shell quoting is needed.
+fn substitute_argv(
+    template: &str,
+    dir: &str,
+    base: Option<&str>,
+    task: Option<(&str, &str)>,
+) -> Vec<String> {
     template
         .split_whitespace()
-        .map(|tok| substitute_placeholders(tok, dir, base))
+        .map(|tok| substitute_placeholders(tok, dir, base, task))
         .collect()
 }
 
@@ -250,6 +265,17 @@ pub(crate) fn plan(
     plan_with_target(command, placement, dir, dir, base, mux)
 }
 
+struct PlanArgs<'a> {
+    command: Option<&'a str>,
+    placement: &'a str,
+    dir: &'a str,
+    target: &'a str,
+    base: Option<&'a str>,
+    task: Option<(&'a str, &'a str)>,
+    mux: Multiplexer,
+    herdr_workspace: Option<&'a str>,
+}
+
 /// Launch at `dir` while expanding `{path}` to `target`. Opening a file uses
 /// its parent as the placement's working directory and the file as the target.
 pub(crate) fn plan_with_target(
@@ -260,7 +286,37 @@ pub(crate) fn plan_with_target(
     base: Option<&str>,
     mux: Multiplexer,
 ) -> LaunchPlan {
-    plan_with_target_inner(command, placement, dir, target, base, mux, None)
+    plan_with_target_inner(PlanArgs {
+        command,
+        placement,
+        dir,
+        target,
+        base,
+        task: None,
+        mux,
+        herdr_workspace: None,
+    })
+}
+
+/// Launch a task worktree with optional `{task_id}` and `{task_title}` context.
+pub(crate) fn plan_for_task(
+    command: Option<&str>,
+    placement: &str,
+    dir: &str,
+    target: &str,
+    task: Option<(&str, &str)>,
+    mux: Multiplexer,
+) -> LaunchPlan {
+    plan_with_target_inner(PlanArgs {
+        command,
+        placement,
+        dir,
+        target,
+        base: None,
+        task,
+        mux,
+        herdr_workspace: None,
+    })
 }
 
 /// Plan a Herdr launch with a verified workspace for new-tab placement.
@@ -280,26 +336,29 @@ pub(crate) fn plan_with_herdr_workspace(
     {
         return LaunchPlan::Error("invalid Herdr workspace target".into());
     }
-    plan_with_target_inner(
+    plan_with_target_inner(PlanArgs {
         command,
         placement,
         dir,
-        dir,
+        target: dir,
         base,
-        Multiplexer::Herdr,
-        Some(workspace),
-    )
+        task: None,
+        mux: Multiplexer::Herdr,
+        herdr_workspace: Some(workspace),
+    })
 }
 
-fn plan_with_target_inner(
-    command: Option<&str>,
-    placement: &str,
-    dir: &str,
-    target: &str,
-    base: Option<&str>,
-    mux: Multiplexer,
-    herdr_workspace: Option<&str>,
-) -> LaunchPlan {
+fn plan_with_target_inner(args: PlanArgs<'_>) -> LaunchPlan {
+    let PlanArgs {
+        command,
+        placement,
+        dir,
+        target,
+        base,
+        task,
+        mux,
+        herdr_workspace,
+    } = args;
     let dir = crate::repo_id::boundary_path(std::path::Path::new(dir));
     let target = crate::repo_id::boundary_path(std::path::Path::new(target));
     let dir = dir.to_string_lossy();
@@ -313,14 +372,17 @@ fn plan_with_target_inner(
     let shell = if matches!(placement, Placement::Command) {
         None
     } else {
-        match cmd.map(|c| shell::substitute(c, target, base)).transpose() {
+        match cmd
+            .map(|c| shell::substitute_with_task(c, target, base, task))
+            .transpose()
+        {
             Ok(command) => command,
             Err(error) => return LaunchPlan::Error(error),
         }
     };
     match placement {
         Placement::Command => match cmd {
-            Some(c) => LaunchPlan::Spawn(substitute_argv(c, target, base)),
+            Some(c) => LaunchPlan::Spawn(substitute_argv(c, target, base, task)),
             None => match mux {
                 Multiplexer::Tmux => LaunchPlan::Spawn(vec![
                     "tmux".to_string(),

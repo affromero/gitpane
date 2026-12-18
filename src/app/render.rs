@@ -21,8 +21,8 @@ impl App {
         if axis == 0 {
             return;
         }
-        self.normalize_panel_borders(axis, self.github_visible);
-        let panels = if self.github_visible { 4 } else { 3 };
+        self.normalize_panel_borders(axis, self.aux_panel_visible());
+        let panels = if self.aux_panel_visible() { 4 } else { 3 };
         let index = usize::from(index);
         if index >= panels - 1 {
             return;
@@ -67,13 +67,17 @@ impl App {
         let main_area = outer[0];
         let status_area = outer[1];
 
-        // Three-panel layout (plus an optional 4th GitHub panel). Every border
-        // drags to resize in both orientations.
+        // Three-panel layout (plus an optional 4th GitHub or Tasks panel).
+        // Every border drags to resize in both orientations.
         self.horizontal_layout = main_area.width >= 100;
-        let show_github = self.show_github_panel();
-        self.github_visible = show_github;
+        let active_aux = self.active_aux_panel();
+        let show_aux = active_aux.is_some();
+        self.github_visible = active_aux == Some(AuxPanel::GitHub);
+        self.tasks.visible = active_aux == Some(AuxPanel::Tasks);
         // Never leave focus on a panel that isn't drawn this frame.
-        if !show_github && self.focus == FocusPanel::GitHub {
+        if (!self.github_visible && self.focus == FocusPanel::GitHub)
+            || (!self.tasks.visible && self.focus == FocusPanel::Tasks)
+        {
             self.focus = FocusPanel::Graph;
         }
 
@@ -82,16 +86,16 @@ impl App {
         } else {
             main_area.height
         };
-        self.normalize_panel_borders(axis, show_github);
+        self.normalize_panel_borders(axis, show_aux);
 
+        // Panel order: Repos | Changes | [Tasks / GitHub] | Git Graph (always last).
         let (repo_area, changes_area, graph_area, github_area) = if self.horizontal_layout {
             let w = main_area.width as f64;
             let c1 = (self.border_frac[0] * w).round() as u16;
             let c2 = ((self.border_frac[1] - self.border_frac[0]) * w).round() as u16;
-            if show_github {
-                // graph is fraction-sized; github takes the remainder, so
-                // dragging the graph/github border resizes them together (as the
-                // changes/graph border does for changes + graph).
+            if show_aux {
+                // Aux panel (Tasks or GitHub) sits in slot 3; Git Graph stays last
+                // and takes the remainder so dragging border 2 resizes them together.
                 let c3 = ((self.border_frac[2] - self.border_frac[1]) * w).round() as u16;
                 let chunks = Layout::default()
                     .direction(Direction::Horizontal)
@@ -102,7 +106,7 @@ impl App {
                         Constraint::Min(8),
                     ])
                     .split(main_area);
-                (chunks[0], chunks[1], chunks[2], chunks[3])
+                (chunks[0], chunks[1], chunks[3], chunks[2])
             } else {
                 let chunks = Layout::default()
                     .direction(Direction::Horizontal)
@@ -118,7 +122,7 @@ impl App {
             let h = main_area.height as f64;
             let r1 = (self.border_frac[0] * h).round() as u16;
             let r2 = ((self.border_frac[1] - self.border_frac[0]) * h).round() as u16;
-            if show_github {
+            if show_aux {
                 let r3 = ((self.border_frac[2] - self.border_frac[1]) * h).round() as u16;
                 let chunks = Layout::default()
                     .direction(Direction::Vertical)
@@ -129,7 +133,7 @@ impl App {
                         Constraint::Min(3),
                     ])
                     .split(main_area);
-                (chunks[0], chunks[1], chunks[2], chunks[3])
+                (chunks[0], chunks[1], chunks[3], chunks[2])
             } else {
                 let chunks = Layout::default()
                     .direction(Direction::Vertical)
@@ -153,10 +157,12 @@ impl App {
         self.file_list.focused = self.focus == FocusPanel::Changes;
         self.git_graph.focused = self.focus == FocusPanel::Graph;
         self.github_panel.focused = self.focus == FocusPanel::GitHub;
+        self.tasks.panel.focused = self.focus == FocusPanel::Tasks;
 
         self.file_list.horizontal_layout = self.horizontal_layout;
         self.git_graph.horizontal_layout = self.horizontal_layout;
         self.github_panel.horizontal_layout = self.horizontal_layout;
+        self.tasks.panel.horizontal_layout = self.horizontal_layout;
 
         // Start each render from a blank buffer. Split panels can collapse,
         // logs may have written into the terminal before raw mode, and shorter
@@ -166,10 +172,12 @@ impl App {
         self.repo_list.pr_worktree_highlight = self.workflow.highlighted_worktree();
         self.repo_list.draw(frame, repo_area)?;
         self.file_list.draw(frame, changes_area)?;
-        self.git_graph.draw(frame, graph_area)?;
-        if show_github {
-            self.github_panel.draw(frame, github_area)?;
+        match active_aux {
+            Some(AuxPanel::GitHub) => self.github_panel.draw(frame, github_area)?,
+            Some(AuxPanel::Tasks) => self.tasks.panel.draw(frame, github_area)?,
+            None => {}
         }
+        self.git_graph.draw(frame, graph_area)?;
 
         // Paint thick seam borders in horizontal mode to signal "draggable".
         // Vertical mode doesn't need this — the full-width horizontal borders
@@ -178,6 +186,11 @@ impl App {
             use ratatui::style::Style;
 
             let buf = frame.buffer_mut();
+            let third_x = if show_aux {
+                github_area.x
+            } else {
+                graph_area.x
+            };
             let mut seams = vec![
                 (
                     self.dragging_border == Some(0),
@@ -187,14 +200,14 @@ impl App {
                 (
                     self.dragging_border == Some(1),
                     changes_area.x + changes_area.width.saturating_sub(1),
-                    graph_area.x,
+                    third_x,
                 ),
             ];
-            if show_github {
+            if show_aux {
                 seams.push((
                     self.dragging_border == Some(2),
-                    graph_area.x + graph_area.width.saturating_sub(1),
-                    github_area.x,
+                    github_area.x + github_area.width.saturating_sub(1),
+                    graph_area.x,
                 ));
             }
             for (dragging, x_a, x_b) in seams {
@@ -217,12 +230,17 @@ impl App {
             use ratatui::style::Style;
             let style = Style::default().fg(self.theme.overlay.border_drag_active);
             let buf = frame.buffer_mut();
+            let third_y = if show_aux {
+                github_area.y
+            } else {
+                graph_area.y
+            };
             let mut seams = vec![
                 (self.dragging_border == Some(0), changes_area.y),
-                (self.dragging_border == Some(1), graph_area.y),
+                (self.dragging_border == Some(1), third_y),
             ];
-            if show_github {
-                seams.push((self.dragging_border == Some(2), github_area.y));
+            if show_aux {
+                seams.push((self.dragging_border == Some(2), graph_area.y));
             }
             for (dragging, y) in seams {
                 if !dragging {
@@ -442,6 +460,7 @@ impl App {
             ]),
             Line::from(vec![key("p / P"), desc("Pull / push repo/worktree")]),
             Line::from(vec![key("="), desc("Toggle GitHub panel")]),
+            Line::from(vec![key("T"), desc("Toggle Tasks panel")]),
             Line::from(vec![key("Drag text"), desc("Select text; release copies")]),
             Line::from(vec![key("y"), desc("Copy selection or current item")]),
             Line::from(vec![key("Ctrl+C"), desc("Copy selection, otherwise quit")]),
@@ -517,6 +536,22 @@ impl App {
                 ]));
                 lines.push(Line::from(vec![key("="), desc("Hide panel")]));
             }
+            FocusPanel::Tasks => {
+                lines.push(Line::from(""));
+                lines.push(section("Tasks"));
+                lines.push(Line::from(vec![key("j / k"), desc("Move / scroll")]));
+                lines.push(Line::from(vec![key("Enter"), desc("Toggle task detail")]));
+                lines.push(Line::from(vec![
+                    key("w"),
+                    desc("Claim, create worktree & launch agent"),
+                ]));
+                lines.push(Line::from(vec![key("Esc"), desc("Close detail")]));
+                lines.push(Line::from(vec![
+                    key("c"),
+                    desc("Cycle active / ready / all / closed"),
+                ]));
+                lines.push(Line::from(vec![key("T"), desc("Hide panel")]));
+            }
         }
 
         if !self.config.keybindings.is_empty() {
@@ -549,6 +584,7 @@ impl App {
             FocusPanel::Changes => "Changes",
             FocusPanel::Graph => "Graph",
             FocusPanel::GitHub => "GitHub",
+            FocusPanel::Tasks => "Tasks",
         };
         let footer = if max_scroll > 0 {
             let pct = ((u32::from(self.help_scroll) * 100) / u32::from(max_scroll)).min(100);

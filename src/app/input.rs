@@ -204,6 +204,10 @@ impl App {
                     self.github_panel.handle_key_event(key)?;
                     return Ok(());
                 }
+                if self.focus == FocusPanel::Tasks && self.tasks.panel.has_detail() {
+                    self.tasks.panel.handle_key_event(key)?;
+                    return Ok(());
+                }
                 self.action_tx.send(Action::Quit)?;
             }
             KeyCode::Esc => {
@@ -214,6 +218,8 @@ impl App {
                     self.git_graph.handle_key_event(key)?;
                 } else if self.focus == FocusPanel::GitHub && self.github_panel.has_detail() {
                     self.github_panel.handle_key_event(key)?;
+                } else if self.focus == FocusPanel::Tasks && self.tasks.panel.has_detail() {
+                    self.tasks.panel.handle_key_event(key)?;
                 } else if self.file_list.is_stash() {
                     // A stash preview is a read-only view of a source the repo
                     // panel no longer points at. Esc returns to the working
@@ -221,34 +227,42 @@ impl App {
                     self.action_tx.send(Action::ExitStashView)?;
                 } else {
                     match self.focus {
-                        FocusPanel::GitHub => self.focus = FocusPanel::Graph,
                         FocusPanel::Graph => {
                             self.git_graph.close_detail();
-                            self.focus = FocusPanel::Changes;
+                            self.focus = if self.github_visible {
+                                FocusPanel::GitHub
+                            } else if self.tasks.visible {
+                                FocusPanel::Tasks
+                            } else {
+                                FocusPanel::Changes
+                            };
                         }
+                        FocusPanel::GitHub | FocusPanel::Tasks => self.focus = FocusPanel::Changes,
                         FocusPanel::Changes => self.focus = FocusPanel::Repos,
                         FocusPanel::Repos => self.action_tx.send(Action::Quit)?,
                     }
                 }
             }
             KeyCode::Tab => {
-                // Cycle focus right, skipping the GitHub panel when it's hidden.
+                // Cycle focus right in visual order (Repos -> Changes -> [Aux] -> Graph).
                 self.focus = match self.focus {
                     FocusPanel::Repos => FocusPanel::Changes,
+                    FocusPanel::Changes if self.github_visible => FocusPanel::GitHub,
+                    FocusPanel::Changes if self.tasks.visible => FocusPanel::Tasks,
                     FocusPanel::Changes => FocusPanel::Graph,
-                    FocusPanel::Graph if self.github_visible => FocusPanel::GitHub,
+                    FocusPanel::GitHub | FocusPanel::Tasks => FocusPanel::Graph,
                     FocusPanel::Graph => FocusPanel::Repos,
-                    FocusPanel::GitHub => FocusPanel::Repos,
                 };
             }
             KeyCode::BackTab => {
-                // Cycle focus left, skipping the GitHub panel when it's hidden.
+                // Cycle focus left in visual order (Graph -> [Aux] -> Changes -> Repos).
                 self.focus = match self.focus {
-                    FocusPanel::Repos if self.github_visible => FocusPanel::GitHub,
                     FocusPanel::Repos => FocusPanel::Graph,
-                    FocusPanel::Changes => FocusPanel::Repos,
+                    FocusPanel::Graph if self.github_visible => FocusPanel::GitHub,
+                    FocusPanel::Graph if self.tasks.visible => FocusPanel::Tasks,
                     FocusPanel::Graph => FocusPanel::Changes,
-                    FocusPanel::GitHub => FocusPanel::Graph,
+                    FocusPanel::GitHub | FocusPanel::Tasks => FocusPanel::Changes,
+                    FocusPanel::Changes => FocusPanel::Repos,
                 };
             }
             KeyCode::Char('r') => {
@@ -288,6 +302,13 @@ impl App {
             KeyCode::Char('=') => {
                 // GitHub panel toggle, moved off `p` so pull can use it.
                 self.toggle_github_panel();
+            }
+            KeyCode::Char('T')
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.toggle_tasks_panel();
             }
             KeyCode::Char('G') => {
                 self.action_tx.send(Action::GotoSessionSelected)?;
@@ -337,6 +358,7 @@ impl App {
                     FocusPanel::Changes => self.file_list.selected_path(),
                     FocusPanel::Graph => self.git_graph.selected_text(),
                     FocusPanel::GitHub => self.github_panel.selected_url(),
+                    FocusPanel::Tasks => self.tasks.panel.selected_id().map(str::to_owned),
                 };
                 if let Some(text) = text {
                     emit_osc52_copy(&text);
@@ -390,6 +412,11 @@ impl App {
                             self.action_tx.send(action)?;
                         }
                     }
+                    FocusPanel::Tasks => {
+                        if let Some(action) = self.tasks.panel.handle_key_event(key)? {
+                            self.action_tx.send(action)?;
+                        }
+                    }
                 }
             }
         }
@@ -416,7 +443,7 @@ impl App {
             }
             FocusPanel::Changes => self.file_list.selected_menu(),
             FocusPanel::Graph => Some(Action::OpenGraphContextMenu),
-            FocusPanel::GitHub => None,
+            FocusPanel::GitHub | FocusPanel::Tasks => None,
         };
         if let Some(action) = action {
             self.action_tx.send(action)?;
@@ -555,17 +582,18 @@ impl App {
             self.file_list.cancel_drag();
             self.git_graph.cancel_drag();
             self.github_panel.cancel_drag();
+            self.tasks.panel.cancel_drag();
         }
 
         // Border dragging for panel resize (works in both orientations)
         if self.repo_area.width > 0 {
             // Compute border positions and mouse coordinate along the layout
-            // axis. border3 (graph|github) only exists while the panel is shown.
+            // axis. border3 (aux|graph) only exists while an aux panel is shown.
             let (border1, border2, border3, mouse_pos, total, origin) = if self.horizontal_layout {
                 (
                     self.repo_area.x + self.repo_area.width,
                     self.changes_area.x + self.changes_area.width,
-                    self.graph_area.x + self.graph_area.width,
+                    self.github_area.x + self.github_area.width,
                     mouse.column,
                     self.repo_area.width
                         + self.changes_area.width
@@ -577,7 +605,7 @@ impl App {
                 (
                     self.repo_area.y + self.repo_area.height,
                     self.changes_area.y + self.changes_area.height,
-                    self.graph_area.y + self.graph_area.height,
+                    self.github_area.y + self.github_area.height,
                     mouse.row,
                     self.repo_area.height
                         + self.changes_area.height
@@ -593,6 +621,7 @@ impl App {
                     // border's wider hit zone must not steal text selection.
                     if self.git_graph.is_on_scroll_indicator(pos)
                         || self.file_list.is_on_scroll_indicator(pos)
+                        || (self.tasks.visible && self.tasks.panel.is_on_scroll_indicator(pos))
                         || self.text_selection_area(pos).is_some()
                     {
                         self.dragging_border = None;
@@ -602,7 +631,7 @@ impl App {
                             (0u8, mouse_pos.abs_diff(border1)),
                             (1, mouse_pos.abs_diff(border2)),
                         ];
-                        if self.github_visible {
+                        if self.aux_panel_visible() {
                             candidates.push((2, mouse_pos.abs_diff(border3)));
                         }
                         self.dragging_border = candidates
@@ -641,6 +670,8 @@ impl App {
                 self.focus = FocusPanel::Graph;
             } else if self.github_visible && self.github_area.contains(pos) {
                 self.focus = FocusPanel::GitHub;
+            } else if self.tasks.visible && self.github_area.contains(pos) {
+                self.focus = FocusPanel::Tasks;
             }
         }
 

@@ -51,6 +51,15 @@ impl<'a> AttentionWalker<'a> {
             .is_some_and(|summary| summary.needs_attention())
     }
 
+    fn needs_worktree_attention(&self, path: &Path) -> bool {
+        self.needs_attention(path)
+            || self
+                .list
+                .worktree_tasks
+                .get(path)
+                .is_some_and(|badge| badge.readiness == crate::tasks::TaskReadiness::Closed)
+    }
+
     fn next_pos(&mut self, row: &DisplayRow, visible: bool) -> ((usize, usize), bool) {
         if visible && let Some(&di) = self.visible_pos.get(row) {
             self.cursor = (di, 0);
@@ -144,7 +153,7 @@ impl<'a> AttentionWalker<'a> {
         for (wi, wt) in status.worktree_info.iter().enumerate() {
             let wt_row = DisplayRow::Worktree(ri, wi);
             let (wt_pos, is_wt_visible) = self.next_pos(&wt_row, wt_visible);
-            if self.needs_attention(&wt.path) {
+            if self.needs_worktree_attention(&wt.path) {
                 let target = if is_wt_visible {
                     AttentionTarget::Visible(wt_row)
                 } else {

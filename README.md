@@ -249,10 +249,11 @@ remote default. To remove the comparison, run
 | `o` | Open selected repo/worktree (new multiplexer split/pane or `[open]` command) |
 | `v` | Review selected repo/worktree's diff vs its base branch (new multiplexer tab/window) |
 | `G` | Open or focus live multiplexer sessions for the selected repo/worktree |
-| `A` | Jump to the next repo or worktree with an agent needing attention (`▲` blocked, `✕` error, `✓` done) |
+| `A` | Jump to the next repo or worktree needing attention (`▲` blocked, `✕` error, `✓` done, or closed bound task) |
 | `p` | Pull the selected repo/worktree |
 | `P` | Push the selected repo/worktree |
 | `=` | Toggle the GitHub panel (issues/PRs) for the selected repo |
+| `T` | Toggle the local Tasks panel (Beads `.beads/`) for the selected repo |
 | `a` | Add a repo (opens path input with tab completion) |
 | `d` | Remove selected repo, or worktree if a worktree row is selected (with confirmation) |
 | `s` | Cycle sort order (A-Z / Z-A / Dirty first) |
@@ -342,6 +343,53 @@ Each pull request row shows its rolled-up CI status: a green `✓` when checks p
 | `Esc` / `q` | Close the preview |
 | `c` | Cycle state filter: open → all → closed |
 | `p` | Hide the panel |
+
+### Tasks panel
+
+Shares the optional 4th panel slot with the GitHub panel. Activates automatically when the selected repo has a local task store (`.beads/` or `TASKS.md` / `.tasks/TASKS.md`, opt-out via `[tasks] enabled = false`), paying zero subprocess cost on repos without one. Press `T` to toggle or switch to Tasks, and `=` to switch to GitHub.
+
+| Provider (`[tasks] provider`) | Store / CLI | Auto-detected | Claim (`w`) |
+|-------------------------------|-------------|---------------|-------------|
+| `beads` | `.beads/` via `bd` | Yes (1st in `auto`) | `bd update <id> --claim` |
+| `markdown` | `TASKS.md` or `.tasks/TASKS.md` (zero dependencies) | Yes (2nd in `auto`) | Updates `- [ ]` to `- [~]` atomically |
+| `github` | GitHub Issues via `gh` | No (explicit opt-in) | `gh issue edit <n> --add-assignee @me` |
+| `custom` | User JSON commands (`list_command`, `detail_command`, `claim_command`) | No (explicit opt-in) | Runs `claim_command` with `GITPANE_TASK_ID` |
+
+Each task row shows its execution readiness (`●` ready, `◐` in progress, `⊘` blocked, `✓` closed, `◌` deferred), priority (`P0` to `P4`), ID, title, active blockers, and a `⎇` marker when a linked worktree is already bound to that task.
+
+Worktrees bind to tasks via local Git config (`branch.<name>.gitpaneTask`, read in-process via `gix` with zero extra subprocesses, with automatic read fallback to legacy `branch.<name>.gitpaneBead` and whole-token branch-name matching). Bound worktrees display compact task badges (`◐ bd-a1b2`, `✓ T-1`) in the Repositories panel and VS Code Explorer. When a bound task transitions to `closed`, `A` (attention jump) includes that worktree so you can review (`v`), push (`P`), and remove (`d`) it cleanly.
+
+| Key | Action |
+|-----|--------|
+| `j` / `↓` | Next task / scroll detail preview |
+| `k` / `↑` | Previous task / scroll detail preview |
+| `Enter` | Toggle detail preview (dependencies, blocks, description, design, notes, comments) |
+| `w` | Instant launchpad: claim task, create worktree `<id>-<slug>` (or jump to its existing bound worktree without duplicating it), bind `branch.<name>.gitpaneTask`, and launch `[tasks] launch_command` (or `[open]`) with `{path}`, `{task_id}`, and `{task_title}` |
+| `c` | Cycle filter: active → ready → all → closed |
+| `y` | Copy selected task ID |
+| `Esc` / `q` | Close detail preview |
+| `T` | Hide the Tasks panel |
+
+#### Parallel worktree placement and agent recipes
+
+By default, pressing `w` opens one multiplexer pane per task beside GitPane (or inherits `[open] placement`), which works well for 1 to 2 parallel agents. When running 3 or more parallel worktrees in Rex or tmux, set `launch_placement = "new-tab"` so each worktree gets its own window/tab, or `launch_placement = "ask"` to choose split vs new tab per task.
+
+```toml
+[tasks]
+# Claude Code in a dedicated Rex/tmux tab per worktree:
+launch_command = 'claude "Work on {task_id}: {task_title}"'
+launch_placement = "new-tab"
+
+# Codex:
+# launch_command = 'codex "Work on {task_id}: {task_title}"'
+
+# Antigravity CLI:
+# launch_command = 'agy "Work on {task_id}: {task_title}"'
+```
+
+For `provider = "markdown"`, top-level GFM checkboxes (`- [ ]` ready/open, `- [~]` or `- [/]` in progress, `- [-]` deferred, `- [x]` closed) support optional IDs (`[T-1]`, `` `T-1` ``, `**T-1**`, or `T-1:`), priorities (`P0` to `P4`), dependency tags (`(blocked_by: T-1, T-2)`), and indented body lines for the detail pane.
+
+For `provider = "custom"` (Linear, Jira, Taskwarrior, Shortcut, Plane, or internal scripts), configure `list_command` (and optional `detail_command` / `claim_command`). GitPane passes `GITPANE_TASK_FILTER` (`active` | `ready` | `all` | `closed`), `GITPANE_TASK_ID`, and `GITPANE_REPO_PATH` as environment variables rather than interpolating them into shell text, and reads a JSON array (or `{"items": [...]}`) of task objects (`id`, `title`, and optional `status`, `readiness`, `priority`, `blocked_by`, `assignee`, `updated_at`).
 
 ### Mouse
 
@@ -441,6 +489,15 @@ show_stats = true        # Show +N/-M diff stats per commit
 [github]
 enabled = true           # Show the GitHub issues/PRs panel (via `gh`); opt-out, on by default
 inbox = "selected"       # PR inbox (`F6`) scope: "selected", "local", "global", or "off"
+
+[tasks]
+enabled = true           # Local Tasks panel (`.beads/`, `TASKS.md`, GitHub, or custom); zero cost when absent
+provider = "auto"        # "auto" | "beads" | "markdown" | "github" | "custom" | "none"
+# launch_command = 'claude "Work on {task_id}: {task_title}"'
+# launch_placement = "new-tab"       # "split-right" | "new-tab" | "ask" | ...
+# list_command = "my-tasks list --json"    # used when provider = "custom"
+# detail_command = "my-tasks show --json"  # reads $GITPANE_TASK_ID
+# claim_command = "my-tasks claim --json"  # reads $GITPANE_TASK_ID
 
 [session]
 # backend = "auto"         # Override multiplexer detection ("tmux", "rex", "orca", "herdr-app",

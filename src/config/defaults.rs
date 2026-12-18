@@ -23,6 +23,28 @@ pub(super) fn default_github_enabled() -> bool {
     true
 }
 
+impl Default for TasksConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_tasks_enabled(),
+            provider: default_tasks_provider(),
+            launch_command: None,
+            launch_placement: None,
+            list_command: None,
+            detail_command: None,
+            claim_command: None,
+        }
+    }
+}
+
+pub(super) fn default_tasks_enabled() -> bool {
+    true
+}
+
+pub(super) fn default_tasks_provider() -> String {
+    "auto".to_string()
+}
+
 impl Default for OpenConfig {
     fn default() -> Self {
         Self {
@@ -207,6 +229,7 @@ impl Default for Config {
             graph: GraphConfig::default(),
             submodules: SubmoduleConfig::default(),
             github: GithubConfig::default(),
+            tasks: TasksConfig::default(),
             open: OpenConfig::default(),
             review: ReviewConfig::default(),
             worktree: WorktreeConfig::default(),

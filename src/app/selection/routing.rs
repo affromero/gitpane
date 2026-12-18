@@ -33,6 +33,7 @@ impl App {
         self.file_list.cancel_drag();
         self.git_graph.cancel_drag();
         self.github_panel.cancel_drag();
+        self.tasks.panel.cancel_drag();
     }
 
     pub(in crate::app) fn text_selection_area(&mut self, position: Position) -> Option<Rect> {
@@ -45,6 +46,8 @@ impl App {
             self.git_graph.text_selection_area(position)
         } else if self.github_visible && self.github_area.contains(position) {
             self.github_panel.text_selection_area(position)
+        } else if self.tasks.visible && self.github_area.contains(position) {
+            self.tasks.panel.text_selection_area(position)
         } else {
             None
         }
@@ -86,6 +89,8 @@ impl App {
             self.git_graph.handle_mouse_event(mouse)?
         } else if self.github_visible && self.github_area.contains(pos) {
             self.github_panel.handle_mouse_event(mouse)?
+        } else if self.tasks.visible && self.github_area.contains(pos) {
+            self.tasks.panel.handle_mouse_event(mouse)?
         } else {
             None
         };
