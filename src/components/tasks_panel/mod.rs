@@ -393,14 +393,14 @@ impl TasksPanel {
     fn draw_list(&mut self, frame: &mut Frame, area: Rect) {
         self.list_area = area;
         let f = &self.theme.file_list;
-        let border_color = if self.focused {
+        let border_color = if self.focused && !self.has_detail() {
             f.border_focused
         } else {
             f.border_unfocused
         };
 
         let switch_hint = if self.show_github_switch_hint {
-            " \u{00b7} GitHub [=]"
+            " \u{00b7} [=]"
         } else {
             ""
         };
@@ -420,11 +420,11 @@ impl TasksPanel {
             let provider = if self.provider_name.is_empty() {
                 String::new()
             } else {
-                format!(" {}", self.provider_name)
+                format!("{} \u{00b7} ", self.provider_name)
             };
             format!(
-                " Tasks{provider}: {} ({}, {ready}R/{active}W){switch_hint} ",
-                self.repo_name, self.filter_label
+                " Tasks ({provider}{} \u{00b7} {ready}R/{active}W){switch_hint} ",
+                self.filter_label
             )
         };
 

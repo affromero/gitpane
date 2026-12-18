@@ -399,6 +399,18 @@ impl App {
             TasksAction::SelectionSettled(generation) => {
                 if generation == self.tasks.select_gen {
                     self.request_tasks(false);
+                    // Also fetch TaskFilter::All when the selected repo has linked
+                    // worktrees so closed-task worktree badges resolve immediately.
+                    if self.tasks.filter != TaskFilter::All
+                        && let Some((id, path, _)) = self.tasks_target()
+                        && let Some(idx) = self.repo_list.resolve_index(&id)
+                        && self.repo_list.repos[idx]
+                            .status
+                            .as_ref()
+                            .is_some_and(|s| !s.worktree_info.is_empty())
+                    {
+                        self.request_tasks_for(id, path, TaskFilter::All, false);
+                    }
                     self.refresh_tasks_panel();
                 }
             }

@@ -189,36 +189,42 @@ impl App {
                     self.action_tx.send(Action::ExitStashView)?;
                 } else {
                     match self.focus {
-                        FocusPanel::GitHub | FocusPanel::Tasks => self.focus = FocusPanel::Graph,
                         FocusPanel::Graph => {
                             self.git_graph.close_detail();
-                            self.focus = FocusPanel::Changes;
+                            self.focus = if self.github_visible {
+                                FocusPanel::GitHub
+                            } else if self.tasks.visible {
+                                FocusPanel::Tasks
+                            } else {
+                                FocusPanel::Changes
+                            };
                         }
+                        FocusPanel::GitHub | FocusPanel::Tasks => self.focus = FocusPanel::Changes,
                         FocusPanel::Changes => self.focus = FocusPanel::Repos,
                         FocusPanel::Repos => self.action_tx.send(Action::Quit)?,
                     }
                 }
             }
             KeyCode::Tab => {
-                // Cycle focus right, skipping the 4th panel when hidden.
+                // Cycle focus right in visual order (Repos -> Changes -> [Aux] -> Graph).
                 self.focus = match self.focus {
                     FocusPanel::Repos => FocusPanel::Changes,
+                    FocusPanel::Changes if self.github_visible => FocusPanel::GitHub,
+                    FocusPanel::Changes if self.tasks.visible => FocusPanel::Tasks,
                     FocusPanel::Changes => FocusPanel::Graph,
-                    FocusPanel::Graph if self.github_visible => FocusPanel::GitHub,
-                    FocusPanel::Graph if self.tasks.visible => FocusPanel::Tasks,
+                    FocusPanel::GitHub | FocusPanel::Tasks => FocusPanel::Graph,
                     FocusPanel::Graph => FocusPanel::Repos,
-                    FocusPanel::GitHub | FocusPanel::Tasks => FocusPanel::Repos,
                 };
             }
             KeyCode::BackTab => {
-                // Cycle focus left, skipping the 4th panel when hidden.
+                // Cycle focus left in visual order (Graph -> [Aux] -> Changes -> Repos).
                 self.focus = match self.focus {
-                    FocusPanel::Repos if self.github_visible => FocusPanel::GitHub,
-                    FocusPanel::Repos if self.tasks.visible => FocusPanel::Tasks,
                     FocusPanel::Repos => FocusPanel::Graph,
-                    FocusPanel::Changes => FocusPanel::Repos,
+                    FocusPanel::Graph if self.github_visible => FocusPanel::GitHub,
+                    FocusPanel::Graph if self.tasks.visible => FocusPanel::Tasks,
                     FocusPanel::Graph => FocusPanel::Changes,
-                    FocusPanel::GitHub | FocusPanel::Tasks => FocusPanel::Graph,
+                    FocusPanel::GitHub | FocusPanel::Tasks => FocusPanel::Changes,
+                    FocusPanel::Changes => FocusPanel::Repos,
                 };
             }
             KeyCode::Char('r') => {
@@ -500,12 +506,12 @@ impl App {
         // Border dragging for panel resize (works in both orientations)
         if self.repo_area.width > 0 {
             // Compute border positions and mouse coordinate along the layout
-            // axis. border3 (graph|github) only exists while the panel is shown.
+            // axis. border3 (aux|graph) only exists while an aux panel is shown.
             let (border1, border2, border3, mouse_pos, total, origin) = if self.horizontal_layout {
                 (
                     self.repo_area.x + self.repo_area.width,
                     self.changes_area.x + self.changes_area.width,
-                    self.graph_area.x + self.graph_area.width,
+                    self.github_area.x + self.github_area.width,
                     mouse.column,
                     self.repo_area.width
                         + self.changes_area.width
@@ -517,7 +523,7 @@ impl App {
                 (
                     self.repo_area.y + self.repo_area.height,
                     self.changes_area.y + self.changes_area.height,
-                    self.graph_area.y + self.graph_area.height,
+                    self.github_area.y + self.github_area.height,
                     mouse.row,
                     self.repo_area.height
                         + self.changes_area.height

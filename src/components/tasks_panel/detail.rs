@@ -28,7 +28,7 @@ impl TasksPanel {
         let g = &self.theme.graph;
 
         let title = match &self.detail {
-            Some(d) => format!(" {} \u{2014} {} (Esc to close) ", d.id, d.title),
+            Some(d) => format!(" {}: {} (Esc to close) ", d.id, d.title),
             None => " Task detail (Esc to close) ".to_string(),
         };
         let block = Block::default()

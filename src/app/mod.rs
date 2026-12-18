@@ -167,9 +167,10 @@ pub(crate) struct App {
     dragging_border: Option<u8>,
     text_selection: selection::TextSelection,
     /// Fraction of the layout axis for each border (0.0..1.0). Index 0 is the
-    /// repos/changes split, 1 the changes/graph split, and 2 the graph/github
-    /// split (live only when the GitHub panel is shown). Applies to width in
-    /// horizontal mode, height in vertical mode.
+    /// repos/changes split, 1 the changes/(aux or graph) split, and 2 the
+    /// aux/graph split (live only when the GitHub or Tasks panel is shown;
+    /// Git Graph is always last). Applies to width in horizontal mode, height
+    /// in vertical mode.
     border_frac: [f64; 3],
     /// True when the layout is horizontal (side-by-side panels)
     horizontal_layout: bool,
@@ -384,7 +385,7 @@ impl App {
             clipboard: None,
             dragging_border: None,
             text_selection: selection::TextSelection::default(),
-            border_frac: [0.25, 0.50, 0.78],
+            border_frac: [0.25, 0.50, 0.72],
             horizontal_layout: false,
             update_version: None,
             update_position,

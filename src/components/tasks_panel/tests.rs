@@ -72,10 +72,10 @@ fn renders_tasks_with_readiness_glyphs_blockers_and_switch_hint() {
         .unwrap();
     let rendered = buffer_text(&terminal);
     assert!(
-        rendered.contains("Tasks beads: my-app (active, 1R/0W)"),
+        rendered.contains("Tasks (beads · active · 1R/0W)"),
         "{rendered}"
     );
-    assert!(rendered.contains("GitHub [=]"), "{rendered}");
+    assert!(rendered.contains("[=]"), "{rendered}");
     assert!(
         rendered.contains("● P1 demo-1 Add streaming parser"),
         "{rendered}"

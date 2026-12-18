@@ -369,3 +369,56 @@ fn task_launch_argv_mode_expands_task_placeholders_without_shell() {
         ])
     );
 }
+
+#[tokio::test]
+async fn git_graph_is_always_last_in_horizontal_and_vertical_layouts() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    std::fs::create_dir_all(repo_dir.join(".git")).unwrap();
+    std::fs::create_dir_all(repo_dir.join(".beads")).unwrap();
+
+    let mut app = make_app_with_repo(repo_dir);
+    app.toggle_tasks_panel();
+
+    // Horizontal (width >= 100): Repos | Changes | Tasks | Git Graph (last).
+    let mut wide = Terminal::new(TestBackend::new(140, 28)).unwrap();
+    wide.draw(|frame| app.draw(frame).unwrap()).unwrap();
+    assert!(app.horizontal_layout);
+    assert!(app.tasks.visible);
+    assert!(app.repo_area.x < app.changes_area.x);
+    assert!(app.changes_area.x < app.github_area.x);
+    assert!(
+        app.github_area.x < app.graph_area.x,
+        "expected Tasks ({:?}) before Git Graph ({:?})",
+        app.github_area,
+        app.graph_area
+    );
+
+    // Tab cycles left-to-right matching visual order: Repos -> Changes -> Tasks -> Graph -> Repos.
+    app.focus = FocusPanel::Repos;
+    let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+    app.handle_key_event(tab).unwrap();
+    assert_eq!(app.focus, FocusPanel::Changes);
+    app.handle_key_event(tab).unwrap();
+    assert_eq!(app.focus, FocusPanel::Tasks);
+    app.handle_key_event(tab).unwrap();
+    assert_eq!(app.focus, FocusPanel::Graph);
+    app.handle_key_event(tab).unwrap();
+    assert_eq!(app.focus, FocusPanel::Repos);
+
+    // Vertical (width < 100): Repos / Changes / Tasks / Git Graph (bottommost).
+    let mut narrow = Terminal::new(TestBackend::new(80, 28)).unwrap();
+    narrow.draw(|frame| app.draw(frame).unwrap()).unwrap();
+    assert!(!app.horizontal_layout);
+    assert!(app.repo_area.y < app.changes_area.y);
+    assert!(app.changes_area.y < app.github_area.y);
+    assert!(
+        app.github_area.y < app.graph_area.y,
+        "expected Tasks ({:?}) above Git Graph ({:?})",
+        app.github_area,
+        app.graph_area
+    );
+}

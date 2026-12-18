@@ -88,14 +88,14 @@ impl App {
         };
         self.normalize_panel_borders(axis, show_aux);
 
+        // Panel order: Repos | Changes | [Tasks / GitHub] | Git Graph (always last).
         let (repo_area, changes_area, graph_area, github_area) = if self.horizontal_layout {
             let w = main_area.width as f64;
             let c1 = (self.border_frac[0] * w).round() as u16;
             let c2 = ((self.border_frac[1] - self.border_frac[0]) * w).round() as u16;
             if show_aux {
-                // graph is fraction-sized; aux panel takes the remainder, so
-                // dragging the graph/aux border resizes them together (as the
-                // changes/graph border does for changes + graph).
+                // Aux panel (Tasks or GitHub) sits in slot 3; Git Graph stays last
+                // and takes the remainder so dragging border 2 resizes them together.
                 let c3 = ((self.border_frac[2] - self.border_frac[1]) * w).round() as u16;
                 let chunks = Layout::default()
                     .direction(Direction::Horizontal)
@@ -106,7 +106,7 @@ impl App {
                         Constraint::Min(8),
                     ])
                     .split(main_area);
-                (chunks[0], chunks[1], chunks[2], chunks[3])
+                (chunks[0], chunks[1], chunks[3], chunks[2])
             } else {
                 let chunks = Layout::default()
                     .direction(Direction::Horizontal)
@@ -133,7 +133,7 @@ impl App {
                         Constraint::Min(3),
                     ])
                     .split(main_area);
-                (chunks[0], chunks[1], chunks[2], chunks[3])
+                (chunks[0], chunks[1], chunks[3], chunks[2])
             } else {
                 let chunks = Layout::default()
                     .direction(Direction::Vertical)
@@ -171,12 +171,12 @@ impl App {
         self.repo_list.pr_worktree_highlight = self.workflow.highlighted_worktree();
         self.repo_list.draw(frame, repo_area)?;
         self.file_list.draw(frame, changes_area)?;
-        self.git_graph.draw(frame, graph_area)?;
         match active_aux {
             Some(AuxPanel::GitHub) => self.github_panel.draw(frame, github_area)?,
             Some(AuxPanel::Tasks) => self.tasks.panel.draw(frame, github_area)?,
             None => {}
         }
+        self.git_graph.draw(frame, graph_area)?;
 
         // Paint thick seam borders in horizontal mode to signal "draggable".
         // Vertical mode doesn't need this — the full-width horizontal borders
@@ -185,6 +185,11 @@ impl App {
             use ratatui::style::Style;
 
             let buf = frame.buffer_mut();
+            let third_x = if show_aux {
+                github_area.x
+            } else {
+                graph_area.x
+            };
             let mut seams = vec![
                 (
                     self.dragging_border == Some(0),
@@ -194,14 +199,14 @@ impl App {
                 (
                     self.dragging_border == Some(1),
                     changes_area.x + changes_area.width.saturating_sub(1),
-                    graph_area.x,
+                    third_x,
                 ),
             ];
             if show_aux {
                 seams.push((
                     self.dragging_border == Some(2),
-                    graph_area.x + graph_area.width.saturating_sub(1),
-                    github_area.x,
+                    github_area.x + github_area.width.saturating_sub(1),
+                    graph_area.x,
                 ));
             }
             for (dragging, x_a, x_b) in seams {
@@ -224,12 +229,17 @@ impl App {
             use ratatui::style::Style;
             let style = Style::default().fg(self.theme.overlay.border_drag_active);
             let buf = frame.buffer_mut();
+            let third_y = if show_aux {
+                github_area.y
+            } else {
+                graph_area.y
+            };
             let mut seams = vec![
                 (self.dragging_border == Some(0), changes_area.y),
-                (self.dragging_border == Some(1), graph_area.y),
+                (self.dragging_border == Some(1), third_y),
             ];
             if show_aux {
-                seams.push((self.dragging_border == Some(2), github_area.y));
+                seams.push((self.dragging_border == Some(2), graph_area.y));
             }
             for (dragging, y) in seams {
                 if !dragging {
