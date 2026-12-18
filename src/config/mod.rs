@@ -128,16 +128,18 @@ pub(crate) struct WatchConfig {
     /// a newly-cloned repo appears.
     #[serde(default = "default_discovery_cooldown_secs")]
     pub discovery_cooldown_secs: u64,
-    /// Stop periodic polls/fetches when this instance's tmux pane is hidden
-    /// (detached session, background window, or zoomed away) or the session
-    /// has been input-idle. Only the visible, active instance does work.
-    /// Outside tmux, input idleness alone drives it.
+    /// Stop periodic polls/fetches when this pane is hidden (detached session,
+    /// background window/tab, or zoomed sibling under tmux, Rex, or official
+    /// Herdr desktop) or, when client-wide activity is available (tmux), after
+    /// the session goes input-idle. Without a visibility probe, local input
+    /// idleness alone drives deep sleep.
     #[serde(default = "default_sleep_when_hidden")]
     pub sleep_when_hidden: bool,
     /// Seconds without input before periodic work stops. Under tmux a
-    /// visible pane dozes (watcher refreshes still land); outside tmux the
-    /// instance deep-sleeps and watcher refreshes pause too until the next
-    /// input.
+    /// visible pane dozes after client-wide inactivity (watcher refreshes
+    /// still land); under Rex and official Herdr desktop a visible pane stays
+    /// awake and sleeps only when hidden; without visibility probing the
+    /// instance deep-sleeps and watcher refreshes pause until the next input.
     #[serde(default = "default_doze_after_secs")]
     pub doze_after_secs: u64,
 }
@@ -214,6 +216,32 @@ pub(crate) struct SubmoduleConfig {
     pub warn_unpushed: bool,
 }
 
+/// Scope of the terminal PR inbox (`F6`) and its status-bar review bell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum InboxScope {
+    /// Disable the PR inbox (`F6` shortcut, status-bar bell, and background polling).
+    Off,
+    /// Show PRs for the currently selected repository only.
+    #[default]
+    Selected,
+    /// Show PRs across all local repositories in the workspace.
+    Local,
+    /// Show PRs across all of GitHub.
+    Global,
+}
+
+impl InboxScope {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Selected => "selected",
+            Self::Local => "local",
+            Self::Global => "global",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct GithubConfig {
     /// Show the GitHub panel (open issues/PRs for the selected repo, fetched via
@@ -223,6 +251,12 @@ pub(crate) struct GithubConfig {
     /// on PATH; absent, gitpane keeps the usual three panels with no error.
     #[serde(default = "default_github_enabled")]
     pub enabled: bool,
+    /// Scope of the PR inbox (`F6`) and status-bar review notification badge:
+    /// `"selected"` (default, currently selected repo), `"local"` (all repos in
+    /// the workspace), `"global"` (all of GitHub), or `"off"` (disabled).
+    /// Setting `enabled = false` disables both the GitHub panel and the inbox.
+    #[serde(default)]
+    pub inbox: InboxScope,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -131,6 +131,7 @@ VS Code Settings for **Gitpane**:
 | `gitpane.refreshInterval` | `5` | Seconds between visible repository status, expanded-file and graph refreshes, from 1 to 300. |
 | `gitpane.fetchInterval` | `30` | Seconds between automatic workspace fetches while Gitpane is visible on macOS or Linux. Set to `0` to turn it off. |
 | `gitpane.showSessionLiveness` | `true` | Show live session indicators and monitor sessions while the view is visible. |
+| `gitpane.githubInbox` | `native` | PR inbox (`F6` / inbox toolbar button) and review-request badge scope: `native` (inherits `[github] inbox` and `enabled`), `selected`, `local`, `global`, or `off`. |
 | `gitpane.graph.firstParent` | `false` | Start newly opened graphs in first-parent mode. |
 | `gitpane.graph.labelMaxLength` | `-1` | Inherit native label length, or set 0 to 120 characters. Zero displays an ellipsis. |
 | `gitpane.backendPath` | empty | Use the bundled backend, or enter an absolute path to a compatible Gitpane executable on the workspace host. |
@@ -416,11 +417,13 @@ watch_worktree_dirs = false   # Opt in to nested worktree watches; polling still
 poll_local_secs = 5           # Local status poll interval (catches missed watcher events)
 poll_fetch_secs = 30          # Remote fetch poll interval (updates ahead/behind from origin)
 discovery_cooldown_secs = 5   # Min seconds between automatic rescans on root dir changes (new clones)
-sleep_when_hidden = true      # Stop polling when idle/hidden: probes pane visibility under tmux, Rex, and
-                              # official Herdr desktop; elsewhere pauses polling, fetching, and watcher
-                              # refreshes after input-idle until the next key, click, scroll, paste, resize, or focus change
-doze_after_secs = 120         # Input-idle seconds before a visible pane stops polling (watcher still refreshes
-                              # under Doze; without visibility probing this gates everything until input wakes it)
+sleep_when_hidden = true      # Stop polling when hidden: probes pane visibility under tmux, Rex, and
+                              # official Herdr desktop (tmux also dozes on client-wide inactivity);
+                              # elsewhere pauses polling, fetching, and watcher refreshes after
+                              # input-idle until the next key, click, scroll, paste, resize, or focus change
+doze_after_secs = 120         # Input-idle seconds before periodic polling stops under tmux (Doze,
+                              # watcher still refreshes) or terminals without visibility probing
+                              # (DeepSleep until input wakes it). Visible Rex/Herdr desktop panes stay awake.
 
 [ui]
 sync_repos = true            # Refresh additions/removals from other running instances
@@ -437,6 +440,7 @@ show_stats = true        # Show +N/-M diff stats per commit
 
 [github]
 enabled = true           # Show the GitHub issues/PRs panel (via `gh`); opt-out, on by default
+inbox = "selected"       # PR inbox (`F6`) scope: "selected", "local", "global", or "off"
 
 [session]
 # backend = "auto"         # Override multiplexer detection ("tmux", "rex", "orca", "herdr-app",

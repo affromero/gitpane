@@ -9,21 +9,21 @@ const configuration = values => ({ get: (key, fallback) => Object.hasOwn(values,
 test('unset preferences retain native values and remembered workspace sorting', () => {
   assert.deepEqual(readPreferences(configuration({}), 'dirty'), {
     fontSize: 0, statusAlignment: 'left', sortOrder: 'dirty', refreshInterval: 5000, fetchInterval: 30000, worktreeExpansion: undefined,
-    showOutsideWorktrees: true, autoDiscoverSubmodules: true, showSessionLiveness: true, graphFirstParent: false, graphLabelMaxLength: undefined
+    showOutsideWorktrees: true, autoDiscoverSubmodules: true, showSessionLiveness: true, githubInbox: 'native', graphFirstParent: false, graphLabelMaxLength: undefined
   });
   assert.equal(readPreferences(configuration({}), 'obsolete').sortOrder, 'workspace');
   assert.deepEqual(readPreferences(configuration({ fontSize: 18, statusAlignment: 'right', sortOrder: 'reverse', refreshInterval: 1, fetchInterval: 0,
     'worktrees.defaultVisibility': 'collapsed', 'worktrees.showOutsideWorkspace': false, 'submodules.autoDiscover': false, showSessionLiveness: false,
-    'graph.firstParent': true, 'graph.labelMaxLength': 0 }), 'dirty'), {
+    githubInbox: 'off', 'graph.firstParent': true, 'graph.labelMaxLength': 0 }), 'dirty'), {
     fontSize: 18, statusAlignment: 'right', sortOrder: 'reverse', refreshInterval: 1000, fetchInterval: 0, worktreeExpansion: false,
-    showOutsideWorktrees: false, autoDiscoverSubmodules: false, showSessionLiveness: false, graphFirstParent: true, graphLabelMaxLength: 0
+    showOutsideWorktrees: false, autoDiscoverSubmodules: false, showSessionLiveness: false, githubInbox: 'off', graphFirstParent: true, graphLabelMaxLength: 0
   });
 });
 
 test('invalid preferences fail visibly rather than substituting defaults', () => {
   for (const [key, values] of Object.entries({ fontSize: [-1, 1, 7, 41, 12.5], statusAlignment: ['center', null], sortOrder: ['invalid', null], refreshInterval: [0, 301, 1.5, '5'],
     fetchInterval: [-1, 3601, 1.5, '30'], 'worktrees.defaultVisibility': [true, 'invalid'], 'worktrees.showOutsideWorkspace': [0, 'true'], 'submodules.autoDiscover': [0, 'true'], showSessionLiveness: [0, 'true'],
-    'graph.firstParent': [null, 1], 'graph.labelMaxLength': [-2, 121, 1.5] })) {
+    githubInbox: ['workspace', true, null], 'graph.firstParent': [null, 1], 'graph.labelMaxLength': [-2, 121, 1.5] })) {
     for (const value of values) assert.throws(() => readPreferences(configuration({ [key]: value })),
       error => error.message.includes(`gitpane.${key}`));
   }
@@ -33,17 +33,22 @@ test('settings are discoverable in the manifest at their supported scopes', () =
   const { contributes } = require('../package.json');
   const properties = contributes.configuration.properties;
   for (const key of ['fontSize', 'statusAlignment', 'sortOrder', 'worktrees.defaultVisibility', 'worktrees.showOutsideWorkspace', 'refreshInterval', 'fetchInterval', 'showSessionLiveness',
-    'submodules.autoDiscover', 'graph.firstParent', 'graph.labelMaxLength', 'sessionBackend']) {
+    'githubInbox', 'submodules.autoDiscover', 'graph.firstParent', 'graph.labelMaxLength', 'sessionBackend']) {
     assert.equal(properties[`gitpane.${key}`].scope, 'window');
   }
+  assert.equal(properties['gitpane.githubInbox'].default, 'native');
+  assert.deepEqual(properties['gitpane.githubInbox'].enum, ['native', 'selected', 'local', 'global', 'off']);
   assert.equal(properties['gitpane.backendPath'].scope, 'machine');
   assert.equal(properties['gitpane.worktrees.showOutsideWorkspace'].default, true);
   assert.equal(properties['gitpane.submodules.autoDiscover'].default, true);
   assert.equal(properties['gitpane.sessionBackend'].ignoreSync, true);
   assert.deepEqual(contributes.views.explorer.map(view => view.id), ['gitpane.repositories']);
   assert.ok(contributes.commands.some(item => item.command === 'gitpane.openSettings'));
+  assert.ok(contributes.commands.some(item => item.command === 'gitpane.openInbox'));
   assert.ok(contributes.menus['view/title'].some(item => item.command === 'gitpane.openSettings' &&
     item.when === 'view == gitpane.repositories'));
+  assert.ok(contributes.menus['view/title'].some(item => item.command === 'gitpane.openInbox' &&
+    item.when === 'view == gitpane.repositories && !gitpane.inboxDisabled'));
 });
 
 test('open settings searches the running extension identity after a publisher migration', async () => {

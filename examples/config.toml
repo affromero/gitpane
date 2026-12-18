@@ -85,6 +85,14 @@ show_stats = true
 # gitpane keeps the usual three panels and shows no error (default: true).
 enabled = true
 
+# Scope of the PR inbox (`F6`) and its status-bar review bell:
+#   "selected" (default) - filter to the currently selected repository
+#   "local"              - filter to repositories in this gitpane workspace
+#   "global"             - search all of GitHub
+#   "off"                - disable the PR inbox and status-bar bell
+# Setting `enabled = false` above disables both the GitHub panel and the inbox.
+inbox = "selected"
+
 [session]
 # Multiplexer backend override. "auto" (default) detects the active multiplexer
 # from the environment and local socket reachability.

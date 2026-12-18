@@ -371,7 +371,9 @@ fn process(
             Ok(
                 json!({"expand_worktrees": options.theme.ui.expand_worktrees,
                 "launcher_keys": launcher_keys,
-                "review_configured": options.theme.review.command.as_deref().is_some_and(|command| !command.trim().is_empty())}),
+                "review_configured": options.theme.review.command.as_deref().is_some_and(|command| !command.trim().is_empty()),
+                "github_enabled": options.theme.github.enabled,
+                "github_inbox": options.theme.github.inbox}),
             )
         }
         "themes_list" => {
@@ -590,6 +592,8 @@ fn process(
         "compare_revisions" => graph::compare_revisions(scope, params(request.params)?),
         "github_list" => github::list(scope, params(request.params)?),
         "github_detail" => github::detail(scope, params(request.params)?),
+        "github_inbox_list" => github::inbox_list(scope, params(request.params)?),
+        "github_inbox_inspect" => github::inbox_inspect(scope, params(request.params)?),
         "sort_repositories" => repo_sort::sort(scope, params(request.params)?),
         _ => Err(BridgeError::new("invalid_request", "unknown bridge method")),
     }

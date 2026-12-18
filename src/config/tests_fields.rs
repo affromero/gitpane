@@ -239,26 +239,53 @@ fn test_submodule_config_parse() {
 fn test_github_config_defaults() {
     let config: Config = toml::from_str("").unwrap();
     assert!(config.github.enabled);
+    assert_eq!(config.github.inbox, InboxScope::Selected);
     assert!(Config::default().github.enabled);
+    assert_eq!(Config::default().github.inbox, InboxScope::Selected);
 }
 
 #[test]
 fn test_github_config_roundtrip() {
-    let mut config = Config::default();
-    config.github.enabled = false;
-    let serialized = toml::to_string_pretty(&config).unwrap();
-    let loaded: Config = toml::from_str(&serialized).unwrap();
-    assert!(!loaded.github.enabled);
+    for inbox in [
+        InboxScope::Off,
+        InboxScope::Selected,
+        InboxScope::Local,
+        InboxScope::Global,
+    ] {
+        let mut config = Config::default();
+        config.github.enabled = false;
+        config.github.inbox = inbox;
+        let serialized = toml::to_string_pretty(&config).unwrap();
+        let loaded: Config = toml::from_str(&serialized).unwrap();
+        assert!(!loaded.github.enabled);
+        assert_eq!(loaded.github.inbox, inbox);
+    }
 }
 
 #[test]
 fn test_github_config_parse() {
-    let toml_str = r#"
+    for (raw, expected) in [
+        ("off", InboxScope::Off),
+        ("selected", InboxScope::Selected),
+        ("local", InboxScope::Local),
+        ("global", InboxScope::Global),
+    ] {
+        let toml_str = format!(
+            r#"
+                [github]
+                enabled = false
+                inbox = "{raw}"
+            "#
+        );
+        let config: Config = toml::from_str(&toml_str).unwrap();
+        assert!(!config.github.enabled);
+        assert_eq!(config.github.inbox, expected);
+    }
+    let invalid = r#"
         [github]
-        enabled = false
+        inbox = "workspace"
     "#;
-    let config: Config = toml::from_str(toml_str).unwrap();
-    assert!(!config.github.enabled);
+    assert!(toml::from_str::<Config>(invalid).is_err());
 }
 
 #[test]
