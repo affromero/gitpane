@@ -163,6 +163,7 @@ impl App {
                 for (repo_id, path) in to_spawn {
                     self.spawn_status_query(repo_id, path, StatusPollMode::ManualFetch);
                 }
+                self.refresh_inbox_reviews(true);
             }
             Action::PollLocal => {
                 self.poll_local();
@@ -183,6 +184,7 @@ impl App {
                 for (repo_id, path) in to_spawn {
                     self.spawn_status_query(repo_id, path, StatusPollMode::BackgroundFetch);
                 }
+                self.refresh_inbox_reviews(false);
             }
             Action::RefreshRepo(ref id) => {
                 // Watcher-triggered: fast local-only, no spinner. A

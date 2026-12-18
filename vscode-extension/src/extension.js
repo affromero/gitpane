@@ -10,6 +10,7 @@ const { ComparisonPanels } = require('./comparison-panels');
 const { BranchReviewProvider } = require('./branch-review-provider');
 const { GithubProvider } = require('./github-provider');
 const { TasksProvider } = require('./tasks-provider');
+const { PrInbox } = require('./pr-inbox');
 const { SubmoduleProvider } = require('./submodule-provider');
 const { SessionProvider } = require('./session-provider');
 const { sessionSnapshotFields } = require('./session-liveness');
@@ -249,6 +250,7 @@ class GitpaneViewProvider {
         ? { expandWorktrees: this.worktreeExpansion ?? this.worktreeDisplay.value } : {}),
       launcherKeys: this.worktreeDisplay?.launcherKeys || [],
       reviewConfigured: this.worktreeDisplay?.reviewConfigured === true,
+      inboxEnabled: this.prInbox?.enabled === true,
       ...(this.theme?.value ? { theme: this.theme.payload() } : {}),
       ...(this.theme && !this.theme.value ? { themeClear: true } : {}),
       emptyMessage: children.find(node => node.type === 'info')?.message,
@@ -805,8 +807,13 @@ async function activate(context) {
     const repo = provider.currentRepository(id);
     if (repo && guard()) sidebarGraph.open(repo, () => guard() && !!provider.currentRepository(id));
   });
+  const prInbox = new PrInbox({ vscode, tree, backend, provider, worktreeDisplay, workspaceViews });
   provider.openWorktreeGraph = openWorktreeGraph;
   provider.openLauncherShortcut = (repo, guard, selector) => launchers.open(repo, guard, selector);
+  const openRepoPanel = target => async (id, guard = () => true) => {
+    const repo = provider.currentRepository(id);
+    if (repo && guard()) await target.open(repo, guard);
+  };
   provider.actions = new SidebarActions({ vscode, mutations,
     compareRepository: (id, guard) => { const repo = provider.currentRepository(id); if (repo && guard()) comparisons.open(repo, () => !!provider.currentRepository(id)); },
     compareWorktree: async (id, guard) => { if (!guard()) return; if (!provider.currentOwner(id)) await provider.inspectExternalWorktree(id, guard); if (guard()) await openWorktreeGraph(id, () => true, comparisons); },
@@ -854,30 +861,12 @@ async function activate(context) {
       return !!selected && !!await provider.waitForCurrentChange(selected);
     },
     resolveWorktree: id => provider.resolveWorktree(id),
-    reviewBranch: async (id, guard = () => true) => {
-      const repo = provider.currentRepository(id);
-      if (repo && guard()) await review.open(repo, guard);
-    },
-    openGithub: async (id, guard = () => true) => {
-      const repo = provider.currentRepository(id);
-      if (repo && guard()) await github.open(repo, guard);
-    },
-    openTasks: async (id, guard = () => true) => {
-      const repo = provider.currentRepository(id);
-      if (repo && guard()) await tasks.open(repo, guard);
-    },
-    openSession: async (id, guard = () => true) => {
-      const repo = provider.currentRepository(id);
-      if (repo && guard()) await sessions.open(repo, guard);
-    },
-    openTerminal: async (id, guard = () => true) => {
-      const repo = provider.currentRepository(id);
-      if (repo && guard()) await terminals.open(repo, guard);
-    },
-    openLauncher: async (id, guard = () => true) => {
-      const repo = provider.currentRepository(id);
-      if (repo && guard()) await launchers.open(repo, guard);
-    },
+    reviewBranch: openRepoPanel(review),
+    openGithub: openRepoPanel(github),
+    openTasks: openRepoPanel(tasks),
+    openSession: openRepoPanel(sessions),
+    openTerminal: openRepoPanel(terminals),
+    openLauncher: openRepoPanel(launchers),
     openWorktreeGraph,
     reviewWorktree: async (id, guard = () => true) => {
       const repo = provider.currentWorktreeRepository(id);
@@ -905,15 +894,15 @@ async function activate(context) {
       if (refreshed.includes(sidebarGraph.repoKey)) await sidebarGraph.pollRevision();
     },
     refresh: () => provider.refresh() });
-  const settings = new ViewSettings(vscode, context, tree, provider, [graph, sidebarGraph, comparisons]);
-  context.subscriptions.push(settings, backend, theme, worktreeDisplay, themePicker, tree, provider, links, graph, comparisons, workspaceViews, review, github, tasks, sessions, terminals, launchers, submodules, pins, hidden, workspaceRepositories, mutations,
+  const settings = new ViewSettings(vscode, context, tree, provider, [graph, sidebarGraph, comparisons], prInbox);
+  context.subscriptions.push(settings, backend, theme, worktreeDisplay, themePicker, tree, provider, links, graph, comparisons, workspaceViews, review, github, tasks, prInbox, sessions, terminals, launchers, submodules, pins, hidden, workspaceRepositories, mutations,
     vscode.window.registerWebviewViewProvider('gitpane.repositories', provider),
     vscode.window.registerWebviewViewProvider('gitpane.changes', { resolveWebviewView: view => workspaceViews.resolveChangesView(view) }),
     vscode.window.registerWebviewViewProvider('gitpane.commitGraph', { resolveWebviewView: view => workspaceViews.resolveGraphView(view) }),
     vscode.workspace.registerTextDocumentContentProvider('gitpane-empty', { provideTextDocumentContent: () => '' }),
     vscode.workspace.registerTextDocumentContentProvider('gitpane-link', links),
     vscode.workspace.registerFileSystemProvider('gitpane-blob', links, { isReadonly: true, isCaseSensitive: true }),
-    vscode.commands.registerCommand('gitpane.refresh', () => provider.refresh(true)),
+    vscode.commands.registerCommand('gitpane.refresh', () => { prInbox.refreshNow(); return provider.refresh(true); }),
     vscode.commands.registerCommand('gitpane.pickTheme', () => themePicker.open()),
     vscode.commands.registerCommand('gitpane.fetchWorkspace', () => workspaceFetch.run()),
     vscode.commands.registerCommand('gitpane.addWorkspaceRepository', async () => {

@@ -250,11 +250,10 @@ impl App {
         self.status_bar.sort_order = self.sort_order;
         self.status_bar.error = self.error_message.clone();
         self.status_bar.success = self.success_message.clone();
+        let inbox_key = self.active_inbox_key();
         self.status_bar.inbox_hint = self
-            .config
-            .github
-            .enabled
-            .then(|| self.workflow.review_count());
+            .inbox_enabled()
+            .then(|| self.workflow.review_count(inbox_key.as_ref()));
         // Only inside a filter category does the status bar swap its repo
         // legend for the picker hint; the root screen keeps the legend.
         self.status_bar.overlay_hint = if self.graph_filter_picker.is_filtering() {
@@ -363,7 +362,11 @@ impl App {
             Line::from(vec![key("Shift+Tab"), desc("Cycle focus backward")]),
             Line::from(vec![key("Esc"), desc("Clear selection / close / go back")]),
             Line::from(vec![key("r"), desc("Refresh all repos")]),
-            Line::from(vec![key("F6"), desc("Open PR inbox")]),
+        ];
+        if self.inbox_enabled() {
+            lines.push(Line::from(vec![key("F6"), desc("Open PR inbox")]));
+        }
+        lines.extend([
             Line::from(vec![
                 key("F7"),
                 desc("Fetch selected repo with diagnostics"),
@@ -387,7 +390,7 @@ impl App {
             Line::from(vec![key("y"), desc("Copy selection or current item")]),
             Line::from(vec![key("Ctrl+C"), desc("Copy selection, otherwise quit")]),
             Line::from(vec![key("q"), desc("Quit")]),
-        ];
+        ]);
 
         match self.focus {
             FocusPanel::Repos => {

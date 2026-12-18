@@ -9,6 +9,8 @@ class WorktreeDisplay {
     this.value = undefined;
     this.launcherKeys = [];
     this.reviewConfigured = false;
+    this.githubEnabled = true;
+    this.githubInbox = 'selected';
     this.error = undefined;
     this.disposed = false;
     this.subscription = backend.onDidChange(state => {
@@ -20,6 +22,8 @@ class WorktreeDisplay {
       this.value = undefined;
       this.launcherKeys = [];
       this.reviewConfigured = false;
+      this.githubEnabled = true;
+      this.githubInbox = 'selected';
       this.error = undefined;
       this.notify();
     });
@@ -45,17 +49,23 @@ class WorktreeDisplay {
       if (!config || typeof config.expand_worktrees !== 'boolean') throw new Error('Gitpane returned invalid worktree display settings.');
       if ((config.launcher_keys !== undefined && (!Array.isArray(config.launcher_keys) ||
           !config.launcher_keys.every(key => typeof key === 'string' && [...key].length === 1 && !/[\x00-\x1f\x7f]/.test(key)))) ||
-          (config.review_configured !== undefined && typeof config.review_configured !== 'boolean')) throw new Error('Gitpane returned invalid launcher settings.');
+          (config.review_configured !== undefined && typeof config.review_configured !== 'boolean') ||
+          (config.github_enabled !== undefined && typeof config.github_enabled !== 'boolean') ||
+          (config.github_inbox !== undefined && !['off', 'selected', 'local', 'global'].includes(config.github_inbox))) throw new Error('Gitpane returned invalid launcher settings.');
       if (this.disposed || this.backend.generation !== generation || this.epoch !== epoch) return;
       this.value = config.expand_worktrees;
       this.launcherKeys = config.launcher_keys || [];
       this.reviewConfigured = config.review_configured === true;
+      this.githubEnabled = config.github_enabled !== false;
+      this.githubInbox = config.github_inbox || 'selected';
       this.error = undefined;
     } catch (error) {
       if (this.disposed || this.backend.generation !== generation || this.epoch !== epoch) return;
       this.value = undefined;
       this.launcherKeys = [];
       this.reviewConfigured = false;
+      this.githubEnabled = true;
+      this.githubInbox = 'selected';
       if (this.backend.state?.status === 'error') {
         this.error = undefined;
         this.generation = undefined;

@@ -152,6 +152,14 @@ pub(crate) fn render(
     );
     out.push('\n');
 
+    push_line(&mut out, "github:");
+    push_line(&mut out, &format!("  enabled: {}", config.github.enabled));
+    push_line(
+        &mut out,
+        &format!("  inbox: {}", config.github.inbox.as_str()),
+    );
+    out.push('\n');
+
     let task_store_repos = repos
         .iter()
         .filter(|path| crate::tasks::resolve_provider(path, &config.tasks).is_some())
@@ -315,6 +323,7 @@ mod tests {
         assert!(output.contains("watch_worktree_dirs: false"));
         assert!(output.contains("repos_discovered: 0"));
         assert!(output.contains("keybindings: 1 (b)"));
+        assert!(output.contains("github:\n  enabled: true\n  inbox: selected"));
         assert!(output.contains("warnings:\n  none"));
     }
 

@@ -128,7 +128,7 @@ impl App {
     /// The repo whose issues/PRs the panel targets: the parent repo of the
     /// current selection (worktrees and submodules share the parent's origin).
     /// Returns `(id, path, display_name)`.
-    fn github_target(&self) -> Option<(RepoId, std::path::PathBuf, String)> {
+    pub(super) fn github_target(&self) -> Option<(RepoId, std::path::PathBuf, String)> {
         if let Some(aw) = &self.active_worktree {
             let idx = self.repo_list.resolve_index(&aw.repo_id)?;
             let entry = &self.repo_list.repos[idx];
@@ -200,6 +200,7 @@ impl App {
         }
         self.request_github(false);
         self.refresh_github_panel();
+        self.refresh_inbox_reviews(false);
     }
 
     /// Manual `=` toggle: show/switch to the GitHub panel, or hide it if active.

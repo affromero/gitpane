@@ -614,6 +614,27 @@ fn doze_to_awake_does_not_replay_or_repaint() {
     assert!(drain_actions(&mut app).is_empty());
 }
 
+#[test]
+fn deep_sleep_to_doze_triggers_local_poll_and_repaints() {
+    let mut app = power_test_app();
+    drain_actions(&mut app);
+
+    app.handle_event(Event::Power(PowerState::DeepSleep))
+        .unwrap();
+    drain_actions(&mut app);
+
+    app.handle_event(Event::Power(PowerState::Doze)).unwrap();
+    let actions = drain_actions(&mut app);
+    assert!(
+        actions.iter().any(|a| matches!(a, Action::PollLocal)),
+        "waking from deep sleep into Doze must schedule a resync PollLocal"
+    );
+    assert!(
+        actions.iter().any(|a| matches!(a, Action::Render)),
+        "waking from deep sleep into Doze must repaint"
+    );
+}
+
 /// A refresh deferred by commit details must show new commits when details close.
 #[tokio::test]
 async fn worktree_refresh_shows_new_commits_after_closing_details() {

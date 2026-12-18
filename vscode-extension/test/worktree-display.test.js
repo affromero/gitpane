@@ -31,15 +31,19 @@ test('worktree display loads native settings and ignores stale workspaces', asyn
     requests[0].resolve({ expand_worktrees: true });
     await tick();
     assert.equal(display.value, undefined);
-    requests[1].resolve({ expand_worktrees: false, launcher_keys: ['w', 'j'], review_configured: true });
+    requests[1].resolve({ expand_worktrees: false, launcher_keys: ['w', 'j'], review_configured: true, github_enabled: false, github_inbox: 'local' });
     await tick();
     assert.equal(display.value, false);
     assert.equal(display.error, undefined);
     assert.deepEqual(display.launcherKeys, ['w', 'j']);
     assert.equal(display.reviewConfigured, true);
+    assert.equal(display.githubEnabled, false);
+    assert.equal(display.githubInbox, 'local');
     backend.emit('initializing');
     assert.deepEqual(display.launcherKeys, []);
     assert.equal(display.reviewConfigured, false);
+    assert.equal(display.githubEnabled, true);
+    assert.equal(display.githubInbox, 'selected');
   } finally { display.dispose(); }
 });
 

@@ -153,9 +153,14 @@ Restart the VS Code extension host after changing the worktree configuration.
 The repository menu also opens GitHub issues and pull requests for a
 `github.com` remote. Filter by open, closed or all, inspect descriptions,
 comments and available pull request diffs, or open an item on GitHub. Each
-list contains up to 50 issues and 50 pull requests. This feature requires the
-GitHub CLI (`gh`) on the workspace host, with network access and authentication
-for the repository. GitHub Enterprise hosts are not supported.
+list contains up to 50 issues and 50 pull requests. Use **Gitpane: Open PR Inbox**
+(the inbox toolbar button or `F6`) to browse open review requests and your own
+PRs, switch scopes via `gitpane.githubInbox` (`native`, `selected`, `local`,
+`global`, or `off`), and jump to matching local worktrees or GitHub. The Gitpane
+view badge shows pending review requests for the active scope and refreshes
+automatically while the view is visible. These features require the GitHub CLI
+(`gh`) on the workspace host, with network access and authentication for the
+repository. GitHub Enterprise hosts are not supported.
 
 Select a changed submodule to inspect its commit graph, committed pointer
 changes and current file changes. The submodule must be initialized and inside
@@ -372,6 +377,7 @@ also search Settings for `@ext:affromero.gitpane-vscode`.
 | `gitpane.refreshInterval` | `5` | Poll visible repository status, expanded file lists and graphs every 1 to 300 seconds. This does not fetch remotes or change session polling. |
 | `gitpane.fetchInterval` | `30` | Poll remotes while Gitpane is visible on macOS or Linux. Use `0` to turn it off, or an interval in seconds up to 3600. |
 | `gitpane.showSessionLiveness` | `true` | Monitor live sessions while the Explorer view is visible. Disabling it clears session indicators and stops probes. |
+| `gitpane.githubInbox` | `native` | PR inbox and review-request badge scope: `native` (inherits `[github] inbox` and `enabled`), `selected`, `local`, `global`, or `off` to opt out. |
 | `gitpane.graph.firstParent` | `false` | Start new graphs in first-parent mode. The graph toggle controls the graph already open. |
 | `gitpane.graph.labelMaxLength` | `-1` | Inherit the native graph label length. Values from 0 to 120 override it; 0 displays only an ellipsis. Hover still shows the full label. |
 | `gitpane.sessionBackend` | `auto` | Detect the multiplexer, or select `tmux`, `rex`, `orca`, `herdr-app`, `herdr-core`, `herdr`, `cmux`, `zellij`, `wezterm`, or `kitty`. Excluded from Settings Sync. |

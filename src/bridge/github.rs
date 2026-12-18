@@ -1,14 +1,19 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::git::github::{self, CheckState, GhItem};
+use crate::git::github::{
+    self, CheckState, GhItem,
+    inbox::{self, InboxList, ListScope, PullRequest},
+};
 
 use super::{BridgeError, scope::Scope};
 
 const MAX_NUMBER: u64 = 9_007_199_254_740_991;
 const MAX_RESPONSE: usize = 900 * 1024;
+const MAX_INBOX_REPOS: usize = 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,6 +28,26 @@ pub(super) struct DetailRequest {
     repo: PathBuf,
     kind: String,
     number: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct InboxListRequest {
+    scope: String,
+    #[serde(default)]
+    repo: Option<PathBuf>,
+    #[serde(default)]
+    repos: Vec<PathBuf>,
+    reviews: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct InboxInspectRequest {
+    repository: String,
+    number: u64,
+    #[serde(default)]
+    repos: Vec<PathBuf>,
 }
 
 fn target(scope: &Scope, repo: &Path) -> Result<(PathBuf, String, String), BridgeError> {
@@ -146,6 +171,130 @@ pub(super) fn detail(scope: &Scope, input: DetailRequest) -> Result<Value, Bridg
     )
 }
 
+fn validated_repos(scope: &Scope, repos: &[PathBuf]) -> Result<Vec<PathBuf>, BridgeError> {
+    if repos.len() > MAX_INBOX_REPOS {
+        return Err(BridgeError::new(
+            "invalid_request",
+            "too many repositories for PR inbox request",
+        ));
+    }
+    let mut seen = HashSet::new();
+    let mut validated = Vec::with_capacity(repos.len());
+    for repo in repos {
+        let canonical = scope.repository(repo)?;
+        if seen.insert(canonical.clone()) {
+            validated.push(canonical);
+        }
+    }
+    Ok(validated)
+}
+
+fn inbox_item(row: PullRequest) -> Result<Value, BridgeError> {
+    let repository = row.repository().to_owned();
+    let (owner, name) = repository.split_once('/').ok_or_else(|| {
+        BridgeError::new("github_error", "GitHub returned an invalid repository name")
+    })?;
+    if !github::safe_repository_pair(owner, name) || row.number == 0 || row.number > MAX_NUMBER {
+        return Err(BridgeError::new(
+            "github_error",
+            "GitHub returned an invalid pull request",
+        ));
+    }
+    Ok(json!({
+        "number": row.number,
+        "title": row.title,
+        "draft": row.is_draft,
+        "repository": repository,
+        "local_count": row.local_count,
+    }))
+}
+
+pub(super) fn inbox_list(scope: &Scope, input: InboxListRequest) -> Result<Value, BridgeError> {
+    let repos = validated_repos(scope, &input.repos)?;
+    let (list_scope, selected_check) = match input.scope.as_str() {
+        "selected" => {
+            let repo_path = input.repo.as_deref().ok_or_else(|| {
+                BridgeError::new(
+                    "invalid_request",
+                    "selected inbox scope requires a repository path",
+                )
+            })?;
+            let canonical = scope.repository(repo_path)?;
+            let slugs = inbox::remote_slugs(&canonical);
+            (
+                ListScope::Selected(canonical.clone()),
+                Some((repo_path.to_path_buf(), canonical, slugs)),
+            )
+        }
+        "local" => (ListScope::Local, None),
+        "global" => (ListScope::Global, None),
+        _ => {
+            return Err(BridgeError::new(
+                "invalid_request",
+                "invalid PR inbox scope",
+            ));
+        }
+    };
+    let listed = inbox::list(&list_scope, &repos, input.reviews)
+        .map_err(|error| BridgeError::new("github_error", error))?;
+    if let Some((original, canonical, before_slugs)) = selected_check {
+        let current = scope.repository(&original)?;
+        if current != canonical || inbox::remote_slugs(&canonical) != before_slugs {
+            return Err(BridgeError::new(
+                "repository_changed",
+                "repository or GitHub remote changed; refresh and try again",
+            ));
+        }
+    }
+    match listed {
+        InboxList::NotGithub => bounded(json!({"not_github": true, "prs": []})),
+        InboxList::PullRequests(rows) => {
+            let prs = rows
+                .into_iter()
+                .map(inbox_item)
+                .collect::<Result<Vec<_>, _>>()?;
+            bounded(json!({"not_github": false, "prs": prs}))
+        }
+    }
+}
+
+pub(super) fn inbox_inspect(
+    scope: &Scope,
+    input: InboxInspectRequest,
+) -> Result<Value, BridgeError> {
+    let (owner, name) = input
+        .repository
+        .split_once('/')
+        .ok_or_else(|| BridgeError::new("invalid_request", "invalid GitHub repository"))?;
+    if !github::safe_repository_pair(owner, name) || input.number == 0 || input.number > MAX_NUMBER
+    {
+        return Err(BridgeError::new("invalid_request", "invalid pull request"));
+    }
+    let repos = validated_repos(scope, &input.repos)?;
+    let preview = inbox::inspect_scoped(
+        &repos,
+        &input.repository,
+        input.number,
+        crate::session::env::Multiplexer::None,
+        |repo| scope.repository(repo).is_ok_and(|current| current == repo),
+        |wt| scope.repository(wt).is_ok(),
+    )
+    .map_err(|error| BridgeError::new("github_error", error.to_string()))?;
+    let mut targets = Vec::new();
+    for (path, _) in preview.targets {
+        if let Ok(canonical) = scope.repository(&path) {
+            targets.push(canonical.to_string_lossy().into_owned());
+        }
+    }
+    bounded(json!({
+        "repository": input.repository,
+        "number": input.number,
+        "title": preview.title,
+        "body": preview.body,
+        "targets": targets,
+    }))
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -243,6 +392,163 @@ exit 1
             .env("GITPANE_TEST_GITHUB_ROOT", temp.path())
             .env("GITPANE_TEST_GITHUB_LOG", temp.path().join("gh.log"))
             .output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn inbox_list_and_inspect_enforce_workspace_scope_and_deduplicate_repos() {
+        if let Some(root) = std::env::var_os("GITPANE_TEST_INBOX_ROOT") {
+            let root = PathBuf::from(root);
+            let repo = root.join("workspace/repo");
+            let local_only = root.join("workspace/local");
+            let scope = Scope::new(vec![root.join("workspace")]).unwrap();
+
+            let not_github = inbox_list(
+                &scope,
+                InboxListRequest {
+                    scope: "selected".into(),
+                    repo: Some(local_only.clone()),
+                    repos: vec![local_only.clone()],
+                    reviews: true,
+                },
+            )
+            .unwrap();
+            assert_eq!(not_github["not_github"], true);
+            assert_eq!(not_github["prs"], json!([]));
+
+            let selected = inbox_list(
+                &scope,
+                InboxListRequest {
+                    scope: "selected".into(),
+                    repo: Some(repo.clone()),
+                    repos: vec![repo.clone(), repo.clone()],
+                    reviews: true,
+                },
+            )
+            .unwrap();
+            assert_eq!(selected["not_github"], false);
+            assert_eq!(selected["prs"].as_array().unwrap().len(), 1);
+            assert_eq!(selected["prs"][0]["number"], 14);
+            assert_eq!(selected["prs"][0]["local_count"], 1);
+
+            let local = inbox_list(
+                &scope,
+                InboxListRequest {
+                    scope: "local".into(),
+                    repo: None,
+                    repos: vec![repo.clone()],
+                    reviews: true,
+                },
+            )
+            .unwrap();
+            assert_eq!(local["prs"].as_array().unwrap().len(), 1);
+            assert_eq!(local["prs"][0]["repository"], "owner/repo");
+
+            let preview = inbox_inspect(
+                &scope,
+                InboxInspectRequest {
+                    repository: "owner/repo".into(),
+                    number: 14,
+                    repos: vec![repo.clone()],
+                },
+            )
+            .unwrap();
+            assert_eq!(preview["title"], "Scoped PR");
+            assert_eq!(preview["targets"], json!([]));
+
+            let outside = inbox_list(
+                &scope,
+                InboxListRequest {
+                    scope: "selected".into(),
+                    repo: Some(root.join("outside")),
+                    repos: Vec::new(),
+                    reviews: true,
+                },
+            )
+            .unwrap_err();
+            assert_eq!(outside.code, "outside_workspace");
+
+            let invalid_scope = inbox_list(
+                &scope,
+                InboxListRequest {
+                    scope: "off".into(),
+                    repo: None,
+                    repos: Vec::new(),
+                    reviews: true,
+                },
+            )
+            .unwrap_err();
+            assert_eq!(invalid_scope.code, "invalid_request");
+
+            let invalid_pr = inbox_inspect(
+                &scope,
+                InboxInspectRequest {
+                    repository: "../evil".into(),
+                    number: 14,
+                    repos: Vec::new(),
+                },
+            )
+            .unwrap_err();
+            assert_eq!(invalid_pr.code, "invalid_request");
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace/repo");
+        let local_only = temp.path().join("workspace/local");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&local_only).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let repo = crate::git::test_fixture::TestRepo::init(&workspace);
+        repo.add_remote("origin", "https://github.com/owner/repo.git");
+        crate::git::test_fixture::TestRepo::init(&local_only);
+        crate::git::test_fixture::TestRepo::init(&outside);
+        let bin = temp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let gh = bin.join("gh");
+        std::fs::write(
+            &gh,
+            r##"#!/bin/sh
+if [ "$1" = search ] && [ "$2" = prs ]; then
+  case "$*" in
+    *--repo=owner/repo*)
+      printf '%s' '[{"number":14,"title":"Scoped PR","isDraft":false,"repository":{"nameWithOwner":"owner/repo"}}]'
+      exit 0
+      ;;
+    *)
+      printf '%s' '[{"number":14,"title":"Scoped PR","isDraft":false,"repository":{"nameWithOwner":"owner/repo"}},{"number":99,"title":"External PR","isDraft":false,"repository":{"nameWithOwner":"other/ext"}}]'
+      exit 0
+      ;;
+  esac
+fi
+if [ "$1" = pr ] && [ "$2" = view ]; then
+  printf '%s' '{"title":"Scoped PR","body":"Details","headRefName":"feat","headRepository":{"name":"repo"},"headRepositoryOwner":{"login":"owner"}}'
+  exit 0
+fi
+exit 1
+"##,
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )))
+        .unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "bridge::github::tests::inbox_list_and_inspect_enforce_workspace_scope_and_deduplicate_repos",
+                "--nocapture",
+            ])
+            .env("PATH", path)
+            .env("GITPANE_TEST_INBOX_ROOT", temp.path())
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "{}\n{}",

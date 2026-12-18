@@ -93,6 +93,7 @@ impl App {
                         // silently no-op'ing against the stale row model.
                         self.sort_repos();
                         self.rebuild_watcher();
+                        self.workflow.invalidate_local_cache();
                         self.action_tx.send(Action::RefreshRepo(repo_id.clone()))?;
                         self.action_tx.send(Action::SelectRepo(repo_id))?;
                     }
@@ -160,6 +161,8 @@ impl App {
                     self.rebuild_watcher();
                     self.prune_github_cache(std::slice::from_ref(&id.0));
                     self.prune_tasks_cache(std::slice::from_ref(&id.0));
+                    self.workflow
+                        .prune_review_cache(std::slice::from_ref(&id.0));
                     // Fix selection
                     if self.repo_list.repos.is_empty() {
                         self.repo_list.state.select(None);
@@ -209,6 +212,13 @@ impl App {
                     .register_action_handler(self.action_tx.clone())?;
                 self.repo_list.init()?;
                 self.rebuild_watcher();
+                let keep_ids: std::collections::HashSet<RepoId> = self
+                    .repo_list
+                    .repos
+                    .iter()
+                    .map(|repo| RepoId(repo.path.clone()))
+                    .collect();
+                self.workflow.retain_repo_caches(&keep_ids);
                 self.action_tx.send(Action::PollLocal)?;
                 self.sort_repos();
                 self.repo_list.resync_rows(keep);
@@ -239,6 +249,10 @@ impl App {
                     // don't keep growing across the session.
                     self.prune_github_cache(&diff.removed);
                     self.prune_tasks_cache(&diff.removed);
+                    self.workflow.prune_review_cache(&diff.removed);
+                    if !diff.added.is_empty() {
+                        self.workflow.invalidate_local_cache();
+                    }
                     for path in &diff.removed {
                         let id = RepoId(path.clone());
                         self.clear_repo_poll_state(&id);
