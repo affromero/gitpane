@@ -939,10 +939,13 @@ impl App {
                 }
                 if previous == PowerState::DeepSleep && state != PowerState::DeepSleep {
                     self.sync_shared_config();
-                    // Waking from deep sleep: the Tui's re-enabled local
-                    // timer already fires an immediate PollLocal; here we
-                    // replay a deferred root change and repaint the stale
-                    // frame right away.
+                    // Waking from deep sleep: when waking to Awake, the Tui's
+                    // re-enabled local timer already fires an immediate
+                    // PollLocal. If waking directly into Doze, schedule one
+                    // local poll here so changes missed while hidden resync.
+                    if state == PowerState::Doze {
+                        self.action_tx.send(Action::PollLocal)?;
+                    }
                     if self.discovery_deferred {
                         self.discovery_deferred = false;
                         self.handle_event(Event::ReposRootChanged)?;
