@@ -22,6 +22,7 @@ const MENU_WIDTH: u16 = 26;
 enum MenuAction {
     Open,
     Review,
+    ReviewInLeaf,
     /// Attach a single live session directly.
     GotoSession(String),
     /// Several live sessions: open the picker to choose.
@@ -41,6 +42,8 @@ enum MenuAction {
     SubmoduleUpdateLatest,
     // File-row actions (menu opened via `show_file`).
     OpenFile,
+    PreviewInLeaf,
+    DiffImageInRexStage,
     OpenMergeTool,
     RevealFile,
     CopyFilePath,
@@ -84,6 +87,8 @@ pub(crate) struct MenuContext {
     /// Which multiplexer this runs under, so live-session items say "tmux" or
     /// "herdr tab" and the attach suffix matches the backend.
     pub mux: crate::session::env::Multiplexer,
+    /// Whether `leaf` is installed on `PATH` (offers `Review in Leaf`).
+    pub has_leaf: bool,
 }
 
 /// File-row context that decides which file actions the menu offers.
@@ -102,6 +107,10 @@ pub(crate) struct FileMenuContext {
     /// Submodule row that is already pinned in the repo list: its entry's id,
     /// resolved by the caller so Remove targets the exact listed path.
     pub submodule_repo: Option<RepoId>,
+    /// Whether `leaf` is installed on `PATH` (offers `Preview in Leaf`).
+    pub has_leaf: bool,
+    /// Whether `rexstage` is installed on `PATH` (offers `Diff image (RexStage)`).
+    pub has_rexstage: bool,
 }
 
 pub(crate) struct ContextMenu {
@@ -152,6 +161,7 @@ impl ContextMenu {
             live_sessions,
             goto_command,
             mux,
+            has_leaf,
         } = ctx;
         self.visible = true;
         self.repo_id = Some(repo_id);
@@ -170,6 +180,9 @@ impl ContextMenu {
             item("Open".into(), MenuAction::Open),
             item("Review changes".into(), MenuAction::Review),
         ];
+        if has_leaf {
+            launch.push(item("Review in Leaf".into(), MenuAction::ReviewInLeaf));
+        }
         // The session item label says what is live and where it opens.
         let (live_kind, live_plural) = mux.session_nouns();
         let where_suffix = mux.focus_suffix(&goto_command);
@@ -269,6 +282,8 @@ impl ContextMenu {
             is_submodule,
             conflicted,
             submodule_repo,
+            has_leaf,
+            has_rexstage,
         } = ctx;
         self.visible = true;
         self.repo_id = Some(repo_id);
@@ -300,11 +315,27 @@ impl ContextMenu {
         }
 
         // Always available: inspect the file or its enclosing folder.
-        let mut inspect = vec![
-            item("Open".into(), MenuAction::OpenFile),
-            item("Open folder".into(), MenuAction::RevealFile),
-            item("Copy path".into(), MenuAction::CopyFilePath),
-        ];
+        let mut inspect = vec![item("Open".into(), MenuAction::OpenFile)];
+        if !is_submodule {
+            if has_leaf {
+                inspect.push(item("Preview in Leaf".into(), MenuAction::PreviewInLeaf));
+            }
+            if has_rexstage
+                && !is_untracked
+                && crate::app::launch::preview::is_image_path(
+                    self.file_path
+                        .as_deref()
+                        .unwrap_or_else(|| std::path::Path::new("")),
+                )
+            {
+                inspect.push(item(
+                    "Diff image (RexStage)".into(),
+                    MenuAction::DiffImageInRexStage,
+                ));
+            }
+        }
+        inspect.push(item("Open folder".into(), MenuAction::RevealFile));
+        inspect.push(item("Copy path".into(), MenuAction::CopyFilePath));
         if conflicted && !is_submodule {
             inspect.insert(
                 0,
@@ -419,6 +450,7 @@ impl ContextMenu {
         let action = match item.action {
             MenuAction::Open => Action::OpenAt(id),
             MenuAction::Review => Action::ReviewAt(id),
+            MenuAction::ReviewInLeaf => Action::ReviewInLeaf(id),
             MenuAction::GotoSession(ref s) => Action::GotoSession(s.clone()),
             MenuAction::GotoSessionPicker => Action::GotoSessionPicker(id),
             MenuAction::NewWorktree => Action::OpenNewWorktree {
@@ -443,6 +475,10 @@ impl ContextMenu {
             // File actions carry the right-clicked path; `?` makes them no-ops if
             // the menu is somehow in repo mode (no file_path).
             MenuAction::OpenFile => Action::OpenFile(id, self.file_path.clone()?),
+            MenuAction::PreviewInLeaf => Action::PreviewInLeaf(id, self.file_path.clone()?),
+            MenuAction::DiffImageInRexStage => {
+                Action::DiffImageInRexStage(id, self.file_path.clone()?)
+            }
             MenuAction::OpenMergeTool => Action::OpenMergeTool(id, self.file_path.clone()?),
             MenuAction::RevealFile => Action::RevealFile(id, self.file_path.clone()?),
             MenuAction::CopyFilePath => Action::CopyFilePath(id, self.file_path.clone()?),
@@ -637,6 +673,8 @@ mod file_menu_tests {
                 is_submodule,
                 conflicted: false,
                 submodule_repo: pinned.then(|| RepoId(repo.join("a.txt"))),
+                has_leaf: false,
+                has_rexstage: false,
             },
         );
         menu
@@ -724,6 +762,7 @@ mod file_menu_tests {
                 }],
                 goto_command: String::new(),
                 mux: Multiplexer::HerdrApp,
+                has_leaf: false,
             },
         );
         let idx = menu
@@ -760,6 +799,7 @@ mod file_menu_tests {
                 live_sessions: Vec::new(),
                 goto_command: String::new(),
                 mux: Multiplexer::None,
+                has_leaf: false,
             },
         );
         let idx = menu
@@ -777,5 +817,96 @@ mod file_menu_tests {
                 open_after: true,
             }) if repo_id == RepoId(PathBuf::from("/repo"))
         ));
+    }
+
+    #[test]
+    fn leaf_and_rexstage_menu_items_gate_on_availability_and_file_kind() {
+        use crate::session::env::Multiplexer;
+
+        let repo = PathBuf::from("/repo");
+        let mut repo_menu = ContextMenu::new(Arc::new(Theme::default()));
+        repo_menu.show(
+            RepoId(repo.clone()),
+            0,
+            0,
+            MenuContext {
+                ahead: 0,
+                behind: 0,
+                has_submodules: false,
+                is_worktree: false,
+                live_sessions: Vec::new(),
+                goto_command: String::new(),
+                mux: Multiplexer::Rex,
+                has_leaf: true,
+            },
+        );
+        let r_idx = repo_menu
+            .rows
+            .iter()
+            .position(|row| matches!(row, MenuRow::Item(item) if item.label == "Review in Leaf"))
+            .expect("Review in Leaf item present");
+        repo_menu.state.select(Some(r_idx));
+        assert!(matches!(
+            repo_menu.activate_selected(),
+            Some(Action::ReviewInLeaf(id)) if id == RepoId(repo.clone())
+        ));
+
+        let mut img_menu = ContextMenu::new(Arc::new(Theme::default()));
+        img_menu.show_file(
+            RepoId(repo.clone()),
+            0,
+            0,
+            FileMenuContext {
+                path: PathBuf::from("plots/loss.png"),
+                directory: repo.clone(),
+                staged: false,
+                unstaged: true,
+                is_untracked: false,
+                is_submodule: false,
+                conflicted: false,
+                submodule_repo: None,
+                has_leaf: true,
+                has_rexstage: true,
+            },
+        );
+        let labels = item_labels(&img_menu);
+        assert!(labels.contains(&"Preview in Leaf".to_string()));
+        assert!(labels.contains(&"Diff image (RexStage)".to_string()));
+        let d_idx = img_menu
+            .rows
+            .iter()
+            .position(
+                |row| matches!(row, MenuRow::Item(item) if item.label == "Diff image (RexStage)"),
+            )
+            .expect("Diff image item present");
+        img_menu.state.select(Some(d_idx));
+        assert!(matches!(
+            img_menu.activate_selected(),
+            Some(Action::DiffImageInRexStage(id, p))
+                if id == RepoId(repo.clone()) && p == std::path::Path::new("plots/loss.png")
+        ));
+
+        // Untracked image offers Preview in Leaf, not Diff image (no HEAD version).
+        let mut untracked_img = ContextMenu::new(Arc::new(Theme::default()));
+        untracked_img.show_file(
+            RepoId(repo.clone()),
+            0,
+            0,
+            FileMenuContext {
+                path: PathBuf::from("plots/new.png"),
+                directory: repo.clone(),
+                staged: false,
+                unstaged: true,
+                is_untracked: true,
+                is_submodule: false,
+                conflicted: false,
+                submodule_repo: None,
+                has_leaf: true,
+                has_rexstage: true,
+            },
+        );
+        let u_labels = item_labels(&untracked_img);
+        assert!(u_labels.contains(&"Preview in Leaf".to_string()));
+        assert!(!u_labels.contains(&"Diff image (RexStage)".to_string()));
     }
 }

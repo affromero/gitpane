@@ -42,22 +42,20 @@ pub(crate) fn describe_spawn_error(e: &io::Error) -> String {
 }
 
 /// Fast `PATH` check for a `git` executable without spawning a subprocess.
-///
-/// Used at TUI startup to warn when `git` is missing without delaying the first
-/// frame or spawning a child process on every launch.
-pub(crate) fn git_on_path() -> bool {
+/// Fast, no-subprocess check for whether `name` exists on `PATH`.
+pub(crate) fn executable_on_path(name: &str) -> bool {
     let Some(path_var) = std::env::var_os("PATH") else {
         return false;
     };
-    git_on_path_in(&path_var)
+    executable_on_path_in(name, &path_var)
 }
 
-fn git_on_path_in(path_var: &std::ffi::OsStr) -> bool {
+pub(crate) fn executable_on_path_in(name: &str, path_var: &std::ffi::OsStr) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::env::split_paths(path_var).any(|dir| {
-            std::fs::metadata(dir.join("git"))
+            std::fs::metadata(dir.join(name))
                 .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
         })
     }
@@ -67,16 +65,29 @@ fn git_on_path_in(path_var: &std::ffi::OsStr) -> bool {
             std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
         let exts: Vec<&str> = pathext.split(';').filter(|ext| !ext.is_empty()).collect();
         std::env::split_paths(path_var).any(|dir| {
-            dir.join("git").is_file()
+            dir.join(name).is_file()
                 || exts
                     .iter()
-                    .any(|ext| dir.join(format!("git{ext}")).is_file())
+                    .any(|ext| dir.join(format!("{name}{ext}")).is_file())
         })
     }
     #[cfg(not(any(unix, windows)))]
     {
-        std::env::split_paths(path_var).any(|dir| dir.join("git").is_file())
+        std::env::split_paths(path_var).any(|dir| dir.join(name).is_file())
     }
+}
+
+/// Fast, no-subprocess check for whether `git` exists on `PATH`.
+///
+/// Used at TUI startup to warn when `git` is missing without delaying the first
+/// frame or spawning a child process on every launch.
+pub(crate) fn git_on_path() -> bool {
+    executable_on_path("git")
+}
+
+#[cfg(test)]
+fn git_on_path_in(path_var: &std::ffi::OsStr) -> bool {
+    executable_on_path_in("git", path_var)
 }
 
 /// Whether the `git` executable is available on PATH. Probed once (via

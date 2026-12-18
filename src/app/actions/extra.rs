@@ -283,6 +283,7 @@ impl App {
                         .cloned()
                         .collect();
                 if let Some(target) = self.repo_list.resolve_target(id) {
+                    let viewers = crate::app::launch::preview::available_viewers();
                     self.context_menu.show(
                         id.clone(),
                         col,
@@ -295,6 +296,7 @@ impl App {
                             live_sessions,
                             goto_command: self.config.goto.command.clone(),
                             mux: self.mux,
+                            has_leaf: viewers.leaf,
                         },
                     );
                 }
@@ -329,6 +331,7 @@ impl App {
                             .map(|r| RepoId(r.path.clone()))
                     })
                     .flatten();
+                let viewers = crate::app::launch::preview::available_viewers();
                 self.context_menu.show_file(
                     id.clone(),
                     col,
@@ -342,6 +345,8 @@ impl App {
                         is_submodule,
                         conflicted,
                         submodule_repo,
+                        has_leaf: viewers.leaf,
+                        has_rexstage: viewers.rexstage,
                     },
                 );
             }
