@@ -14,6 +14,7 @@ impl Default for GithubConfig {
     fn default() -> Self {
         Self {
             enabled: default_github_enabled(),
+            inbox: InboxScope::default(),
         }
     }
 }

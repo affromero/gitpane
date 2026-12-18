@@ -20,6 +20,9 @@ class WorkspaceViews {
     this.graphView = undefined;
     this.graphOwner = undefined;
     this.unifiedView = undefined;
+    this.badge = undefined;
+    this.onSelectionChange = undefined;
+    this.onVisibilityChange = undefined;
     this.unifiedDisposables = [];
     this.resolvingUnified = false;
     this.graphDisposables = [];
@@ -48,14 +51,20 @@ class WorkspaceViews {
     return this.provider.view?.visible === true || this.changes?.view.visible === true || this.graphView?.visible === true;
   }
 
+  setBadge(badge) {
+    this.badge = badge;
+    const target = this.unifiedView || this.provider.view;
+    if (target) target.badge = badge;
+  }
+
   updateOwners(snapshot) {
     const owners = new Map();
-    const visit = repo => {
-      owners.set(repo.id, { owner: repo, kind: 'repo' });
-      for (const child of repo.submodules || []) visit(child);
+    const visit = (repo, rootId = repo.id) => {
+      owners.set(repo.id, { owner: repo, kind: 'repo', rootId });
+      for (const child of repo.submodules || []) visit(child, rootId);
       for (const worktree of repo.worktrees || []) {
-        owners.set(worktree.id, { owner: worktree, kind: 'worktree', parent: repo.id });
-        for (const child of worktree.submodules || []) visit(child);
+        owners.set(worktree.id, { owner: worktree, kind: 'worktree', parent: repo.id, rootId });
+        for (const child of worktree.submodules || []) visit(child, rootId);
       }
     };
     for (const repo of snapshot.repositories) visit(repo);
@@ -71,7 +80,8 @@ class WorkspaceViews {
   }
 
   setSelection(id, remember = false) {
-    if (this.selectedId !== id) {
+    const changed = this.selectedId !== id;
+    if (changed) {
       if (this.selectedId) this.releaseChanges('changes', this.selectedId);
       this.selectedId = id;
       this.selectionEpoch++;
@@ -84,6 +94,7 @@ class WorkspaceViews {
       const saved = this.context.workspaceState?.update('gitpane.selectedRepository', this.preferredPath);
       saved?.catch(error => this.vscode.window.showErrorMessage(`Gitpane could not remember the selected repository: ${error.message}`));
     }
+    if (changed) this.onSelectionChange?.();
   }
 
   select(id) {
@@ -106,7 +117,7 @@ class WorkspaceViews {
     }
     if (!this.changes?.ready || this.changes.view.visible === false ||
         message.ownerId !== this.selectedId || message.selectionEpoch !== this.selectionEpoch) return false;
-    if (message.type === 'refresh') return true;
+    if (message.type === 'refresh' || message.type === 'openInbox') return true;
     if (!this.current(this.selectedId)) return false;
     if (message.type === 'action') return ['inspectExternalWorktree', 'pruneWorktree'].includes(message.action) && message.id === this.selectedId;
     if (['loadChanges', 'releaseChanges', 'changesPage', 'searchChanges', 'shortcut'].includes(message.type) &&
@@ -154,8 +165,10 @@ class WorkspaceViews {
       clearTimeout(this.provider.refreshChangesTimer);
       this.provider.refreshChangesTimer = undefined;
     }
+    if (!this.unifiedView && this.provider.view) this.provider.view.badge = this.badge;
     this.publish();
     this.provider.scheduleChangesRefresh();
+    this.onVisibilityChange?.();
   }
 
   publish() {
@@ -256,6 +269,7 @@ class WorkspaceViews {
     for (const disposable of this.unifiedDisposables) disposable.dispose();
     this.unifiedDisposables = [];
     this.unifiedView = view;
+    view.badge = this.badge;
     this.resetSurface('repositories');
     this.resetSurface('changes');
     this.resetSurface('graph');

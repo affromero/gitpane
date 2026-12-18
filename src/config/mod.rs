@@ -216,6 +216,32 @@ pub(crate) struct SubmoduleConfig {
     pub warn_unpushed: bool,
 }
 
+/// Scope of the terminal PR inbox (`F6`) and its status-bar review bell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum InboxScope {
+    /// Disable the PR inbox (`F6` shortcut, status-bar bell, and background polling).
+    Off,
+    /// Show PRs for the currently selected repository only.
+    #[default]
+    Selected,
+    /// Show PRs across all local repositories in the workspace.
+    Local,
+    /// Show PRs across all of GitHub.
+    Global,
+}
+
+impl InboxScope {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Selected => "selected",
+            Self::Local => "local",
+            Self::Global => "global",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct GithubConfig {
     /// Show the GitHub panel (open issues/PRs for the selected repo, fetched via
@@ -225,6 +251,12 @@ pub(crate) struct GithubConfig {
     /// on PATH; absent, gitpane keeps the usual three panels with no error.
     #[serde(default = "default_github_enabled")]
     pub enabled: bool,
+    /// Scope of the PR inbox (`F6`) and status-bar review notification badge:
+    /// `"selected"` (default, currently selected repo), `"local"` (all repos in
+    /// the workspace), `"global"` (all of GitHub), or `"off"` (disabled).
+    /// Setting `enabled = false` disables both the GitHub panel and the inbox.
+    #[serde(default)]
+    pub inbox: InboxScope,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

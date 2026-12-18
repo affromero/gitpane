@@ -769,6 +769,11 @@ tree.addEventListener('contextmenu', event => {
 
 tree.addEventListener('keydown', event => {
   if (event.ctrlKey || event.metaKey || event.altKey || event.target.closest('input, textarea, [contenteditable="true"]')) return;
+  if (event.key === 'F6' && !event.shiftKey && snapshot.inboxEnabled === true) {
+    event.preventDefault();
+    if (!event.repeat) vscode.postMessage({ type: 'openInbox' });
+    return;
+  }
   if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
     const key = event.target.closest('.treeitem')?.dataset.key;
     const item = visibleByKey.get(key);

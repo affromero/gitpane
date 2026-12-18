@@ -2,7 +2,7 @@
 
 const DEFAULT_REFRESH_INTERVAL = 5000;
 const KEYS = ['fontSize', 'statusAlignment', 'sortOrder', 'worktrees.defaultVisibility', 'worktrees.showOutsideWorkspace', 'refreshInterval', 'showSessionLiveness',
-  'submodules.autoDiscover', 'graph.firstParent', 'graph.labelMaxLength', 'fetchInterval'];
+  'githubInbox', 'submodules.autoDiscover', 'graph.firstParent', 'graph.labelMaxLength', 'fetchInterval'];
 
 function configureViewProvider(provider, { refreshInterval, worktreeExpansion, showOutsideWorktrees, fontSize, statusAlignment }) {
   const intervalChanged = provider.refreshInterval !== refreshInterval;
@@ -40,18 +40,20 @@ function readPreferences(configuration, rememberedOrder) {
     showOutsideWorktrees: read('worktrees.showOutsideWorkspace', true, value => typeof value === 'boolean'),
     autoDiscoverSubmodules: read('submodules.autoDiscover', true, value => typeof value === 'boolean'),
     showSessionLiveness: read('showSessionLiveness', true, value => typeof value === 'boolean'),
+    githubInbox: read('githubInbox', 'native', value => ['native', 'selected', 'local', 'global', 'off'].includes(value)),
     graphFirstParent: read('graph.firstParent', false, value => typeof value === 'boolean'),
     graphLabelMaxLength: labelLength === -1 ? undefined : labelLength
   };
 }
 
 class ViewSettings {
-  constructor(vscode, context, tree, provider, graph) {
+  constructor(vscode, context, tree, provider, graph, inbox) {
     this.vscode = vscode;
     this.context = context;
     this.tree = tree;
     this.provider = provider;
     this.graphs = Array.isArray(graph) ? graph : [graph];
+    this.inbox = inbox;
     this.subscription = vscode.workspace.onDidChangeConfiguration(event => {
       if (KEYS.some(key => event.affectsConfiguration(`gitpane.${key}`))) this.apply();
     });
@@ -67,6 +69,7 @@ class ViewSettings {
       this.tree.configureView(preferences);
       this.provider.configureView(preferences);
       for (const graph of this.graphs) graph.configureView(preferences);
+      this.inbox?.configureView(preferences);
       this.tree.setSortOrder(preferences.sortOrder);
     } catch (error) { this.vscode.window.showErrorMessage(`Gitpane settings: ${error.message}`); }
   }
