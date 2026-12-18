@@ -46,6 +46,7 @@ mod input;
 mod launch;
 mod render;
 mod repo_admin;
+mod rex_selection;
 mod selection;
 mod stash;
 mod tasks;
@@ -769,7 +770,7 @@ impl App {
             ))?;
         }
 
-        // Auto-select the first repo (graph loads once status arrives)
+        let mut pane = rex_selection::Pane::restore(&mut self.repo_list);
         self.sync_selection();
         self.load_initial_reviews();
 
@@ -805,6 +806,9 @@ impl App {
                 }
             }
 
+            if let Some(pane) = &mut pane {
+                pane.remember(&self.repo_list);
+            }
             if dirty {
                 self.handle_action(Action::Render, &mut tui)?;
             }
