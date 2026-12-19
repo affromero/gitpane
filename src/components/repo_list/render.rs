@@ -39,7 +39,7 @@ pub(super) fn indicator_columns(
         return out;
     };
     let mut x = base_x.saturating_add(layout.attention_x());
-    for (text, kind) in attention_cells(status, false, false) {
+    for (text, kind) in attention_cells(status, false, false, false) {
         let width = ratatui::text::Span::raw(text).width() as u16;
         match kind {
             AttentionCell::Stash => out.stash = Some((x, x + width)),
@@ -151,7 +151,7 @@ impl Component for RepoList {
                                 let cells = entry
                                     .status
                                     .as_ref()
-                                    .map(|s| attention_cells(s, false, false))
+                                    .map(|s| attention_cells(s, false, false, count > 0))
                                     .unwrap_or_default();
                                 let preceding = packed_width(&cells);
                                 let start = base_x

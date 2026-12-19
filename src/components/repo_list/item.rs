@@ -86,7 +86,12 @@ impl RepoList {
         // Status tail: this row's own indicators, packed tight — attention
         // cells (the same segments `indicator_columns` hit-tests), then the
         // liveness marker and file count. No space is reserved for absent ones.
-        let mut tail: Vec<(String, ratatui::style::Color)> = Vec::new();
+        let mut tail: Vec<(String, Style)> = Vec::new();
+        let count = self.submodule_counts.get(&entry.path).copied().unwrap_or(0);
+        let has_dirty_sub = entry
+            .status
+            .as_ref()
+            .is_some_and(|s| s.has_dirty_submodules);
 
         if let Some(status) = entry.status.as_ref() {
             // Branch column: always shown — a hidden branch reads as missing
@@ -109,6 +114,7 @@ impl RepoList {
                 status,
                 self.stashes_expanded_path(&entry.path),
                 self.worktrees_expanded_path(&entry.path),
+                count > 0,
             ) {
                 let color = match kind {
                     AttentionCell::Stash => t.stash,
@@ -119,34 +125,40 @@ impl RepoList {
                     AttentionCell::UnpushedSub => t.unpushed_submodule,
                     AttentionCell::FetchWarn => t.fetch_failed,
                 };
-                tail.push((text, color));
+                tail.push((text, Style::default().fg(color)));
             }
         }
-        let count = self.submodule_counts.get(&entry.path).copied().unwrap_or(0);
         if count > 0 {
+            let mut style = Style::default().fg(t.dirty_submodule);
+            if !has_dirty_sub {
+                style = style.add_modifier(ratatui::style::Modifier::DIM);
+            }
             tail.push((
                 hierarchy::disclosure(count, self.submodules_expanded(&entry.path)),
-                t.dirty_submodule,
+                style,
             ));
         }
         if let Some(summary) = live {
             let (glyph, color) = live_indicator(&summary, t);
-            tail.push((glyph.to_string(), color));
+            tail.push((glyph.to_string(), Style::default().fg(color)));
         }
         if let Some(status) = entry.status.as_ref()
             && !status.files.is_empty()
         {
-            tail.push((format!("[{}]", status.files.len()), t.file_count));
+            tail.push((
+                format!("[{}]", status.files.len()),
+                Style::default().fg(t.file_count),
+            ));
         }
 
         if !tail.is_empty() {
             let fill = layout.attention_x().saturating_sub(x).max(1);
             spans.push(Span::raw(" ".repeat(fill as usize)));
-            for (i, (text, color)) in tail.into_iter().enumerate() {
+            for (i, (text, style)) in tail.into_iter().enumerate() {
                 if i > 0 {
                     spans.push(Span::raw(" "));
                 }
-                spans.push(Span::styled(text, Style::default().fg(color)));
+                spans.push(Span::styled(text, style));
             }
         }
 

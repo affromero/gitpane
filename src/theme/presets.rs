@@ -20,11 +20,11 @@ pub(crate) fn muted() -> Theme {
     t.repo_list.unpushed_submodule = Color::Indexed(167);
     t.repo_list.repo_name = Color::Indexed(252); // Grey82
     t.repo_list.branch = Color::Indexed(73); // CadetBlue
-    // Worktree = warm amber, stash = dark magenta. Stays clear of the
-    // cyan branch and the LightMagenta dirty-submodule slot.
+    // Worktree = warm amber, stash = muted steel blue. Stays clear of the
+    // cyan branch and the purple submodule slots.
     t.repo_list.worktree_count = Color::Indexed(172); // Orange3, dimmer than default's 214
     t.repo_list.worktree_subtree_branch = Color::Indexed(172);
-    t.repo_list.stash = Color::Indexed(96); // Plum4
+    t.repo_list.stash = Color::Indexed(68); // SteelBlue3
     t.repo_list.agent_working = Color::Indexed(73);
     t.repo_list.agent_blocked = Color::Indexed(172);
     t.repo_list.agent_done = Color::Indexed(71);
@@ -113,7 +113,7 @@ pub(crate) fn muted() -> Theme {
     t.graph.tag_label = Color::Indexed(143); // DarkKhaki — much softer than LightYellow
     t.graph.remote_label = Color::Indexed(167);
     t.graph.local_branch_label = Color::Indexed(73);
-    t.graph.stash_label = Color::Indexed(96); // Plum4, matches muted repo_list.stash
+    t.graph.stash_label = Color::Indexed(68); // SteelBlue3, matches muted repo_list.stash
 
     // Overlay: same softening across confirm/help/toast.
     t.overlay.context_menu_push = Color::Indexed(71);
