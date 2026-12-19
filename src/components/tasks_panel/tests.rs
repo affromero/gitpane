@@ -425,7 +425,7 @@ fn mouse_wheel_scrolls_activity_viewport_without_moving_selection() {
     assert!(!before.contains("Gamma task"), "{before}");
 
     // Scrolling down moves the viewport to reveal Gamma while keeping Alpha selected.
-    for _ in 0..5 {
+    for _ in 0..7 {
         panel
             .handle_mouse_event(MouseEvent {
                 kind: MouseEventKind::ScrollDown,
@@ -444,7 +444,7 @@ fn mouse_wheel_scrolls_activity_viewport_without_moving_selection() {
     assert!(!scrolled.contains("Alpha task"), "{scrolled}");
 
     // Scrolling back up returns to Alpha, still keeping Alpha selected.
-    for _ in 0..5 {
+    for _ in 0..7 {
         panel
             .handle_mouse_event(MouseEvent {
                 kind: MouseEventKind::ScrollUp,
@@ -503,7 +503,7 @@ fn mouse_wheel_scrolls_activity_viewport_without_moving_selection() {
     assert!(buffer_text(&terminal).contains("Alpha task"));
 
     // Scroll down to Gamma, click it -> re-engages auto-scroll and selects Gamma.
-    for _ in 0..6 {
+    for _ in 0..8 {
         panel
             .handle_mouse_event(MouseEvent {
                 kind: MouseEventKind::ScrollDown,
@@ -514,6 +514,9 @@ fn mouse_wheel_scrolls_activity_viewport_without_moving_selection() {
             .unwrap();
     }
     assert!(panel.manual_viewport);
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
     panel
         .handle_mouse_event(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -558,4 +561,80 @@ fn mouse_wheel_scrolls_activity_viewport_without_moving_selection() {
         })
         .unwrap();
     assert!(!panel.manual_viewport);
+}
+
+#[test]
+fn activity_cards_render_delimiters_between_cards_only_and_ignore_divider_clicks() {
+    use crate::session::activity::LiveActivity;
+    use crate::session::backends::AgentState;
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let make_act = |handle: &str, goal: &str| LiveActivity {
+        handle: handle.into(),
+        location: "main".into(),
+        app: "codex".into(),
+        state: Some(AgentState::Working),
+        state_tag: "working".into(),
+        goal: Some(goal.into()),
+        now_lines: vec![format!("Running {goal}")],
+        steps: vec![],
+        recent_tail: vec![],
+        cwd: PathBuf::from("/repo"),
+    };
+
+    let mut panel = TasksPanel::new(Arc::new(Theme::default()));
+    panel.set_target(Some(RepoId(PathBuf::from("/repo"))), "demo-web", "active");
+    let mut terminal = Terminal::new(TestBackend::new(40, 14)).unwrap();
+
+    // Single activity card: no internal horizontal rule inside inner rows.
+    panel.set_live_activities(vec![make_act("block:a1", "Alpha task")], Some("block:a1"));
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let single_text = buffer_text(&terminal);
+    let inner_rule = "\u{2500}".repeat(38);
+    assert!(
+        !single_text
+            .lines()
+            .skip(1)
+            .take(12)
+            .any(|line| line.contains(&inner_rule)),
+        "single card should not render an internal divider:\n{single_text}"
+    );
+
+    // Two activity cards: one dimmed horizontal rule between them.
+    panel.set_live_activities(
+        vec![
+            make_act("block:a1", "Alpha task"),
+            make_act("block:a2", "Beta task"),
+        ],
+        Some("block:a1"),
+    );
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let multi_text = buffer_text(&terminal);
+    let divider_row = multi_text
+        .lines()
+        .enumerate()
+        .skip(1)
+        .take(12)
+        .find(|(_, line)| line.contains(&inner_rule))
+        .map(|(y, _)| y);
+    let divider_y = divider_row.unwrap_or_else(|| {
+        panic!("expected a horizontal rule between activity cards:\n{multi_text}")
+    });
+
+    // Clicking on the divider row must not change selection or open detail.
+    let res = panel
+        .handle_mouse_event(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 5,
+            row: divider_y as u16,
+            modifiers: KeyModifiers::NONE,
+        })
+        .unwrap();
+    assert!(res.is_none());
+    assert_eq!(panel.selected_activity_handle(), Some("block:a1"));
+    assert!(!panel.has_detail());
 }
