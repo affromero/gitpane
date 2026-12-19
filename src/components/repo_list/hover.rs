@@ -408,17 +408,26 @@ impl RepoList {
         let padding = 12_usize.min(branch_budget).saturating_sub(branch_w) + 1;
         x = x.saturating_add((branch_w + padding) as u16);
 
+        let has_control = control_text.is_some();
         if let Some(text) = control_text {
             let w = Span::raw(text.as_str()).width() as u16;
             if rel_col >= x && rel_col < x + w {
+                let action = if expanded { "collapse" } else { "expand" };
+                let description = if wt.has_dirty_submodules {
+                    format!(
+                        "{} (dirty; click or m to {action})",
+                        plural(sub_count, "submodule", "submodules")
+                    )
+                } else {
+                    format!(
+                        "{} (click or m to {action})",
+                        plural(sub_count, "submodule", "submodules")
+                    )
+                };
                 return Some(HoverHint {
                     glyph: text,
                     color: t.dirty_submodule,
-                    description: format!(
-                        "{} (click or m to {})",
-                        plural(sub_count, "submodule", "submodules"),
-                        if expanded { "collapse" } else { "expand" }
-                    ),
+                    description,
                 });
             }
             x = x.saturating_add(w + 1);
@@ -473,7 +482,7 @@ impl RepoList {
             x = x.saturating_add(Span::raw(padded.as_str()).width() as u16);
         }
 
-        if wt.has_dirty_submodules {
+        if wt.has_dirty_submodules && !has_control {
             if rel_col == x {
                 return Some(HoverHint {
                     glyph: "\u{25c8}".into(),
