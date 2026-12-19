@@ -652,7 +652,20 @@ impl TasksPanel {
         let compact_now = self.activities.len() > 1 || inner.height < 8;
 
         let mut rows: Vec<RenderedRow> = Vec::new();
+        let card_divider_style = Style::default()
+            .fg(f.border_unfocused)
+            .add_modifier(Modifier::DIM);
         for (idx, act) in self.activities.iter().enumerate() {
+            if idx > 0 {
+                rows.push(RenderedRow {
+                    line: Line::from(Span::styled(
+                        "\u{2500}".repeat(max_width),
+                        card_divider_style,
+                    )),
+                    owner: None,
+                    is_header: false,
+                });
+            }
             rows.extend(render_activity_rows(
                 idx,
                 act,
