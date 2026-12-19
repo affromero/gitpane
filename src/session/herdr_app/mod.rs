@@ -708,6 +708,7 @@ fn pane_sessions_with(
                 cwd: info.cwd,
                 label: format_layout_label(space, tab, info.name),
                 status: info.status,
+                focused: false,
             });
         }
     }

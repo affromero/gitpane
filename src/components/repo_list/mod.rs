@@ -571,6 +571,23 @@ impl RepoList {
         }
     }
 
+    /// Expand the parent repo if needed and select a linked worktree row.
+    /// Returns `true` when the worktree row was found and selected.
+    pub fn select_worktree_row(&mut self, repo_idx: usize, wt_idx: usize) -> bool {
+        let Some(repo_path) = self.repos.get(repo_idx).map(|r| r.path.clone()) else {
+            return false;
+        };
+        self.expand_repo(&repo_path);
+        self.manual_viewport = false;
+        for (di, row) in self.display_rows.iter().enumerate() {
+            if matches!(row, DisplayRow::Worktree(ri, wi) if *ri == repo_idx && *wi == wt_idx) {
+                self.state.select(Some(di));
+                return true;
+            }
+        }
+        false
+    }
+
     fn select_next(&mut self) {
         if self.display_rows.is_empty() {
             return;

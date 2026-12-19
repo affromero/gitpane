@@ -548,6 +548,7 @@ async fn live_agent_auto_shows_fifth_pane_with_tail_and_jumps_on_g() {
             Some("Fix CI and ship 5-pane activity"),
             None,
         ),
+        focused: false,
     }]));
 
     assert!(app.wants_tasks_panel());
@@ -600,4 +601,150 @@ async fn live_agent_auto_shows_fifth_pane_with_tail_and_jumps_on_g() {
         jumped,
         "expected G on live activity row to emit GotoSession"
     );
+}
+
+#[tokio::test]
+async fn focused_pane_switches_selected_repo_worktree_and_activity_on_cd_and_pane_focus() {
+    use crate::git::status::{RefsFingerprint, RepoStatus, WorktreeEntry};
+    use crate::session::backends::{AgentStatus, LivePane};
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let repo_a = tmp.path().join("alpha");
+    let repo_b = tmp.path().join("beta");
+    let wt_b = tmp.path().join("beta-wt");
+    std::fs::create_dir_all(repo_a.join(".git")).unwrap();
+    std::fs::create_dir_all(repo_b.join(".git")).unwrap();
+    std::fs::create_dir_all(&wt_b).unwrap();
+    let repo_a = repo_a.canonicalize().unwrap();
+    let repo_b = repo_b.canonicalize().unwrap();
+    let wt_b = wt_b.canonicalize().unwrap();
+
+    let mut config = Config {
+        root_dirs: Vec::new(),
+        ..Default::default()
+    };
+    config.tasks.enabled = true;
+    config.ui.show_liveness = true;
+    let mut app = App::new(config).unwrap();
+    app.repo_list
+        .sync_paths(vec![repo_a.clone(), repo_b.clone()]);
+    app.repo_list.select_repo_row(0);
+    app.repo_list.update_status(
+        1,
+        RepoStatus {
+            branch: "main".into(),
+            head_oid: None,
+            files: Vec::new(),
+            file_count_lower_bound: 0,
+            ahead: 0,
+            behind: 0,
+            default_branch_lag: None,
+            base_branch_lag: None,
+            is_dirty: false,
+            worktree_info: vec![WorktreeEntry {
+                name: "beta-wt".into(),
+                path: wt_b.clone(),
+                branch: "feat/grid".into(),
+                ahead: 0,
+                behind: 0,
+                default_branch_lag: None,
+                base_branch_lag: None,
+                bound_task_id: None,
+                is_dirty: false,
+                file_count: 0,
+                has_dirty_submodules: false,
+                has_unpushed_submodules: false,
+                checkout_submodules: Vec::new(),
+            }],
+            has_submodules: false,
+            submodules: Vec::new(),
+            checkout_submodules: Vec::new(),
+            has_dirty_submodules: false,
+            has_unpushed_submodules: false,
+            fetch_failed: false,
+            stashes: Vec::new(),
+            refs: RefsFingerprint::default(),
+        },
+    );
+    assert_eq!(app.repo_list.selected_repo().unwrap().path, repo_a);
+
+    // 1. Two panes in beta (2x2 grid): focusing pane 2 switches repo to beta and selects pane 2.
+    let working = |msg: &str| {
+        AgentStatus::from_osc7501("working", None, Some("antigravity"), None, Some(msg), None)
+    };
+    app.complete_liveness_probe(Ok(vec![
+        LivePane {
+            handle: "block:b1".into(),
+            cwd: repo_b.clone(),
+            label: Some("Agent 1".into()),
+            status: working("First"),
+            focused: false,
+        },
+        LivePane {
+            handle: "block:b2".into(),
+            cwd: repo_b.clone(),
+            label: Some("Agent 2".into()),
+            status: working("Second"),
+            focused: true,
+        },
+    ]));
+    assert_eq!(app.repo_list.selected_repo().unwrap().path, repo_b);
+    assert_eq!(app.tasks.panel.selected_activity_handle(), Some("block:b2"));
+
+    // 2. Focusing pane 1 in the same repo switches the selected activity to pane 1.
+    app.complete_liveness_probe(Ok(vec![
+        LivePane {
+            handle: "block:b1".into(),
+            cwd: repo_b.clone(),
+            label: Some("Agent 1".into()),
+            status: working("First"),
+            focused: true,
+        },
+        LivePane {
+            handle: "block:b2".into(),
+            cwd: repo_b.clone(),
+            label: Some("Agent 2".into()),
+            status: working("Second"),
+            focused: false,
+        },
+    ]));
+    assert_eq!(app.repo_list.selected_repo().unwrap().path, repo_b);
+    assert_eq!(app.tasks.panel.selected_activity_handle(), Some("block:b1"));
+
+    // 3. `cd` inside focused pane 1 into a linked worktree activates that worktree.
+    app.complete_liveness_probe(Ok(vec![LivePane {
+        handle: "block:b1".into(),
+        cwd: wt_b.clone(),
+        label: Some("Agent 1".into()),
+        status: working("Worktree"),
+        focused: true,
+    }]));
+    assert_eq!(
+        app.active_worktree.as_ref().map(|w| w.path.as_path()),
+        Some(wt_b.as_path())
+    );
+    assert_eq!(app.tasks.panel.selected_activity_handle(), Some("block:b1"));
+
+    // 4. `cd` inside focused pane 1 into repo_a switches back to repo_a and clears active_worktree.
+    app.complete_liveness_probe(Ok(vec![LivePane {
+        handle: "block:b1".into(),
+        cwd: repo_a.clone(),
+        label: Some("Agent 1".into()),
+        status: working("Back to alpha"),
+        focused: true,
+    }]));
+    assert!(app.active_worktree.is_none());
+    assert_eq!(app.repo_list.selected_repo().unwrap().path, repo_a);
+    assert_eq!(app.tasks.panel.selected_activity_handle(), Some("block:b1"));
+
+    // 5. Clicking into GitPane itself (no non-self focused pane) preserves manual repo selection.
+    app.repo_list.select_repo_row(1);
+    app.complete_liveness_probe(Ok(vec![LivePane {
+        handle: "block:b1".into(),
+        cwd: repo_a.clone(),
+        label: Some("Agent 1".into()),
+        status: working("Unfocused"),
+        focused: false,
+    }]));
+    assert_eq!(app.repo_list.selected_repo().unwrap().path, repo_b);
 }

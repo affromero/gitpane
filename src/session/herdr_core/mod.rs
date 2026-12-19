@@ -342,6 +342,7 @@ fn parse_terminals(output: &[u8]) -> Result<Vec<LivePane>, String> {
             cwd: PathBuf::from(cwd),
             label,
             status,
+            focused: false,
         });
     }
     Ok(panes)

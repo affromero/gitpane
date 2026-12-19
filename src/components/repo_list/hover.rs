@@ -822,6 +822,7 @@ mod tests {
                 message: Some("Running tests".into()),
                 progress: None,
             }),
+            focused: false,
         }]);
 
         let buf = render_and_find(&mut list, 90, 6);
@@ -930,6 +931,7 @@ mod tests {
                 message: None,
                 progress: None,
             }),
+            focused: false,
         }]);
 
         let buf = render_and_find(&mut list, 80, 10);

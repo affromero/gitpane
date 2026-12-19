@@ -460,3 +460,86 @@ fn parses_rex_process_foreground_name_format_and_blob_read() {
     let blob_json = br#"{"id":7,"data":"tail output\n","total":24000,"eof":true}"#;
     assert_eq!(parse_blob_read_reply(blob_json).unwrap(), "tail output\n");
 }
+
+#[test]
+fn resolve_focused_block_tracks_peer_window_and_falls_back_for_standalone_tab() {
+    let make_block = |session: &str, window: &str, block: &str, label: &str| BlockInfo {
+        session_id: session.into(),
+        session_label: Some("desk".into()),
+        window_id: window.into(),
+        window_label: None,
+        block_id: block.into(),
+        block_label: Some(label.into()),
+        creator_name: "com.superlogical.terminal".into(),
+        host_id: "host-local".into(),
+    };
+
+    let session = SessionInspect {
+        session_id: "session:1".into(),
+        label: Some("desk".into()),
+        active_window_id: Some("window:2".into()),
+        has_interactive_client: true,
+        windows: vec![
+            // Window 1: GitPane + 2x2 agents grid in one tab.
+            WindowInspect {
+                window_id: "window:1".into(),
+                label: Some("Grid".into()),
+                focused_block_id: Some("block:agent-3".into()),
+                zoomed_block_id: None,
+                blocks: vec![
+                    make_block("session:1", "window:1", "block:gp-1", "gitpane"),
+                    make_block("session:1", "window:1", "block:agent-1", "Agent 1"),
+                    make_block("session:1", "window:1", "block:agent-2", "Agent 2"),
+                    make_block("session:1", "window:1", "block:agent-3", "Agent 3"),
+                    make_block("session:1", "window:1", "block:agent-4", "Shell"),
+                ],
+            },
+            // Window 2: separate tab with its own GitPane and agent.
+            WindowInspect {
+                window_id: "window:2".into(),
+                label: Some("Other".into()),
+                focused_block_id: Some("block:other-agent".into()),
+                zoomed_block_id: None,
+                blocks: vec![
+                    make_block("session:1", "window:2", "block:gp-2", "gitpane"),
+                    make_block("session:1", "window:2", "block:other-agent", "shell"),
+                ],
+            },
+            // Window 3: standalone GitPane tab with no peer terminal blocks.
+            WindowInspect {
+                window_id: "window:3".into(),
+                label: Some("Dashboard".into()),
+                focused_block_id: Some("block:gp-solo".into()),
+                zoomed_block_id: None,
+                blocks: vec![make_block(
+                    "session:1",
+                    "window:3",
+                    "block:gp-solo",
+                    "gitpane",
+                )],
+            },
+        ],
+    };
+
+    let sessions = [session];
+    // GitPane inside Window 1 follows Window 1's focused block even while Window 2 is active.
+    assert_eq!(
+        resolve_focused_block_id(&sessions, "host-local", Some("block:gp-1")).as_deref(),
+        Some("block:agent-3")
+    );
+    // GitPane inside Window 2 follows Window 2's focused block independently.
+    assert_eq!(
+        resolve_focused_block_id(&sessions, "host-local", Some("block:gp-2")).as_deref(),
+        Some("block:other-agent")
+    );
+    // Standalone GitPane tab (no peers) falls back to the session's active window focus.
+    assert_eq!(
+        resolve_focused_block_id(&sessions, "host-local", Some("block:gp-solo")).as_deref(),
+        Some("block:other-agent")
+    );
+    // Outside Rex (no REX_BLOCK) follows the active window of the interactive session.
+    assert_eq!(
+        resolve_focused_block_id(&sessions, "host-local", None).as_deref(),
+        Some("block:other-agent")
+    );
+}

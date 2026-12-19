@@ -347,6 +347,7 @@ pub(crate) fn merge_live_panes(
                 handle: term.handle,
                 cwd: term.worktree_path,
                 status,
+                focused: false,
             }
         })
         .collect()
