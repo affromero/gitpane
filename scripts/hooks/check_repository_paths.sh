@@ -16,6 +16,7 @@ unexpected=$(git ls-files -- ':(top,glob)**' \
     ':(top,exclude,literal)README.md' \
     ':(top,exclude,literal)assets' \
     ':(top,exclude,literal)build.rs' \
+    ':(top,exclude,literal)docs' \
     ':(top,exclude,literal)examples' \
     ':(top,exclude,literal)install.sh' \
     ':(top,exclude,literal)scripts' \
