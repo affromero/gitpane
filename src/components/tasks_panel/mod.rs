@@ -43,6 +43,8 @@ pub(crate) struct TasksPanel {
     selected_entry: Option<PanelEntry>,
     last_focused_activity_handle: Option<String>,
     list_scroll: usize,
+    list_max_scroll: usize,
+    manual_viewport: bool,
     visible_row_owners: Vec<Option<PanelEntry>>,
     repo_name: String,
     repo_id: Option<RepoId>,
@@ -76,6 +78,8 @@ impl TasksPanel {
             selected_entry: None,
             last_focused_activity_handle: None,
             list_scroll: 0,
+            list_max_scroll: 0,
+            manual_viewport: false,
             visible_row_owners: Vec::new(),
             repo_name: String::new(),
             repo_id: None,
@@ -134,6 +138,7 @@ impl TasksPanel {
             Some(handle) if self.activities.iter().any(|a| a.handle == handle) => {
                 if self.last_focused_activity_handle.as_deref() != Some(handle) {
                     self.last_focused_activity_handle = Some(handle.to_owned());
+                    self.manual_viewport = false;
                     preferred_handle = Some(handle);
                     preferred_task = None;
                     if self.activity_detail_handle.is_some()
@@ -188,6 +193,8 @@ impl TasksPanel {
         if repo_changed || filter_changed {
             self.items.clear();
             self.list_scroll = 0;
+            self.list_max_scroll = 0;
+            self.manual_viewport = false;
             self.close_detail();
             self.status = PanelStatus::Loading;
             self.reconcile_selection(None, None);
@@ -679,8 +686,10 @@ impl TasksPanel {
             return;
         }
 
-        // Keep the selected entry's header row inside the viewport.
-        if let Some(selected) = self.selected_entry
+        // Keep the selected entry's header row inside the viewport unless the
+        // user manually scrolled with the mouse wheel.
+        if !self.manual_viewport
+            && let Some(selected) = self.selected_entry
             && let Some(first_row) = rows
                 .iter()
                 .position(|r| r.owner == Some(selected) && r.is_header)
@@ -697,6 +706,7 @@ impl TasksPanel {
             }
         }
         let max_scroll = rows.len().saturating_sub(height);
+        self.list_max_scroll = max_scroll;
         self.list_scroll = self.list_scroll.min(max_scroll);
 
         let end = (self.list_scroll + height).min(rows.len());
@@ -734,6 +744,7 @@ impl Component for TasksPanel {
                 if self.has_detail() {
                     self.detail_scroll = self.detail_scroll.saturating_add(1);
                 } else {
+                    self.manual_viewport = false;
                     self.select_next();
                 }
                 Ok(Some(Action::Render))
@@ -742,6 +753,7 @@ impl Component for TasksPanel {
                 if self.has_detail() {
                     self.detail_scroll = self.detail_scroll.saturating_sub(1);
                 } else {
+                    self.manual_viewport = false;
                     self.select_prev();
                 }
                 Ok(Some(Action::Render))
@@ -787,6 +799,7 @@ impl Component for TasksPanel {
                     if inner.contains(pos) {
                         let row_idx = usize::from(mouse.row - inner.y);
                         if let Some(Some(entry)) = self.visible_row_owners.get(row_idx).copied() {
+                            self.manual_viewport = false;
                             if self.selected_entry == Some(entry) {
                                 return Ok(self.request_selected_detail());
                             }
@@ -811,7 +824,8 @@ impl Component for TasksPanel {
                 if self.has_detail() && self.detail_area.contains(pos) {
                     self.detail_scroll = self.detail_scroll.saturating_sub(3);
                 } else if self.list_area.contains(pos) {
-                    self.select_prev();
+                    self.manual_viewport = true;
+                    self.list_scroll = self.list_scroll.saturating_sub(1);
                 }
                 Ok(Some(Action::Render))
             }
@@ -819,7 +833,8 @@ impl Component for TasksPanel {
                 if self.has_detail() && self.detail_area.contains(pos) {
                     self.detail_scroll = self.detail_scroll.saturating_add(3);
                 } else if self.list_area.contains(pos) {
-                    self.select_next();
+                    self.manual_viewport = true;
+                    self.list_scroll = (self.list_scroll + 1).min(self.list_max_scroll);
                 }
                 Ok(Some(Action::Render))
             }

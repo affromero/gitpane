@@ -748,6 +748,7 @@ impl App {
         // changes (otherwise newly-discovered repos would go unwatched).
         self.tui_event_tx = Some(tui.event_tx.clone());
         self.rebuild_watcher();
+        self.start_rex_event_watcher();
 
         // Check for updates in the background
         if self.config.ui.check_for_updates {

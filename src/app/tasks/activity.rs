@@ -384,4 +384,76 @@ impl App {
             self.refresh_live_activity(false);
         }
     }
+
+    /// Start the real-time `rex events` listener when running inside Rex with
+    /// liveness enabled so pane focus and `cd` changes apply in milliseconds.
+    pub(in crate::app) fn start_rex_event_watcher(&mut self) {
+        if self.mux == crate::session::env::Multiplexer::Rex
+            && self.config.ui.show_liveness
+            && self.tasks.rex_watcher.is_none()
+        {
+            self.tasks.rex_watcher = crate::session::backends::rex::events::RexEventWatcher::spawn(
+                self.action_tx.clone(),
+            );
+        }
+    }
+
+    pub(super) fn apply_rex_focus_changed(&mut self, focused_block_id: Option<String>) {
+        if !self.config.ui.show_liveness || self.power == PowerState::DeepSleep {
+            return;
+        }
+        let mut matched_known = false;
+        for pane in self.repo_list.live_panes_mut() {
+            let is_focused = focused_block_id.as_deref() == Some(pane.handle.as_str());
+            pane.focused = is_focused;
+            if is_focused {
+                matched_known = true;
+            }
+        }
+        let is_own = focused_block_id.as_deref().is_some_and(|id| {
+            self.mux
+                .current_pane_handle()
+                .as_deref()
+                .is_some_and(|own| own == id)
+        });
+        if focused_block_id.is_some() && !matched_known && !is_own {
+            self.spawn_liveness_probe();
+        }
+        self.follow_focused_pane_repo();
+        self.refresh_live_activity(true);
+    }
+
+    pub(super) fn apply_rex_pane_process_changed(
+        &mut self,
+        block_id: String,
+        cwd: Option<PathBuf>,
+        foreground_name: Option<String>,
+    ) {
+        if !self.config.ui.show_liveness || self.power == PowerState::DeepSleep {
+            return;
+        }
+        let mut found = false;
+        for pane in self.repo_list.live_panes_mut() {
+            if pane.handle == block_id {
+                if let Some(new_cwd) = cwd.as_ref() {
+                    pane.cwd = new_cwd.clone();
+                }
+                found = true;
+                break;
+            }
+        }
+        if let Some(fg) = foreground_name {
+            self.tasks
+                .activity_probes
+                .entry(block_id)
+                .or_default()
+                .foreground_command = Some(fg);
+        }
+        if !found {
+            self.spawn_liveness_probe();
+            return;
+        }
+        self.follow_focused_pane_repo();
+        self.refresh_live_activity(false);
+    }
 }

@@ -385,3 +385,98 @@ fn focused_pane_auto_selects_activity_updates_open_detail_and_dims_others() {
     panel.set_live_activities(activities, Some("block:a1"));
     assert_eq!(panel.selected_activity_handle(), Some("block:a1"));
 }
+
+#[test]
+fn mouse_wheel_scrolls_activity_viewport_without_moving_selection() {
+    use crate::session::activity::LiveActivity;
+    use crate::session::backends::AgentState;
+    use crossterm::event::{MouseEvent, MouseEventKind};
+
+    let make_act = |handle: &str, goal: &str| LiveActivity {
+        handle: handle.into(),
+        location: "main".into(),
+        app: "antigravity".into(),
+        state: Some(AgentState::Working),
+        state_tag: "working".into(),
+        goal: Some(goal.into()),
+        now_lines: vec![format!("Running {goal}")],
+        steps: vec![],
+        recent_tail: vec![],
+        cwd: PathBuf::from("/repo"),
+    };
+    let activities = vec![
+        make_act("block:a1", "Alpha task"),
+        make_act("block:a2", "Beta task"),
+        make_act("block:a3", "Gamma task"),
+    ];
+
+    let mut panel = TasksPanel::new(Arc::new(Theme::default()));
+    panel.set_target(Some(RepoId(PathBuf::from("/repo"))), "demo-web", "active");
+    panel.set_live_activities(activities.clone(), Some("block:a1"));
+    assert_eq!(panel.selected_activity_handle(), Some("block:a1"));
+
+    // Short viewport (6 rows total -> 4 inner rows) cannot show all 3 cards at once.
+    let mut terminal = Terminal::new(TestBackend::new(60, 6)).unwrap();
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let before = buffer_text(&terminal);
+    assert!(before.contains("Alpha task"), "{before}");
+    assert!(!before.contains("Gamma task"), "{before}");
+
+    // Scrolling down moves the viewport to reveal Gamma while keeping Alpha selected.
+    for _ in 0..5 {
+        panel
+            .handle_mouse_event(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 5,
+                row: 2,
+                modifiers: KeyModifiers::NONE,
+            })
+            .unwrap();
+    }
+    assert_eq!(panel.selected_activity_handle(), Some("block:a1"));
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let scrolled = buffer_text(&terminal);
+    assert!(scrolled.contains("Gamma task"), "{scrolled}");
+    assert!(!scrolled.contains("Alpha task"), "{scrolled}");
+
+    // Scrolling back up returns to Alpha, still keeping Alpha selected.
+    for _ in 0..5 {
+        panel
+            .handle_mouse_event(MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: 5,
+                row: 2,
+                modifiers: KeyModifiers::NONE,
+            })
+            .unwrap();
+    }
+    assert_eq!(panel.selected_activity_handle(), Some("block:a1"));
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let top = buffer_text(&terminal);
+    assert!(top.contains("Alpha task"), "{top}");
+
+    // Scroll down again, then a Rex focus change re-engages auto-scroll to the focused card.
+    for _ in 0..5 {
+        panel
+            .handle_mouse_event(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 5,
+                row: 2,
+                modifiers: KeyModifiers::NONE,
+            })
+            .unwrap();
+    }
+    panel.set_live_activities(activities, Some("block:a2"));
+    assert_eq!(panel.selected_activity_handle(), Some("block:a2"));
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let refocused = buffer_text(&terminal);
+    assert!(refocused.contains("Beta task"), "{refocused}");
+}

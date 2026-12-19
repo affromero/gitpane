@@ -748,3 +748,63 @@ async fn focused_pane_switches_selected_repo_worktree_and_activity_on_cd_and_pan
     }]));
     assert_eq!(app.repo_list.selected_repo().unwrap().path, repo_b);
 }
+
+#[tokio::test]
+async fn realtime_rex_focus_and_process_events_switch_activity_and_repo_in_place() {
+    use crate::session::backends::{AgentStatus, LivePane};
+    use crate::session::visibility::PowerState;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let repo_a = tmp.path().join("demo-web");
+    let repo_b = tmp.path().join("demo-cli");
+    std::fs::create_dir_all(repo_a.join(".git")).unwrap();
+    std::fs::create_dir_all(repo_b.join(".git")).unwrap();
+    let repo_a = repo_a.canonicalize().unwrap();
+    let repo_b = repo_b.canonicalize().unwrap();
+
+    let mut config = Config {
+        root_dirs: Vec::new(),
+        ..Default::default()
+    };
+    config.tasks.enabled = true;
+    config.ui.show_liveness = true;
+    let mut app = App::new(config).unwrap();
+    app.repo_list
+        .sync_paths(vec![repo_a.clone(), repo_b.clone()]);
+    app.repo_list.select_repo_row(0);
+
+    let working = |msg: &str| {
+        AgentStatus::from_osc7501("working", None, Some("antigravity"), None, Some(msg), None)
+    };
+    app.complete_liveness_probe(Ok(vec![
+        LivePane {
+            handle: "block:p1".into(),
+            cwd: repo_a.clone(),
+            label: Some("Agent 1".into()),
+            status: working("First"),
+            focused: true,
+        },
+        LivePane {
+            handle: "block:p2".into(),
+            cwd: repo_a.clone(),
+            label: Some("Agent 2".into()),
+            status: working("Second"),
+            focused: false,
+        },
+    ]));
+    assert_eq!(app.tasks.panel.selected_activity_handle(), Some("block:p1"));
+
+    // Real-time focus event updates Activity immediately without a full probe.
+    app.apply_rex_focus_changed(Some("block:p2".into()));
+    assert_eq!(app.tasks.panel.selected_activity_handle(), Some("block:p2"));
+
+    // Real-time process_changed (`cd ../demo-cli`) switches repo immediately.
+    app.apply_rex_pane_process_changed("block:p2".into(), Some(repo_b.clone()), Some("zsh".into()));
+    assert_eq!(app.repo_list.selected_repo().unwrap().path, repo_b);
+    assert_eq!(app.tasks.panel.selected_activity_handle(), Some("block:p2"));
+
+    // DeepSleep ignores incoming events to avoid waking hidden tabs.
+    app.power = PowerState::DeepSleep;
+    app.apply_rex_focus_changed(Some("block:p1".into()));
+    assert_eq!(app.repo_list.selected_repo().unwrap().path, repo_b);
+}

@@ -404,6 +404,16 @@ pub(crate) enum TasksAction {
         generation: u64,
         probes: Vec<(String, crate::session::activity::PaneActivityProbe)>,
     },
+    /// Real-time focused Rex block update pushed by `rex events`.
+    RexFocusChanged(Option<String>),
+    /// Real-time foreground process / `cwd` update pushed by `rex events`.
+    RexPaneProcessChanged {
+        block_id: String,
+        cwd: Option<std::path::PathBuf>,
+        foreground_name: Option<String>,
+    },
+    /// Real-time request to re-probe Rex live panes (e.g. OSC 7501 status changed).
+    RexRefreshRequested,
 }
 
 impl Action {

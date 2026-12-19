@@ -5,6 +5,7 @@
 //! `block.host_id == server.host_id` so remote/paired blocks never leak into
 //! local workspace indicators.
 
+pub(crate) mod events;
 pub(crate) mod parse;
 #[cfg(test)]
 mod tests;
@@ -63,9 +64,28 @@ fn run_rex_checked(args: &[&str]) -> Result<std::process::Output, String> {
     Ok(output)
 }
 
-fn server_status() -> Result<ServerStatus, String> {
+pub(super) fn server_status() -> Result<ServerStatus, String> {
     let output = run_rex_checked(&["api", "call", "server.status"])?;
     parse_server_status(&output.stdout)
+}
+
+/// Fast single-session focus query used by the real-time `rex events` watcher.
+/// Runs only one `rex session inspect` (~50ms) instead of probing every block.
+pub(super) fn probe_focused_block_for_session_with_host(
+    session_id: &str,
+    local_host_id: &str,
+    own_block_id: Option<&str>,
+) -> Option<Option<String>> {
+    if !valid_id(session_id) {
+        return None;
+    }
+    let out = run_rex_checked(&["session", "inspect", session_id, "--json"]).ok()?;
+    let inspected = parse_session_inspect(&out.stdout).ok()?;
+    Some(resolve_focused_block_id(
+        std::slice::from_ref(&inspected),
+        local_host_id,
+        own_block_id,
+    ))
 }
 
 fn inspect_all_sessions() -> Result<(ServerStatus, Vec<SessionInspect>), String> {

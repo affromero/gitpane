@@ -140,6 +140,7 @@ pub(in crate::app) struct TasksController {
     activity_probes: HashMap<String, crate::session::activity::PaneActivityProbe>,
     activity_gen: u64,
     pub(super) last_followed_pane: Option<(String, PathBuf)>,
+    pub(super) rex_watcher: Option<crate::session::backends::rex::events::RexEventWatcher>,
     pub forced: Option<bool>,
     pub visible: bool,
     select_gen: u64,
@@ -154,6 +155,7 @@ impl TasksController {
             activity_probes: HashMap::new(),
             activity_gen: 0,
             last_followed_pane: None,
+            rex_watcher: None,
             forced: None,
             visible: false,
             select_gen: 0,
@@ -474,6 +476,21 @@ impl App {
                 probes,
             } => {
                 self.apply_activity_tails(repo_id, generation, probes);
+            }
+            TasksAction::RexFocusChanged(focused_block_id) => {
+                self.apply_rex_focus_changed(focused_block_id);
+            }
+            TasksAction::RexPaneProcessChanged {
+                block_id,
+                cwd,
+                foreground_name,
+            } => {
+                self.apply_rex_pane_process_changed(block_id, cwd, foreground_name);
+            }
+            TasksAction::RexRefreshRequested => {
+                if self.power != crate::session::visibility::PowerState::DeepSleep {
+                    self.spawn_liveness_probe();
+                }
             }
         }
         Ok(())

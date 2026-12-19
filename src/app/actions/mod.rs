@@ -439,9 +439,7 @@ impl App {
         }
     }
 
-    pub(super) fn poll_local(&mut self) {
-        // Probe live panes once per poll so repos/worktrees get live/agent
-        // markers. Runs off-thread through the active session backend.
+    pub(in crate::app) fn spawn_liveness_probe(&mut self) {
         if self.config.ui.show_liveness && !self.liveness_probe_in_flight {
             self.liveness_probe_in_flight = true;
             let tx = self.action_tx.clone();
@@ -451,6 +449,12 @@ impl App {
                 let _ = tx.send(Action::LiveSessionsLoaded(panes));
             });
         }
+    }
+
+    pub(super) fn poll_local(&mut self) {
+        // Probe live panes once per poll so repos/worktrees get live/agent
+        // markers. Runs off-thread through the active session backend.
+        self.spawn_liveness_probe();
         // Fast local status poll (no network, no spinner)
         let to_spawn: Vec<_> = self
             .repo_list

@@ -554,6 +554,12 @@ impl RepoList {
         &self.live_panes
     }
 
+    /// Mutable access to live panes for low-latency incremental updates
+    /// (such as real-time Rex focus and `cwd` events).
+    pub fn live_panes_mut(&mut self) -> &mut [LivePane] {
+        &mut self.live_panes
+    }
+
     /// Replace the live panes used to mark live repos/worktrees.
     pub fn set_live_panes(&mut self, panes: Vec<LivePane>) {
         self.live_panes = panes;
