@@ -672,6 +672,7 @@ fn jump_next_attention_cycles_attention_rows_expands_collapsed_worktree_and_wrap
         cwd: PathBuf::from("/a"),
         label: None,
         status: AgentStatus::from_osc7501("working", None, None, None, None, None),
+        focused: false,
     }]);
     assert!(list.jump_next_attention().is_none());
 
@@ -690,12 +691,14 @@ fn jump_next_attention_cycles_attention_rows_expands_collapsed_worktree_and_wrap
                 None,
                 None,
             ),
+            focused: false,
         },
         LivePane {
             handle: "p2".into(),
             cwd: PathBuf::from("/c"),
             label: None,
             status: AgentStatus::from_osc7501("done", None, Some("codex"), None, None, None),
+            focused: false,
         },
     ]);
     // Starting on /a -> expands /b and selects worktree /b-topic.

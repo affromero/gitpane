@@ -869,6 +869,7 @@ fn agent_status_renders_distinct_glyphs_and_theme_colors_on_repos_and_worktrees(
             cwd: PathBuf::from("/r-blocked"),
             label: None,
             status: AgentStatus::from_osc7501("working", None, Some("codex"), None, None, None),
+            focused: false,
         },
         LivePane {
             handle: "p2".into(),
@@ -882,24 +883,28 @@ fn agent_status_renders_distinct_glyphs_and_theme_colors_on_repos_and_worktrees(
                 Some("Allow?"),
                 None,
             ),
+            focused: false,
         },
         LivePane {
             handle: "p3".into(),
             cwd: PathBuf::from("/r-working"),
             label: None,
             status: AgentStatus::from_osc7501("working", None, None, None, None, None),
+            focused: false,
         },
         LivePane {
             handle: "p4".into(),
             cwd: PathBuf::from("/r-done"),
             label: None,
             status: AgentStatus::from_osc7501("done", None, None, None, None, None),
+            focused: false,
         },
         LivePane {
             handle: "p5".into(),
             cwd: PathBuf::from("/r-error"),
             label: None,
             status: AgentStatus::from_osc7501("error", None, None, None, None, None),
+            focused: false,
         },
         LivePane::simple("p6", PathBuf::from("/r-plain")),
         LivePane {
@@ -907,6 +912,7 @@ fn agent_status_renders_distinct_glyphs_and_theme_colors_on_repos_and_worktrees(
             cwd: PathBuf::from("/wt-blocked"),
             label: None,
             status: AgentStatus::from_osc7501("blocked", None, None, None, None, None),
+            focused: false,
         },
     ]);
 

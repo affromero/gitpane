@@ -21,7 +21,7 @@ use parse::{
     BlockInfo, MAX_BLOCKS, RexContext, ServerStatus, SessionInspect, build_focus_argv,
     build_launch_argv, build_placement_choices, parse_blob_read_reply, parse_format_reply,
     parse_process, parse_program_status, parse_server_status, parse_session_inspect,
-    parse_sessions, valid_id,
+    parse_sessions, resolve_focused_block_id, valid_id,
 };
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -211,6 +211,9 @@ pub(crate) fn current_block_child_pid(block_id: &str) -> Option<u32> {
 /// Strict liveness probe for Rex (used by the VS Code bridge and TUI).
 pub(crate) fn pane_sessions() -> Result<Vec<LivePane>, String> {
     let (status, sessions) = inspect_all_sessions()?;
+    let own_block_id = std::env::var("REX_BLOCK").ok().filter(|id| valid_id(id));
+    let focused_block_id =
+        resolve_focused_block_id(&sessions, &status.host_id, own_block_id.as_deref());
     let mut local_blocks: Vec<BlockInfo> = Vec::new();
     for session in sessions {
         for window in session.windows {
@@ -263,6 +266,7 @@ pub(crate) fn pane_sessions() -> Result<Vec<LivePane>, String> {
         .and_then(|out| parse_program_status(&out.stdout).ok())
         .flatten();
         Some(LivePane {
+            focused: focused_block_id.as_deref() == Some(block.block_id.as_str()),
             handle: block.block_id.clone(),
             cwd,
             label: block.display_label(),

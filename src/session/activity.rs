@@ -590,6 +590,7 @@ Running 1200 unit tests...
                 Some("CI Failure in Gitpane GitHub"),
                 Some(60),
             ),
+            focused: false,
         };
         let probe = PaneActivityProbe {
             foreground_command: Some("antigravity".into()),

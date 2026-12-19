@@ -137,6 +137,7 @@ fn make_pane(session: &str, tab_index: usize, name: Option<&str>, cwd: PathBuf) 
         cwd,
         label,
         status: None,
+        focused: false,
     }
 }
 

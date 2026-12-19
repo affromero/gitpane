@@ -41,6 +41,7 @@ pub(crate) struct TasksPanel {
     items: Vec<TaskItem>,
     provider_name: String,
     selected_entry: Option<PanelEntry>,
+    last_focused_activity_handle: Option<String>,
     list_scroll: usize,
     visible_row_owners: Vec<Option<PanelEntry>>,
     repo_name: String,
@@ -73,6 +74,7 @@ impl TasksPanel {
             items: Vec::new(),
             provider_name: String::new(),
             selected_entry: None,
+            last_focused_activity_handle: None,
             list_scroll: 0,
             visible_row_owners: Vec::new(),
             repo_name: String::new(),
@@ -111,10 +113,41 @@ impl TasksPanel {
         self.linked_task_ids = ids;
     }
 
-    pub(crate) fn set_live_activities(&mut self, activities: Vec<LiveActivity>) {
+    pub(crate) fn set_live_activities(
+        &mut self,
+        activities: Vec<LiveActivity>,
+        focused_handle: Option<&str>,
+    ) {
         let prev_handle = self.selected_activity_handle().map(str::to_owned);
         let prev_task = self.selected_id().map(str::to_owned);
         self.activities = activities;
+
+        // Follow multiplexer pane focus changes (e.g. clicking between panes in
+        // a 2x2 agents grid) without fighting manual navigation while GitPane
+        // itself is focused (when `focused_handle` is `None`).
+        let mut preferred_handle = prev_handle.as_deref();
+        let mut preferred_task = prev_task.as_deref();
+        match focused_handle {
+            None => {
+                self.last_focused_activity_handle = None;
+            }
+            Some(handle) if self.activities.iter().any(|a| a.handle == handle) => {
+                if self.last_focused_activity_handle.as_deref() != Some(handle) {
+                    self.last_focused_activity_handle = Some(handle.to_owned());
+                    preferred_handle = Some(handle);
+                    preferred_task = None;
+                    if self.activity_detail_handle.is_some()
+                        && self.detail.is_none()
+                        && !self.detail_loading
+                        && self.activity_detail_handle.as_deref() != Some(handle)
+                    {
+                        self.activity_detail_handle = Some(handle.to_owned());
+                        self.detail_scroll = 0;
+                    }
+                }
+            }
+            Some(_) => {}
+        }
 
         // Refresh open live-activity detail in place so progress/output stay live.
         if let Some(open_handle) = self.activity_detail_handle.clone() {
@@ -134,7 +167,7 @@ impl TasksPanel {
             }
         }
 
-        self.reconcile_selection(prev_handle.as_deref(), prev_task.as_deref());
+        self.reconcile_selection(preferred_handle, preferred_task);
     }
 
     pub(crate) fn set_target(
@@ -150,6 +183,7 @@ impl TasksPanel {
         self.filter_label = filter_label.to_owned();
         if repo_changed {
             self.activities.clear();
+            self.last_focused_activity_handle = None;
         }
         if repo_changed || filter_changed {
             self.items.clear();
@@ -669,6 +703,9 @@ impl TasksPanel {
         let highlight_style = Style::default()
             .bg(f.selection_bg)
             .add_modifier(Modifier::BOLD);
+        let dim_other_activities = self.activities.len() > 1
+            && matches!(self.selected_entry, Some(PanelEntry::Activity(_)));
+        let dim_style = Style::default().add_modifier(Modifier::DIM);
 
         let mut visible_lines: Vec<Line<'static>> = Vec::with_capacity(end - self.list_scroll);
         for row in &rows[self.list_scroll..end] {
@@ -676,6 +713,11 @@ impl TasksPanel {
             let mut line = row.line.clone();
             if row.is_header && row.owner.is_some() && row.owner == self.selected_entry {
                 line = line.patch_style(highlight_style);
+            } else if dim_other_activities
+                && matches!(row.owner, Some(PanelEntry::Activity(_)))
+                && row.owner != self.selected_entry
+            {
+                line = line.patch_style(dim_style);
             }
             visible_lines.push(line);
         }

@@ -337,6 +337,7 @@ fn liveness_includes_optional_agent_fields_only_when_status_is_present() {
                         Some("Approve tool"),
                         None,
                     ),
+                    focused: false,
                 },
             ])
         },

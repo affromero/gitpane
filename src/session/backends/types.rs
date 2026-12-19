@@ -199,6 +199,9 @@ pub(crate) struct LivePane {
     pub(crate) label: Option<String>,
     /// Optional agent/program status reported by OSC 7501 or native telemetry.
     pub(crate) status: Option<AgentStatus>,
+    /// True when this pane is currently focused in the user's active
+    /// multiplexer window (or GitPane's own window).
+    pub(crate) focused: bool,
 }
 
 impl LivePane {
@@ -209,6 +212,7 @@ impl LivePane {
             cwd,
             label: None,
             status: None,
+            focused: false,
         }
     }
 
@@ -359,6 +363,7 @@ mod tests {
             cwd: PathBuf::from("/repo"),
             label: Some("work".into()),
             status: AgentStatus::from_osc7501("working", None, Some("codex"), None, None, None),
+            focused: false,
         };
         let blocked = LivePane {
             handle: "p3".into(),
@@ -372,6 +377,7 @@ mod tests {
                 Some("Run tests?"),
                 None,
             ),
+            focused: false,
         };
         let summary = LiveSummary::from_panes([&plain, &working, &blocked].into_iter()).unwrap();
         assert_eq!(summary.state, Some(AgentState::Blocked));
@@ -394,6 +400,7 @@ mod tests {
                 Some("Allow bash?"),
                 None,
             ),
+            focused: false,
         };
         assert_eq!(
             pane.format_picker_label(),

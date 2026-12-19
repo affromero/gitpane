@@ -759,6 +759,7 @@ mod file_menu_tests {
                         Some("Allow bash?"),
                         None,
                     ),
+                    focused: false,
                 }],
                 goto_command: String::new(),
                 mux: Multiplexer::HerdrApp,

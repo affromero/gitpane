@@ -84,6 +84,7 @@ fn submodule_rows_render_branch_sync_counts_unborn_and_live_indicator() {
         cwd: PathBuf::from("/parent-repository/alpha"),
         label: None,
         status: AgentStatus::from_osc7501("working", None, None, None, None, None),
+        focused: false,
     }]);
 
     let (rows, buffer) = draw_rows(&mut list, 80, 10);
@@ -218,6 +219,7 @@ fn narrow_panels_keep_submodule_path_visible_and_never_clip_sync_counts() {
         cwd: PathBuf::from("/wt/wt-branch/packages/groundcheck"),
         label: None,
         status: AgentStatus::from_osc7501("blocked", None, None, None, None, None),
+        focused: false,
     }]);
 
     // Check narrow widths (inner widths 18, 23, 28, 33, 42): path never
@@ -392,12 +394,14 @@ fn jump_next_attention_visits_expanded_and_collapsed_submodules() {
             cwd: PathBuf::from("/repo/first"),
             label: None,
             status: AgentStatus::from_osc7501("blocked", None, None, None, None, None),
+            focused: false,
         },
         LivePane {
             handle: "p2".into(),
             cwd: PathBuf::from("/repo/second"),
             label: None,
             status: AgentStatus::from_osc7501("done", None, None, None, None, None),
+            focused: false,
         },
     ]);
 
@@ -462,18 +466,21 @@ fn jump_next_attention_respects_reverse_submodule_order_and_collapsed_worktree_c
             cwd: PathBuf::from("/repo/alpha"),
             label: None,
             status: AgentStatus::from_osc7501("blocked", None, None, None, None, None),
+            focused: false,
         },
         LivePane {
             handle: "p2".into(),
             cwd: PathBuf::from("/repo/beta"),
             label: None,
             status: AgentStatus::from_osc7501("blocked", None, None, None, None, None),
+            focused: false,
         },
         LivePane {
             handle: "p3".into(),
             cwd: PathBuf::from("/wt/feat/wt-sub"),
             label: None,
             status: AgentStatus::from_osc7501("error", None, None, None, None, None),
+            focused: false,
         },
     ]);
 
@@ -523,18 +530,21 @@ fn jump_next_attention_visits_expanded_submodule_before_collapsed_worktree_and_r
             cwd: PathBuf::from("/repo/visible-sub"),
             label: None,
             status: AgentStatus::from_osc7501("blocked", None, None, None, None, None),
+            focused: false,
         },
         LivePane {
             handle: "p2".into(),
             cwd: PathBuf::from("/wt/collapsed-wt"),
             label: None,
             status: AgentStatus::from_osc7501("blocked", None, None, None, None, None),
+            focused: false,
         },
         LivePane {
             handle: "p3".into(),
             cwd: PathBuf::from("/repo/pinned"),
             label: None,
             status: AgentStatus::from_osc7501("done", None, None, None, None, None),
+            focused: false,
         },
     ]);
 
@@ -590,6 +600,7 @@ fn jump_next_attention_expands_hidden_pinned_repo_worktree_and_preserves_uniniti
         cwd: PathBuf::from("/wt/pinned-wt"),
         label: None,
         status: AgentStatus::from_osc7501("blocked", None, None, None, None, None),
+        focused: false,
     }]);
 
     list.state.select(Some(0));
@@ -620,12 +631,14 @@ fn jump_next_attention_expands_hidden_pinned_repo_worktree_and_preserves_uniniti
             cwd: PathBuf::from("/wt/collapsed-wt"),
             label: None,
             status: AgentStatus::from_osc7501("blocked", None, None, None, None, None),
+            focused: false,
         },
         LivePane {
             handle: "p2".into(),
             cwd: PathBuf::from("/other"),
             label: None,
             status: AgentStatus::from_osc7501("done", None, None, None, None, None),
+            focused: false,
         },
     ]);
 

@@ -122,6 +122,7 @@ fn mouse_hover_updates_status_bar_only_when_symbol_changes_and_clears_on_blur() 
             message: Some("Fixing bug".into()),
             progress: None,
         }),
+        focused: false,
     }]);
 
     let buf = render_app(&mut app, 60, 18);

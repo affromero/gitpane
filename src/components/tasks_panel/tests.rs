@@ -199,37 +199,40 @@ fn renders_live_activity_with_goal_now_lines_ascii_progress_and_detail() {
     panel.focused = true;
     panel.set_target(Some(RepoId(PathBuf::from("/repo"))), "gitpane", "active");
     panel.set_data("beads", sample_items(), "gitpane", "active");
-    panel.set_live_activities(vec![LiveActivity {
-        handle: "block:agent-1".into(),
-        location: "feat/five-pane".into(),
-        app: "antigravity".into(),
-        state: Some(AgentState::Working),
-        state_tag: "working 60%".into(),
-        goal: Some("gp-3aq: 5-pane live activity".into()),
-        now_lines: vec![
-            "Compiling gitpane v0.23.0".into(),
-            "Running 1200 unit tests".into(),
-        ],
-        steps: vec![
-            ProgressStep {
-                state: StepState::Done,
-                label: "PR 357".into(),
-            },
-            ProgressStep {
-                state: StepState::Current,
-                label: "5-pane UI".into(),
-            },
-            ProgressStep {
-                state: StepState::Pending,
-                label: "Demo GIF".into(),
-            },
-        ],
-        recent_tail: vec![
-            "Compiling gitpane v0.23.0".into(),
-            "Running 1200 unit tests".into(),
-        ],
-        cwd: PathBuf::from("/repo"),
-    }]);
+    panel.set_live_activities(
+        vec![LiveActivity {
+            handle: "block:agent-1".into(),
+            location: "feat/five-pane".into(),
+            app: "antigravity".into(),
+            state: Some(AgentState::Working),
+            state_tag: "working 60%".into(),
+            goal: Some("gp-3aq: 5-pane live activity".into()),
+            now_lines: vec![
+                "Compiling gitpane v0.23.0".into(),
+                "Running 1200 unit tests".into(),
+            ],
+            steps: vec![
+                ProgressStep {
+                    state: StepState::Done,
+                    label: "PR 357".into(),
+                },
+                ProgressStep {
+                    state: StepState::Current,
+                    label: "5-pane UI".into(),
+                },
+                ProgressStep {
+                    state: StepState::Pending,
+                    label: "Demo GIF".into(),
+                },
+            ],
+            recent_tail: vec![
+                "Compiling gitpane v0.23.0".into(),
+                "Running 1200 unit tests".into(),
+            ],
+            cwd: PathBuf::from("/repo"),
+        }],
+        None,
+    );
 
     let mut terminal = Terminal::new(TestBackend::new(76, 12)).unwrap();
     terminal
@@ -301,4 +304,84 @@ fn renders_live_activity_with_goal_now_lines_ascii_progress_and_detail() {
         .unwrap();
     assert_eq!(panel.selected_activity_handle(), None);
     assert_eq!(panel.selected_id(), Some("demo-1"));
+}
+
+#[test]
+fn focused_pane_auto_selects_activity_updates_open_detail_and_dims_others() {
+    use crate::session::activity::LiveActivity;
+    use crate::session::backends::AgentState;
+    use ratatui::style::Modifier;
+
+    let make_act = |handle: &str, goal: &str, state: AgentState, tag: &str| LiveActivity {
+        handle: handle.into(),
+        location: "main".into(),
+        app: "antigravity".into(),
+        state: Some(state),
+        state_tag: tag.into(),
+        goal: Some(goal.into()),
+        now_lines: vec![format!("Working on {goal}")],
+        steps: vec![],
+        recent_tail: vec![format!("Tail for {handle}")],
+        cwd: PathBuf::from("/repo"),
+    };
+    let activities = vec![
+        make_act("block:a1", "Alpha task", AgentState::Working, "working"),
+        make_act("block:a2", "Beta task", AgentState::Done, "done"),
+        make_act("block:a3", "Gamma task", AgentState::Idle, "idle"),
+    ];
+
+    let mut panel = TasksPanel::new(Arc::new(Theme::default()));
+    panel.set_target(Some(RepoId(PathBuf::from("/repo"))), "gitpane", "active");
+    panel.set_live_activities(activities.clone(), Some("block:a2"));
+    assert_eq!(panel.selected_activity_handle(), Some("block:a2"));
+
+    // Draw list and verify selected card (Beta) is undimmed while unselected cards (Alpha/Gamma) are dimmed.
+    let mut terminal = Terminal::new(TestBackend::new(64, 14)).unwrap();
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    let row_has_dim = |needle: &str| {
+        for y in 0..14 {
+            let line: String = (0..64).map(|x| buf[(x, y)].symbol()).collect();
+            if let Some(col) = line.find(needle) {
+                return buf[(col as u16, y)].modifier.contains(Modifier::DIM);
+            }
+        }
+        panic!("did not find {needle:?} in rendered buffer");
+    };
+    assert!(row_has_dim("Alpha task"), "unselected Alpha should be DIM");
+    assert!(!row_has_dim("Beta task"), "selected Beta should not be DIM");
+    assert!(row_has_dim("Gamma task"), "unselected Gamma should be DIM");
+
+    // Open detail on Beta, then switch Rex focus to Gamma -> detail updates immediately.
+    panel.focused = true;
+    panel
+        .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    assert!(panel.has_detail());
+    panel.set_live_activities(activities.clone(), Some("block:a3"));
+    assert_eq!(panel.selected_activity_handle(), Some("block:a3"));
+    let mut detail_term = Terminal::new(TestBackend::new(64, 24)).unwrap();
+    detail_term
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let detail_out = buffer_text(&detail_term);
+    assert!(detail_out.contains("Tail for block:a3"), "{detail_out}");
+
+    // Clicking into GitPane clears focused_handle -> manual navigation is preserved.
+    panel
+        .handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+        .unwrap();
+    panel.set_live_activities(activities.clone(), None);
+    panel
+        .handle_key_event(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE))
+        .unwrap();
+    assert_eq!(panel.selected_activity_handle(), Some("block:a2"));
+    panel.set_live_activities(activities.clone(), None);
+    assert_eq!(panel.selected_activity_handle(), Some("block:a2"));
+
+    // Returning focus to an agent pane snaps selection back to that pane.
+    panel.set_live_activities(activities, Some("block:a1"));
+    assert_eq!(panel.selected_activity_handle(), Some("block:a1"));
 }

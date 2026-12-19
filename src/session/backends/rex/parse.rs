@@ -541,6 +541,57 @@ pub(crate) fn build_focus_argv(block_id: &str) -> Result<Vec<String>, String> {
     ])
 }
 
+/// Resolve the Rex block ID that should be treated as focused for GitPane's
+/// live activity and repo auto-follow.
+///
+/// When GitPane is inside a Rex window that has peer terminal blocks (such as
+/// a shell or 2x2 agent grid beside GitPane in the same tab), tracks that
+/// window's `focused_block_id` so multiple tabs with their own GitPane do not
+/// interfere with each other. When GitPane runs alone in a dedicated tab or
+/// outside Rex, tracks the `focused_block_id` of the session's active window.
+pub(crate) fn resolve_focused_block_id(
+    sessions: &[SessionInspect],
+    local_host_id: &str,
+    own_block_id: Option<&str>,
+) -> Option<String> {
+    fn active_window_focused(session: &SessionInspect) -> Option<String> {
+        let active = session
+            .active_window_id
+            .as_deref()
+            .and_then(|wid| session.windows.iter().find(|w| w.window_id == wid))
+            .or_else(|| session.windows.first())?;
+        active.focused_block_id.clone()
+    }
+
+    if let Some(own_id) = own_block_id {
+        for session in sessions {
+            for window in &session.windows {
+                let contains_own = window
+                    .blocks
+                    .iter()
+                    .any(|b| b.block_id == own_id && b.is_local_terminal(local_host_id));
+                if !contains_own {
+                    continue;
+                }
+                let has_peer_terminal = window
+                    .blocks
+                    .iter()
+                    .any(|b| b.block_id != own_id && b.is_local_terminal(local_host_id));
+                if has_peer_terminal {
+                    return window.focused_block_id.clone();
+                }
+                return active_window_focused(session);
+            }
+        }
+    }
+
+    sessions
+        .iter()
+        .find(|s| s.has_interactive_client)
+        .or_else(|| sessions.first())
+        .and_then(active_window_focused)
+}
+
 /// Build picker choices from inspected sessions and local terminal blocks.
 pub(crate) fn build_placement_choices(
     blocks: &[BlockInfo],

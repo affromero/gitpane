@@ -220,6 +220,7 @@ pub(crate) fn pane_sessions() -> Result<Vec<LivePane>, String> {
             cwd: w.cwd,
             label: w.label,
             status: None,
+            focused: false,
         })
         .collect())
 }

@@ -29,7 +29,154 @@ struct MatchScope {
     is_worktree: bool,
 }
 
+enum FocusedRepoMatch {
+    Repo {
+        repo_idx: usize,
+        canonical: PathBuf,
+    },
+    Worktree {
+        repo_idx: usize,
+        wt_idx: usize,
+        wt_path: PathBuf,
+        wt_branch: String,
+        canonical: PathBuf,
+    },
+}
+
+impl FocusedRepoMatch {
+    fn canonical(&self) -> &PathBuf {
+        match self {
+            Self::Repo { canonical, .. } | Self::Worktree { canonical, .. } => canonical,
+        }
+    }
+}
+
 impl App {
+    fn match_repo_for_cwd(&self, cwd: &std::path::Path) -> Option<FocusedRepoMatch> {
+        let mut best: Option<FocusedRepoMatch> = None;
+        for (repo_idx, entry) in self.repo_list.repos.iter().enumerate() {
+            let repo_canonical = entry
+                .path
+                .canonicalize()
+                .unwrap_or_else(|_| entry.path.clone());
+            if cwd.starts_with(&repo_canonical) || cwd.starts_with(&entry.path) {
+                let len = repo_canonical.as_os_str().len();
+                if best
+                    .as_ref()
+                    .is_none_or(|b| len > b.canonical().as_os_str().len())
+                {
+                    best = Some(FocusedRepoMatch::Repo {
+                        repo_idx,
+                        canonical: repo_canonical,
+                    });
+                }
+            }
+            if let Some(status) = &entry.status {
+                for (wt_idx, wt) in status.worktree_info.iter().enumerate() {
+                    let wt_canonical = wt.path.canonicalize().unwrap_or_else(|_| wt.path.clone());
+                    if cwd.starts_with(&wt_canonical) || cwd.starts_with(&wt.path) {
+                        let len = wt_canonical.as_os_str().len();
+                        if best
+                            .as_ref()
+                            .is_none_or(|b| len > b.canonical().as_os_str().len())
+                        {
+                            best = Some(FocusedRepoMatch::Worktree {
+                                repo_idx,
+                                wt_idx,
+                                wt_path: wt.path.clone(),
+                                wt_branch: wt.branch.clone(),
+                                canonical: wt_canonical,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// Follow the focused non-self multiplexer pane into its repository or
+    /// worktree when the user switches panes or `cd`s into another repo.
+    /// Leaves manual navigation alone while GitPane itself is focused.
+    pub(in crate::app) fn follow_focused_pane_repo(&mut self) {
+        if !self.config.ui.show_liveness {
+            return;
+        }
+        let focused = self
+            .repo_list
+            .live_panes()
+            .iter()
+            .find(|pane| pane.focused && !self.is_self_pane(pane))
+            .map(|pane| (pane.handle.clone(), pane.cwd.clone()));
+        let Some((handle, cwd)) = focused else {
+            self.tasks.last_followed_pane = None;
+            return;
+        };
+        let Some(matched) = self.match_repo_for_cwd(&cwd) else {
+            return;
+        };
+        let next_key = (handle, matched.canonical().clone());
+        if self.tasks.last_followed_pane.as_ref() == Some(&next_key) {
+            return;
+        }
+        self.tasks.last_followed_pane = Some(next_key);
+
+        match matched {
+            FocusedRepoMatch::Worktree {
+                repo_idx,
+                wt_idx,
+                wt_path,
+                wt_branch,
+                ..
+            } => {
+                if self
+                    .active_worktree
+                    .as_ref()
+                    .is_some_and(|aw| aw.path == wt_path)
+                {
+                    return;
+                }
+                let Some(entry) = self.repo_list.repos.get(repo_idx) else {
+                    return;
+                };
+                let repo_id = RepoId(entry.path.clone());
+                let display_name = format!("{}:{}", entry.name, wt_branch);
+                self.context_menu.hide();
+                if !self.repo_list.select_worktree_row(repo_idx, wt_idx) {
+                    self.repo_list.select_repo_row(repo_idx);
+                }
+                self.activate_path_context(wt_path, repo_id, display_name);
+                self.github_touch_selection();
+                self.tasks_touch_selection();
+            }
+            FocusedRepoMatch::Repo { repo_idx, .. } => {
+                if self.active_worktree.is_none()
+                    && self.repo_list.selected_index() == Some(repo_idx)
+                {
+                    return;
+                }
+                let Some(entry) = self.repo_list.repos.get(repo_idx) else {
+                    return;
+                };
+                let name = entry.name.clone();
+                let path = entry.path.clone();
+                let repo_id = RepoId(path.clone());
+                let files = entry
+                    .status
+                    .as_ref()
+                    .map(|s| s.files.clone())
+                    .unwrap_or_default();
+                self.context_menu.hide();
+                self.active_worktree = None;
+                self.file_list.set_files(files, &name, repo_id);
+                self.git_graph.load_repo(path, &name);
+                self.repo_list.select_repo_row(repo_idx);
+                self.github_touch_selection();
+                self.tasks_touch_selection();
+            }
+        }
+    }
+
     fn selected_repo_activity_scopes(&self, repo_id: &RepoId) -> Vec<MatchScope> {
         let mut scopes = Vec::new();
         let Some(idx) = self.repo_list.resolve_index(repo_id) else {
@@ -91,16 +238,16 @@ impl App {
             .is_some_and(|cmd| cmd.eq_ignore_ascii_case("gitpane"))
     }
 
-    fn matching_live_activities(&self) -> (Option<RepoId>, Vec<LiveActivity>) {
+    fn matching_live_activities(&self) -> (Option<RepoId>, Vec<LiveActivity>, Option<String>) {
         if !self.config.ui.show_liveness {
-            return (None, Vec::new());
+            return (None, Vec::new(), None);
         }
         let Some((repo_id, _, _)) = self.tasks_target() else {
-            return (None, Vec::new());
+            return (None, Vec::new(), None);
         };
         let scopes = self.selected_repo_activity_scopes(&repo_id);
         if scopes.is_empty() {
-            return (Some(repo_id), Vec::new());
+            return (Some(repo_id), Vec::new(), None);
         }
         let known_tasks: Vec<TaskItem> = self
             .tasks
@@ -110,6 +257,7 @@ impl App {
             .unwrap_or_default();
 
         let mut activities: Vec<LiveActivity> = Vec::new();
+        let mut focused_handle: Option<String> = None;
         for pane in self.repo_list.live_panes() {
             if self.is_self_pane(pane) {
                 continue;
@@ -120,6 +268,9 @@ impl App {
             else {
                 continue;
             };
+            if pane.focused && focused_handle.is_none() {
+                focused_handle = Some(pane.handle.clone());
+            }
             let bound_task = if scope.is_worktree {
                 scope.branch.as_deref().and_then(|branch| {
                     let badge = resolve_worktree_task(
@@ -151,7 +302,7 @@ impl App {
             pb.cmp(&pa).then_with(|| a.handle.cmp(&b.handle))
         });
 
-        (Some(repo_id), activities)
+        (Some(repo_id), activities, focused_handle)
     }
 
     /// Number of non-self live panes currently matching the selected repo (and
@@ -167,13 +318,22 @@ impl App {
             return;
         }
         self.retarget_tasks_panel();
-        let (target_id, activities) = self.matching_live_activities();
-        let handles: Vec<String> = activities
-            .iter()
-            .take(MAX_TAIL_PROBES)
-            .map(|a| a.handle.clone())
-            .collect();
-        self.tasks.panel.set_live_activities(activities);
+        let (target_id, activities, focused_handle) = self.matching_live_activities();
+        let mut handles: Vec<String> = Vec::with_capacity(MAX_TAIL_PROBES);
+        if let Some(fh) = focused_handle.as_ref() {
+            handles.push(fh.clone());
+        }
+        for act in &activities {
+            if handles.len() >= MAX_TAIL_PROBES {
+                break;
+            }
+            if !handles.iter().any(|h| h == &act.handle) {
+                handles.push(act.handle.clone());
+            }
+        }
+        self.tasks
+            .panel
+            .set_live_activities(activities, focused_handle.as_deref());
 
         if !capture_tails
             || handles.is_empty()
