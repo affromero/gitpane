@@ -390,7 +390,7 @@ fn focused_pane_auto_selects_activity_updates_open_detail_and_dims_others() {
 fn mouse_wheel_scrolls_activity_viewport_without_moving_selection() {
     use crate::session::activity::LiveActivity;
     use crate::session::backends::AgentState;
-    use crossterm::event::{MouseEvent, MouseEventKind};
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
     let make_act = |handle: &str, goal: &str| LiveActivity {
         handle: handle.into(),
@@ -472,11 +472,90 @@ fn mouse_wheel_scrolls_activity_viewport_without_moving_selection() {
             })
             .unwrap();
     }
-    panel.set_live_activities(activities, Some("block:a2"));
+    panel.set_live_activities(activities.clone(), Some("block:a2"));
     assert_eq!(panel.selected_activity_handle(), Some("block:a2"));
     terminal
         .draw(|frame| panel.draw(frame, frame.area()).unwrap())
         .unwrap();
     let refocused = buffer_text(&terminal);
     assert!(refocused.contains("Beta task"), "{refocused}");
+
+    // Keyboard navigation (j/k) and mouse click re-engage auto-scroll.
+    for _ in 0..5 {
+        panel
+            .handle_mouse_event(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 5,
+                row: 2,
+                modifiers: KeyModifiers::NONE,
+            })
+            .unwrap();
+    }
+    assert!(panel.manual_viewport);
+    panel
+        .handle_key_event(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE))
+        .unwrap();
+    assert!(!panel.manual_viewport);
+    assert_eq!(panel.selected_activity_handle(), Some("block:a1"));
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    assert!(buffer_text(&terminal).contains("Alpha task"));
+
+    // Scroll down to Gamma, click it -> re-engages auto-scroll and selects Gamma.
+    for _ in 0..6 {
+        panel
+            .handle_mouse_event(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 5,
+                row: 2,
+                modifiers: KeyModifiers::NONE,
+            })
+            .unwrap();
+    }
+    assert!(panel.manual_viewport);
+    panel
+        .handle_mouse_event(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 5,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        })
+        .unwrap();
+    assert!(!panel.manual_viewport);
+
+    // If the selected card vanishes while manual_viewport is active, selection
+    // falls back and auto-scroll re-engages so the fallback card is visible.
+    panel.set_live_activities(activities.clone(), Some("block:a1"));
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    for _ in 0..6 {
+        panel
+            .handle_mouse_event(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 5,
+                row: 2,
+                modifiers: KeyModifiers::NONE,
+            })
+            .unwrap();
+    }
+    assert!(panel.manual_viewport);
+    panel.set_live_activities(activities[1..].to_vec(), None);
+    assert!(!panel.manual_viewport);
+    assert_eq!(panel.selected_activity_handle(), Some("block:a2"));
+
+    // Wheel tick on a list that fits inside the viewport must not stick manual_viewport.
+    let mut tall = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    tall.draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    panel
+        .handle_mouse_event(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 5,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        })
+        .unwrap();
+    assert!(!panel.manual_viewport);
 }

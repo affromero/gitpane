@@ -54,24 +54,7 @@ impl App {
                 self.copy_to_clipboard(text);
             }
             Action::SelectRepo(ref id) => {
-                self.context_menu.hide();
-                self.active_worktree = None;
-                if let Some(idx) = self.repo_list.resolve_index(id) {
-                    let entry = &self.repo_list.repos[idx];
-                    let name = entry.name.clone();
-                    let path = entry.path.clone();
-                    let repo_id = id.clone();
-                    let files = entry
-                        .status
-                        .as_ref()
-                        .map(|s| s.files.clone())
-                        .unwrap_or_default();
-                    self.file_list.set_files(files, &name, repo_id);
-                    self.git_graph.load_repo(path, &name);
-                    self.repo_list.select_repo_row(idx);
-                }
-                self.github_touch_selection();
-                self.tasks_touch_selection();
+                self.select_repo_by_id(id);
             }
             Action::SelectStash {
                 repo_id,
@@ -412,14 +395,36 @@ impl App {
         Ok(())
     }
 
+    pub(in crate::app) fn select_repo_by_id(&mut self, id: &RepoId) {
+        self.context_menu.hide();
+        self.active_worktree = None;
+        if let Some(idx) = self.repo_list.resolve_index(id) {
+            let entry = &self.repo_list.repos[idx];
+            let name = entry.name.clone();
+            let path = entry.path.clone();
+            let repo_id = id.clone();
+            let files = entry
+                .status
+                .as_ref()
+                .map(|s| s.files.clone())
+                .unwrap_or_default();
+            self.file_list.set_files(files, &name, repo_id);
+            self.git_graph.load_repo(path, &name);
+            self.repo_list.select_repo_row(idx);
+        }
+        self.github_touch_selection();
+        self.tasks_touch_selection();
+    }
+
     pub(super) fn complete_liveness_probe(
         &mut self,
         result: Result<Vec<crate::session::backends::LivePane>, String>,
     ) {
         self.liveness_probe_in_flight = false;
         match result {
-            Ok(panes) => {
+            Ok(mut panes) => {
                 self.liveness_error = None;
+                self.reconcile_liveness_probe_panes(&mut panes);
                 self.repo_list.set_live_panes(panes);
                 self.follow_focused_pane_repo();
                 self.refresh_live_activity(true);
@@ -437,18 +442,34 @@ impl App {
                 self.liveness_error = Some(error);
             }
         }
+        if self.tasks.liveness_probe_pending
+            && self.power != crate::session::visibility::PowerState::DeepSleep
+        {
+            self.tasks.liveness_probe_pending = false;
+            self.spawn_liveness_probe();
+        }
     }
 
     pub(in crate::app) fn spawn_liveness_probe(&mut self) {
-        if self.config.ui.show_liveness && !self.liveness_probe_in_flight {
-            self.liveness_probe_in_flight = true;
-            let tx = self.action_tx.clone();
-            let mux = self.mux;
-            tokio::task::spawn_blocking(move || {
-                let panes = mux.probe_live_panes();
-                let _ = tx.send(Action::LiveSessionsLoaded(panes));
-            });
+        if !self.config.ui.show_liveness {
+            return;
         }
+        if self.liveness_probe_in_flight {
+            self.tasks.liveness_probe_pending = true;
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        self.liveness_probe_in_flight = true;
+        self.tasks.liveness_probe_pending = false;
+        self.tasks.liveness_probe_gen = self.tasks.rex_event_gen;
+        let tx = self.action_tx.clone();
+        let mux = self.mux;
+        rt.spawn_blocking(move || {
+            let panes = mux.probe_live_panes();
+            let _ = tx.send(Action::LiveSessionsLoaded(panes));
+        });
     }
 
     pub(super) fn poll_local(&mut self) {

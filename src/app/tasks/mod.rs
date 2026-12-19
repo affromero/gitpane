@@ -1,5 +1,7 @@
 mod activity;
 #[cfg(test)]
+mod activity_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{HashMap, HashSet};
@@ -141,6 +143,12 @@ pub(in crate::app) struct TasksController {
     activity_gen: u64,
     pub(super) last_followed_pane: Option<(String, PathBuf)>,
     pub(super) rex_watcher: Option<crate::session::backends::rex::events::RexEventWatcher>,
+    pub(in crate::app) rex_event_gen: u64,
+    pub(in crate::app) liveness_probe_gen: u64,
+    pub(in crate::app) liveness_probe_pending: bool,
+    pub(super) rex_focus_override: Option<Option<String>>,
+    pub(super) rex_cwd_overrides: HashMap<String, PathBuf>,
+    pub(super) unknown_block_probes: HashMap<String, Instant>,
     pub forced: Option<bool>,
     pub visible: bool,
     select_gen: u64,
@@ -156,6 +164,12 @@ impl TasksController {
             activity_gen: 0,
             last_followed_pane: None,
             rex_watcher: None,
+            rex_event_gen: 0,
+            liveness_probe_gen: 0,
+            liveness_probe_pending: false,
+            rex_focus_override: None,
+            rex_cwd_overrides: HashMap::new(),
+            unknown_block_probes: HashMap::new(),
             forced: None,
             visible: false,
             select_gen: 0,

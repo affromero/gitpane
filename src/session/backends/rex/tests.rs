@@ -542,4 +542,39 @@ fn resolve_focused_block_tracks_peer_window_and_falls_back_for_standalone_tab() 
         resolve_focused_block_id(&sessions, "host-local", None).as_deref(),
         Some("block:other-agent")
     );
+    // When REX_BLOCK is set but absent from inspected sessions, do not latch onto
+    // an unrelated session.
+    assert_eq!(
+        resolve_focused_block_id(&sessions, "host-local", Some("block:missing")),
+        None
+    );
+
+    // With multiple sessions and no REX_BLOCK, prefer the one with an interactive client.
+    let detached = SessionInspect {
+        session_id: "session:detached".into(),
+        label: Some("bg".into()),
+        active_window_id: Some("window:bg".into()),
+        has_interactive_client: false,
+        windows: vec![WindowInspect {
+            window_id: "window:bg".into(),
+            label: None,
+            focused_block_id: Some("block:bg-1".into()),
+            zoomed_block_id: None,
+            blocks: vec![make_block(
+                "session:detached",
+                "window:bg",
+                "block:bg-1",
+                "bg",
+            )],
+        }],
+    };
+    let multi = [detached, sessions[0].clone()];
+    assert_eq!(
+        resolve_focused_block_id(&multi, "host-local", None).as_deref(),
+        Some("block:other-agent")
+    );
+    assert_eq!(
+        resolve_focused_block_id(&multi, "host-local", Some("block:missing")),
+        None
+    );
 }

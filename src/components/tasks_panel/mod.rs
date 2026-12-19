@@ -258,30 +258,30 @@ impl TasksPanel {
     }
 
     fn reconcile_selection(&mut self, prev_handle: Option<&str>, prev_task_id: Option<&str>) {
-        if let Some(handle) = prev_handle
+        let next = if let Some(handle) = prev_handle
             && let Some(pos) = self.activities.iter().position(|a| a.handle == handle)
         {
-            self.selected_entry = Some(PanelEntry::Activity(pos));
-            return;
-        }
-        if let Some(id) = prev_task_id
+            Some(PanelEntry::Activity(pos))
+        } else if let Some(id) = prev_task_id
             && let Some(pos) = self.items.iter().position(|item| item.id == id)
         {
-            self.selected_entry = Some(PanelEntry::Task(pos));
-            return;
-        }
-        match self.selected_entry {
-            Some(PanelEntry::Activity(idx)) if idx < self.activities.len() => {}
-            Some(PanelEntry::Task(idx)) if idx < self.items.len() => {}
-            _ => {
-                if !self.activities.is_empty() {
-                    self.selected_entry = Some(PanelEntry::Activity(0));
-                } else if !self.items.is_empty() {
-                    self.selected_entry = Some(PanelEntry::Task(0));
-                } else {
-                    self.selected_entry = None;
+            Some(PanelEntry::Task(pos))
+        } else {
+            match self.selected_entry {
+                Some(PanelEntry::Activity(idx)) if idx < self.activities.len() => {
+                    Some(PanelEntry::Activity(idx))
                 }
+                Some(PanelEntry::Task(idx)) if idx < self.items.len() => {
+                    Some(PanelEntry::Task(idx))
+                }
+                _ if !self.activities.is_empty() => Some(PanelEntry::Activity(0)),
+                _ if !self.items.is_empty() => Some(PanelEntry::Task(0)),
+                _ => None,
             }
+        };
+        self.selected_entry = next;
+        if self.selected_activity_handle() != prev_handle || self.selected_id() != prev_task_id {
+            self.manual_viewport = false;
         }
     }
 
@@ -708,6 +708,9 @@ impl TasksPanel {
         let max_scroll = rows.len().saturating_sub(height);
         self.list_max_scroll = max_scroll;
         self.list_scroll = self.list_scroll.min(max_scroll);
+        if max_scroll == 0 {
+            self.manual_viewport = false;
+        }
 
         let end = (self.list_scroll + height).min(rows.len());
         let highlight_style = Style::default()
@@ -824,8 +827,11 @@ impl Component for TasksPanel {
                 if self.has_detail() && self.detail_area.contains(pos) {
                     self.detail_scroll = self.detail_scroll.saturating_sub(3);
                 } else if self.list_area.contains(pos) {
-                    self.manual_viewport = true;
-                    self.list_scroll = self.list_scroll.saturating_sub(1);
+                    let next = self.list_scroll.saturating_sub(1);
+                    if next != self.list_scroll {
+                        self.list_scroll = next;
+                        self.manual_viewport = true;
+                    }
                 }
                 Ok(Some(Action::Render))
             }
@@ -833,8 +839,11 @@ impl Component for TasksPanel {
                 if self.has_detail() && self.detail_area.contains(pos) {
                     self.detail_scroll = self.detail_scroll.saturating_add(3);
                 } else if self.list_area.contains(pos) {
-                    self.manual_viewport = true;
-                    self.list_scroll = (self.list_scroll + 1).min(self.list_max_scroll);
+                    let next = (self.list_scroll + 1).min(self.list_max_scroll);
+                    if next != self.list_scroll {
+                        self.list_scroll = next;
+                        self.manual_viewport = true;
+                    }
                 }
                 Ok(Some(Action::Render))
             }
