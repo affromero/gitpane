@@ -19,7 +19,6 @@ use crate::components::graph_menu::context_menu::GraphContextMenu;
 use crate::components::graph_menu::filter_picker::GraphFilterPicker;
 use crate::components::path_input::PathInput;
 use crate::components::picker::Picker;
-use crate::components::repo_list::RepoEntry;
 use crate::components::repo_list::RepoList;
 use crate::components::status_bar::StatusBar;
 use crate::components::theme_picker::ThemePicker;
@@ -748,6 +747,7 @@ impl App {
         // changes (otherwise newly-discovered repos would go unwatched).
         self.tui_event_tx = Some(tui.event_tx.clone());
         self.rebuild_watcher();
+        self.start_rex_event_watcher();
 
         // Check for updates in the background
         if self.config.ui.check_for_updates {
@@ -962,6 +962,7 @@ impl App {
             Event::Power(state) => {
                 let previous = self.power;
                 self.power = state;
+                self.set_rex_watcher_paused(state == PowerState::DeepSleep);
                 if state == PowerState::Awake && previous != PowerState::Awake {
                     self.refresh_inbox_reviews(false);
                 }

@@ -4,7 +4,9 @@
 //! gitpane's own pane, triggers bounded off-thread screen-tail capture, and
 //! feeds structured [`LiveActivity`] entries into `TasksPanel`.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use crate::action::{Action, TasksAction};
 use crate::repo_id::RepoId;
@@ -19,6 +21,11 @@ use super::{App, RepoTasksState};
 /// Maximum live panes whose screen tail is captured per refresh for the
 /// selected repository.
 const MAX_TAIL_PROBES: usize = 4;
+
+/// Cooldown before re-probing liveness for an unknown block ID (e.g. a remote
+/// host terminal in a shared Rex session that local liveness never returns).
+const UNKNOWN_BLOCK_PROBE_COOLDOWN: Duration = Duration::from_secs(10);
+const MAX_UNKNOWN_BLOCK_ENTRIES: usize = 128;
 
 struct MatchScope {
     path: PathBuf,
@@ -55,11 +62,8 @@ impl App {
     fn match_repo_for_cwd(&self, cwd: &std::path::Path) -> Option<FocusedRepoMatch> {
         let mut best: Option<FocusedRepoMatch> = None;
         for (repo_idx, entry) in self.repo_list.repos.iter().enumerate() {
-            let repo_canonical = entry
-                .path
-                .canonicalize()
-                .unwrap_or_else(|_| entry.path.clone());
-            if cwd.starts_with(&repo_canonical) || cwd.starts_with(&entry.path) {
+            let repo_canonical = &entry.canonical_path;
+            if cwd.starts_with(repo_canonical) || cwd.starts_with(&entry.path) {
                 let len = repo_canonical.as_os_str().len();
                 if best
                     .as_ref()
@@ -67,14 +71,16 @@ impl App {
                 {
                     best = Some(FocusedRepoMatch::Repo {
                         repo_idx,
-                        canonical: repo_canonical,
+                        canonical: repo_canonical.clone(),
                     });
                 }
             }
             if let Some(status) = &entry.status {
                 for (wt_idx, wt) in status.worktree_info.iter().enumerate() {
-                    let wt_canonical = wt.path.canonicalize().unwrap_or_else(|_| wt.path.clone());
-                    if cwd.starts_with(&wt_canonical) || cwd.starts_with(&wt.path) {
+                    let wt_canonical = entry
+                        .canonical_worktree_path(wt_idx)
+                        .unwrap_or(wt.path.as_path());
+                    if cwd.starts_with(wt_canonical) || cwd.starts_with(&wt.path) {
                         let len = wt_canonical.as_os_str().len();
                         if best
                             .as_ref()
@@ -85,7 +91,7 @@ impl App {
                                 wt_idx,
                                 wt_path: wt.path.clone(),
                                 wt_branch: wt.branch.clone(),
-                                canonical: wt_canonical,
+                                canonical: wt_canonical.to_path_buf(),
                             });
                         }
                     }
@@ -97,9 +103,10 @@ impl App {
 
     /// Follow the focused non-self multiplexer pane into its repository or
     /// worktree when the user switches panes or `cd`s into another repo.
-    /// Leaves manual navigation alone while GitPane itself is focused.
+    /// Leaves manual navigation alone while GitPane itself is focused or while
+    /// a modal dialog or search input is open.
     pub(in crate::app) fn follow_focused_pane_repo(&mut self) {
-        if !self.config.ui.show_liveness {
+        if !self.config.ui.show_liveness || self.text_selection_blocked() {
             return;
         }
         let focused = self
@@ -155,24 +162,15 @@ impl App {
                 {
                     return;
                 }
-                let Some(entry) = self.repo_list.repos.get(repo_idx) else {
+                let Some(repo_id) = self
+                    .repo_list
+                    .repos
+                    .get(repo_idx)
+                    .map(|entry| RepoId(entry.path.clone()))
+                else {
                     return;
                 };
-                let name = entry.name.clone();
-                let path = entry.path.clone();
-                let repo_id = RepoId(path.clone());
-                let files = entry
-                    .status
-                    .as_ref()
-                    .map(|s| s.files.clone())
-                    .unwrap_or_default();
-                self.context_menu.hide();
-                self.active_worktree = None;
-                self.file_list.set_files(files, &name, repo_id);
-                self.git_graph.load_repo(path, &name);
-                self.repo_list.select_repo_row(repo_idx);
-                self.github_touch_selection();
-                self.tasks_touch_selection();
+                self.select_repo_by_id(&repo_id);
             }
         }
     }
@@ -184,8 +182,11 @@ impl App {
         };
         let entry = &self.repo_list.repos[idx];
         if let Some(status) = &entry.status {
-            for wt in &status.worktree_info {
-                let canonical = wt.path.canonicalize().unwrap_or_else(|_| wt.path.clone());
+            for (wt_idx, wt) in status.worktree_info.iter().enumerate() {
+                let canonical = entry
+                    .canonical_worktree_path(wt_idx)
+                    .unwrap_or(wt.path.as_path())
+                    .to_path_buf();
                 scopes.push(MatchScope {
                     path: wt.path.clone(),
                     canonical,
@@ -196,10 +197,7 @@ impl App {
                 });
             }
         }
-        let repo_canonical = entry
-            .path
-            .canonicalize()
-            .unwrap_or_else(|_| entry.path.clone());
+        let repo_canonical = entry.canonical_path.clone();
         let branch = entry.status.as_ref().map(|s| s.branch.clone());
         scopes.push(MatchScope {
             path: entry.path.clone(),
@@ -383,5 +381,185 @@ impl App {
         if self.tasks_target().map(|t| t.0) == Some(repo_id) {
             self.refresh_live_activity(false);
         }
+    }
+
+    /// Start the real-time `rex events` listener when running inside Rex with
+    /// liveness enabled so pane focus and `cd` changes apply in milliseconds.
+    pub(in crate::app) fn start_rex_event_watcher(&mut self) {
+        if self.mux == crate::session::env::Multiplexer::Rex
+            && self.config.ui.show_liveness
+            && self.tasks.rex_watcher.is_none()
+        {
+            self.tasks.rex_watcher = crate::session::backends::rex::events::RexEventWatcher::spawn(
+                self.action_tx.clone(),
+            );
+        }
+    }
+
+    pub(in crate::app) fn set_rex_watcher_paused(&self, paused: bool) {
+        if let Some(watcher) = &self.tasks.rex_watcher {
+            watcher.set_paused(paused);
+        }
+    }
+
+    /// Reconcile an incoming liveness probe snapshot against any real-time Rex
+    /// events that arrived while the probe was in flight, preventing stale
+    /// snapshots from reverting instant focus or `cd` updates.
+    pub(in crate::app) fn reconcile_liveness_probe_panes(&mut self, panes: &mut [LivePane]) {
+        let live_handles: HashSet<&str> = panes.iter().map(|p| p.handle.as_str()).collect();
+        self.tasks
+            .activity_probes
+            .retain(|handle, _| live_handles.contains(handle.as_str()));
+        self.tasks
+            .unknown_block_probes
+            .retain(|handle, _| !live_handles.contains(handle.as_str()));
+
+        if self.tasks.rex_event_gen != self.tasks.liveness_probe_gen {
+            for pane in panes.iter_mut() {
+                if let Some(cwd) = self.tasks.rex_cwd_overrides.get(&pane.handle) {
+                    pane.cwd = cwd.clone();
+                }
+            }
+            if let Some(ref focused_override) = self.tasks.rex_focus_override {
+                let target_is_own = focused_override.as_deref().is_some_and(|id| {
+                    self.mux
+                        .current_pane_handle()
+                        .as_deref()
+                        .is_some_and(|own| own == id)
+                });
+                let target_known = focused_override.is_none()
+                    || target_is_own
+                    || focused_override
+                        .as_deref()
+                        .is_some_and(|id| panes.iter().any(|p| p.handle == id));
+                if target_known {
+                    for pane in panes.iter_mut() {
+                        pane.focused = focused_override.as_deref() == Some(pane.handle.as_str());
+                    }
+                }
+            }
+            // Schedule one fresh follow-up probe so any newly created pane or
+            // status update catches up cleanly once the current probe completes.
+            self.tasks.liveness_probe_pending = true;
+        } else {
+            self.tasks.rex_focus_override = None;
+            self.tasks.rex_cwd_overrides.clear();
+        }
+    }
+
+    pub(super) fn apply_rex_focus_changed(&mut self, focused_block_id: Option<String>) {
+        if !self.config.ui.show_liveness || self.power == PowerState::DeepSleep {
+            return;
+        }
+        let is_own = focused_block_id.as_deref().is_some_and(|id| {
+            self.mux
+                .current_pane_handle()
+                .as_deref()
+                .is_some_and(|own| own == id)
+        });
+        let known_target = focused_block_id
+            .as_deref()
+            .is_some_and(|id| self.repo_list.live_panes().iter().any(|p| p.handle == id));
+
+        // Dedupe against actual app state so missed events (e.g. during DeepSleep)
+        // or overwritten probe snapshots are never suppressed by stale thread cache.
+        let current_focused = self
+            .repo_list
+            .live_panes()
+            .iter()
+            .find(|p| p.focused)
+            .map(|p| p.handle.as_str());
+        let expected_focused = if is_own {
+            None
+        } else {
+            focused_block_id.as_deref()
+        };
+        if (known_target || is_own || focused_block_id.is_none())
+            && current_focused == expected_focused
+            && self.tasks.rex_focus_override.as_ref() == Some(&focused_block_id)
+        {
+            return;
+        }
+
+        self.tasks.rex_event_gen = self.tasks.rex_event_gen.wrapping_add(1);
+        self.tasks.rex_focus_override = Some(focused_block_id.clone());
+
+        if focused_block_id.is_some() && !known_target && !is_own {
+            // Preserve current follow state until the probe discovers the new pane
+            // instead of flashing unfocused.
+            self.spawn_liveness_probe();
+            return;
+        }
+
+        for pane in self.repo_list.live_panes_mut() {
+            pane.focused = expected_focused == Some(pane.handle.as_str());
+        }
+        self.follow_focused_pane_repo();
+        self.refresh_live_activity(true);
+    }
+
+    pub(super) fn apply_rex_pane_process_changed(
+        &mut self,
+        block_id: String,
+        cwd: Option<PathBuf>,
+        foreground_name: Option<String>,
+    ) {
+        if !self.config.ui.show_liveness || self.power == PowerState::DeepSleep {
+            return;
+        }
+        let mut found = false;
+        let mut cwd_changed = false;
+        for pane in self.repo_list.live_panes_mut() {
+            if pane.handle == block_id {
+                if let Some(new_cwd) = cwd.as_ref()
+                    && &pane.cwd != new_cwd
+                {
+                    pane.cwd = new_cwd.clone();
+                    cwd_changed = true;
+                }
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            let now = Instant::now();
+            let recently_probed =
+                self.tasks
+                    .unknown_block_probes
+                    .get(&block_id)
+                    .is_some_and(|prev| {
+                        now.saturating_duration_since(*prev) < UNKNOWN_BLOCK_PROBE_COOLDOWN
+                    });
+            if !recently_probed {
+                if self.tasks.unknown_block_probes.len() >= MAX_UNKNOWN_BLOCK_ENTRIES {
+                    self.tasks.unknown_block_probes.clear();
+                }
+                self.tasks.unknown_block_probes.insert(block_id, now);
+                self.spawn_liveness_probe();
+            }
+            return;
+        }
+
+        let mut fg_changed = false;
+        if let Some(fg) = foreground_name {
+            let probe = self
+                .tasks
+                .activity_probes
+                .entry(block_id.clone())
+                .or_default();
+            if probe.foreground_command.as_deref() != Some(fg.as_str()) {
+                probe.foreground_command = Some(fg);
+                fg_changed = true;
+            }
+        }
+        if cwd_changed && let Some(new_cwd) = cwd {
+            self.tasks.rex_event_gen = self.tasks.rex_event_gen.wrapping_add(1);
+            self.tasks.rex_cwd_overrides.insert(block_id, new_cwd);
+        }
+        if !cwd_changed && !fg_changed {
+            return;
+        }
+        self.follow_focused_pane_repo();
+        self.refresh_live_activity(false);
     }
 }

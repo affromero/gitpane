@@ -41,6 +41,12 @@ impl SyncDiff {
 #[derive(Clone, Debug)]
 pub(crate) struct RepoEntry {
     pub path: PathBuf,
+    /// Canonicalized `path` computed once on entry creation so focus/process
+    /// matching never calls `canonicalize()` on the UI thread.
+    pub canonical_path: PathBuf,
+    /// Canonicalized paths parallel to `status.worktree_info`, computed once
+    /// in `update_status`.
+    canonical_worktree_paths: Vec<PathBuf>,
     /// Basename of the repo directory (used by titles / menus / sort).
     pub name: String,
     /// Breadcrumb label shown in the repo list: the repo's path relative to
@@ -60,6 +66,7 @@ pub(crate) struct RepoEntry {
 
 impl RepoEntry {
     fn new(path: PathBuf, roots: &[PathBuf]) -> Self {
+        let canonical_path = path.canonicalize().unwrap_or_else(|_| path.clone());
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -68,12 +75,26 @@ impl RepoEntry {
         let gitlink = path.join(".git").is_file();
         Self {
             path,
+            canonical_path,
+            canonical_worktree_paths: Vec::new(),
             name,
             display,
             status: None,
             git_op: false,
             gitlink,
         }
+    }
+
+    pub(crate) fn canonical_worktree_path(&self, wt_idx: usize) -> Option<&Path> {
+        let status = self.status.as_ref()?;
+        let wt = status.worktree_info.get(wt_idx)?;
+        if self.canonical_worktree_paths.len() == status.worktree_info.len() {
+            return self
+                .canonical_worktree_paths
+                .get(wt_idx)
+                .map(PathBuf::as_path);
+        }
+        Some(wt.path.as_path())
     }
 }
 
@@ -319,14 +340,6 @@ impl RepoList {
         self.theme = theme;
     }
 
-    /// The breadcrumb label for `path`. Callers that append a repo after
-    /// construction go through here rather than calling `display_path` with
-    /// `config.root_dirs`, so the new row is labelled against the same
-    /// canonicalized roots as every row already in the list.
-    pub fn display_for(&self, path: &Path) -> String {
-        display_path(path, &self.roots)
-    }
-
     /// Returns the parent repo index for the current selection.
     pub fn selected_index(&self) -> Option<usize> {
         let di = self.state.selected()?;
@@ -554,6 +567,12 @@ impl RepoList {
         &self.live_panes
     }
 
+    /// Mutable access to live panes for low-latency incremental updates
+    /// (such as real-time Rex focus and `cwd` events).
+    pub fn live_panes_mut(&mut self) -> &mut [LivePane] {
+        &mut self.live_panes
+    }
+
     /// Replace the live panes used to mark live repos/worktrees.
     pub fn set_live_panes(&mut self, panes: Vec<LivePane>) {
         self.live_panes = panes;
@@ -610,6 +629,11 @@ impl RepoList {
         self.state.select(Some(i));
     }
 
+    pub(crate) fn push_repo(&mut self, path: PathBuf) {
+        let entry = RepoEntry::new(path, &self.roots);
+        self.repos.push(entry);
+    }
+
     /// In-place merge of a freshly discovered repo path list.
     ///
     /// Existing entries are kept (preserves their `status` and `git_op` flags);
@@ -663,6 +687,11 @@ impl RepoList {
         // below it — re-anchor the selection instead of keeping a raw index.
         let keep = self.selected_row_id();
         if let Some(entry) = self.repos.get_mut(index) {
+            entry.canonical_worktree_paths = repo_status
+                .worktree_info
+                .iter()
+                .map(|wt| wt.path.canonicalize().unwrap_or_else(|_| wt.path.clone()))
+                .collect();
             entry.status = Some(repo_status);
             entry.git_op = false;
         }

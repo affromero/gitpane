@@ -286,46 +286,49 @@ pub(crate) fn parse_session_inspect(bytes: &[u8]) -> Result<SessionInspect, Stri
     })
 }
 
-pub(crate) fn parse_process(bytes: &[u8]) -> Result<ProcessInfo, String> {
-    #[derive(Deserialize)]
-    struct Proc {
-        #[serde(default)]
-        pid: Option<u32>,
-        #[serde(default)]
-        cwd: Option<String>,
-        #[serde(default)]
-        name: Option<String>,
-    }
-    #[derive(Deserialize)]
-    struct Raw {
-        #[serde(default)]
-        child: Option<Proc>,
-        #[serde(default)]
-        foreground: Option<Proc>,
-    }
-    let raw: Raw =
-        serde_json::from_slice(bytes).map_err(|e| format!("invalid Rex process response: {e}"))?;
-    let cwd = raw
-        .foreground
-        .as_ref()
+#[derive(Deserialize)]
+pub(super) struct RawProcessEntry {
+    #[serde(default)]
+    pub(super) pid: Option<u32>,
+    #[serde(default)]
+    pub(super) cwd: Option<String>,
+    #[serde(default)]
+    pub(super) name: Option<String>,
+}
+
+/// Shared cwd and foreground process extraction used by both `block call process`
+/// snapshots and real-time `process_changed` events so both paths follow one rule.
+pub(super) fn extract_process_fields(
+    foreground: Option<&RawProcessEntry>,
+    child: Option<&RawProcessEntry>,
+) -> (Option<PathBuf>, Option<String>) {
+    let cwd = foreground
         .and_then(|p| p.cwd.as_deref())
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            raw.child
-                .as_ref()
+            child
                 .and_then(|p| p.cwd.as_deref())
                 .filter(|s| !s.is_empty())
         })
         .map(PathBuf::from);
-    let foreground_name = raw
-        .foreground
-        .as_ref()
+    let foreground_name = foreground
         .and_then(|p| clean_single_line(p.name.as_deref(), 48))
-        .or_else(|| {
-            raw.child
-                .as_ref()
-                .and_then(|p| clean_single_line(p.name.as_deref(), 48))
-        });
+        .or_else(|| child.and_then(|p| clean_single_line(p.name.as_deref(), 48)));
+    (cwd, foreground_name)
+}
+
+pub(crate) fn parse_process(bytes: &[u8]) -> Result<ProcessInfo, String> {
+    #[derive(Deserialize)]
+    struct Raw {
+        #[serde(default)]
+        child: Option<RawProcessEntry>,
+        #[serde(default)]
+        foreground: Option<RawProcessEntry>,
+    }
+    let raw: Raw =
+        serde_json::from_slice(bytes).map_err(|e| format!("invalid Rex process response: {e}"))?;
+    let (cwd, foreground_name) =
+        extract_process_fields(raw.foreground.as_ref(), raw.child.as_ref());
     let child_pid = raw.child.and_then(|p| p.pid).filter(|pid| *pid > 0);
     Ok(ProcessInfo {
         child_pid,
@@ -583,6 +586,9 @@ pub(crate) fn resolve_focused_block_id(
                 return active_window_focused(session);
             }
         }
+        // When GitPane knows its own block ID but it is not present in the
+        // inspected sessions, avoid latching onto an unrelated session.
+        return None;
     }
 
     sessions

@@ -64,10 +64,6 @@ impl App {
                         self.action_tx
                             .send(Action::SelectRepo(RepoId(existing.path.clone())))?;
                     } else {
-                        let name = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_else(|| path.to_string_lossy().to_string());
                         let mut config = self.config.clone();
                         config.add_pinned_repo(path.clone());
                         if let Err(e) = config.save() {
@@ -78,16 +74,7 @@ impl App {
                         }
                         self.config = config;
                         let repo_id = RepoId(path.clone());
-                        let display = self.repo_list.display_for(&path);
-                        let gitlink = path.join(".git").is_file();
-                        self.repo_list.repos.push(RepoEntry {
-                            path,
-                            name,
-                            display,
-                            status: None,
-                            git_op: false,
-                            gitlink,
-                        });
+                        self.repo_list.push_repo(path);
                         // Sort now: it rebuilds `display_rows`, so the
                         // SelectRepo below can land on the new row instead of
                         // silently no-op'ing against the stale row model.
