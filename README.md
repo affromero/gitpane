@@ -84,7 +84,7 @@ gitpane diagnostic          # print config, watcher, and workspace diagnostics
 
 ## Live Rex Workspace Integration
 
-When running inside [Rex](https://www.superlogical.com/rex), Gitpane can sit horizontally across the full width directly above the status bar beneath a 2x2 agent grid. Switching panes or running `cd` updates Repositories, Changes, Activity & Tasks, and Git Graph in milliseconds via `rex events`, highlighting the active agent while dimming other cards.
+When running inside [Rex](https://www.superlogical.com/rex), Gitpane can sit horizontally across the full width beneath a 2x2 agent grid (or beside your shells). Switching panes or running `cd` updates Repositories, Changes, Activity & Tasks, and Git Graph in milliseconds via `rex events`, highlighting the active agent while dimming other cards.
 
 <p align="center">
   <img src="assets/demo-rex.gif" alt="Gitpane running horizontally below a Rex 2x2 agent grid with live focus following, instant cd switching, Activity card delimiters, split diffs, attention jump, and the built-in legend" width="880">
