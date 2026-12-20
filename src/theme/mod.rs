@@ -83,7 +83,8 @@ impl Default for RepoListTheme {
             dirty_submodule: Color::LightMagenta,
             unpushed_submodule: Color::LightRed,
             fetch_failed: Color::DarkGray,
-            stash: Color::Indexed(127),
+            // SteelBlue1: distinct from LightMagenta submodules and cyan branches.
+            stash: Color::Indexed(75),
             file_count: Color::Yellow,
             repo_name: Color::White,
             worktree_subtree_icon: Color::DarkGray,
@@ -320,7 +321,7 @@ impl Default for GraphTheme {
             tag_label: Color::LightYellow,
             remote_label: Color::Red,
             local_branch_label: Color::Cyan,
-            stash_label: Color::Indexed(127), // matches RepoListTheme::stash default
+            stash_label: Color::Indexed(75), // matches RepoListTheme::stash default
         }
     }
 }
@@ -433,7 +434,7 @@ mod tests {
     #[test]
     fn empty_toml_yields_default_theme() {
         let theme: Theme = toml::from_str("").unwrap();
-        assert_eq!(theme.repo_list.stash, Color::Indexed(127));
+        assert_eq!(theme.repo_list.stash, Color::Indexed(75));
         assert_eq!(theme.graph.collapsed_message, Color::Rgb(130, 130, 130));
         assert_eq!(theme.graph.lane_palette[0], Color::Red);
         assert_eq!(theme.graph.lane_palette.len(), 6);

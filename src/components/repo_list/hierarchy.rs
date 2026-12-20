@@ -167,10 +167,11 @@ impl RepoList {
         }
         let count = self.submodule_counts.get(&wt.path).copied().unwrap_or(0);
         let control = (count > 0).then(|| {
-            Span::styled(
-                disclosure(count, self.submodules_expanded(&wt.path)),
-                Style::default().fg(t.dirty_submodule),
-            )
+            let mut style = Style::default().fg(t.dirty_submodule);
+            if !wt.has_dirty_submodules {
+                style = style.add_modifier(Modifier::DIM);
+            }
+            Span::styled(disclosure(count, self.submodules_expanded(&wt.path)), style)
         });
         let base_lags = [
             wt.default_branch_lag.as_ref(),
@@ -251,7 +252,7 @@ impl RepoList {
             ));
         }
         spans.extend(base_lags);
-        if wt.has_dirty_submodules {
+        if wt.has_dirty_submodules && disclosure_columns.is_none() {
             spans.push(Span::styled(
                 "\u{25c8} ",
                 Style::default().fg(t.dirty_submodule),

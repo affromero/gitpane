@@ -48,6 +48,7 @@ pub(super) fn attention_cells(
     status: &RepoStatus,
     stash_expanded: bool,
     worktree_expanded: bool,
+    has_submodule_disclosure: bool,
 ) -> Vec<(String, AttentionCell)> {
     let mut cells = Vec::new();
     if !status.stashes.is_empty() {
@@ -90,7 +91,7 @@ pub(super) fn attention_cells(
             AttentionCell::DefaultBranchLag,
         ));
     }
-    if status.has_dirty_submodules {
+    if status.has_dirty_submodules && !has_submodule_disclosure {
         cells.push(("\u{25c8}".to_string(), AttentionCell::DirtySub));
     }
     if status.has_unpushed_submodules {
@@ -115,8 +116,8 @@ fn decimal_digits(n: usize) -> u16 {
     if n == 0 { 1 } else { (n.ilog10() + 1) as u16 }
 }
 
-/// Allocation-free display width of `packed_width(&attention_cells(status, _, _))`.
-pub(super) fn attention_packed_width(status: &RepoStatus) -> u16 {
+/// Allocation-free display width of `packed_width(&attention_cells(status, _, _, has_submodule_disclosure))`.
+pub(super) fn attention_packed_width(status: &RepoStatus, has_submodule_disclosure: bool) -> u16 {
     let mut width: u16 = 0;
     let mut count: u16 = 0;
     let mut add = |w: u16| {
@@ -145,7 +146,7 @@ pub(super) fn attention_packed_width(status: &RepoStatus) -> u16 {
         let branch_w = Span::raw(lag.short_branch.as_str()).width() as u16;
         add(2 + decimal_digits(lag.behind) + branch_w);
     }
-    if status.has_dirty_submodules {
+    if status.has_dirty_submodules && !has_submodule_disclosure {
         add(1);
     }
     if status.has_unpushed_submodules {
@@ -241,9 +242,10 @@ pub(super) fn row_layout_with_nested(
     for entry in repos {
         let live = crate::session::liveness::is_live(&entry.path, live_panes);
         let mut tail = u16::from(live);
+        let sub_count = submodule_counts.get(&entry.path).copied().unwrap_or(0);
         if let Some(status) = entry.status.as_ref() {
             l.branch_col = l.branch_col.max(status.branch.chars().count() as u16);
-            let attention = attention_packed_width(status);
+            let attention = attention_packed_width(status, sub_count > 0);
             if attention > 0 {
                 tail += attention + u16::from(tail > 0);
             }
@@ -252,9 +254,8 @@ pub(super) fn row_layout_with_nested(
                 tail += count + u16::from(tail > 0);
             }
         }
-        let count = submodule_counts.get(&entry.path).copied().unwrap_or(0);
-        if count > 0 {
-            tail += (2 + decimal_digits(count)) + u16::from(tail > 0);
+        if sub_count > 0 {
+            tail += (2 + decimal_digits(sub_count)) + u16::from(tail > 0);
         }
         tail_max = tail_max.max(tail);
     }
@@ -300,8 +301,8 @@ mod layout_width_tests {
             refs: RefsFingerprint::default(),
         };
         assert_eq!(
-            attention_packed_width(&status),
-            packed_width(&attention_cells(&status, false, false))
+            attention_packed_width(&status, false),
+            packed_width(&attention_cells(&status, false, false, false))
         );
 
         status.ahead = 12;
@@ -340,12 +341,28 @@ mod layout_width_tests {
             checkout_submodules: Vec::new(),
         });
         assert_eq!(
-            attention_packed_width(&status),
-            packed_width(&attention_cells(&status, false, false))
+            attention_packed_width(&status, false),
+            packed_width(&attention_cells(&status, false, false, false))
         );
         assert_eq!(
-            attention_packed_width(&status),
-            packed_width(&attention_cells(&status, true, true))
+            attention_packed_width(&status, true),
+            packed_width(&attention_cells(&status, false, false, true))
+        );
+        assert_eq!(
+            attention_packed_width(&status, false),
+            packed_width(&attention_cells(&status, true, true, false))
+        );
+        // When the row already shows a submodule disclosure badge (`▾◈N`), the
+        // redundant standalone `◈` cell is omitted.
+        assert!(
+            !attention_cells(&status, false, false, true)
+                .iter()
+                .any(|(_, k)| *k == AttentionCell::DirtySub)
+        );
+        assert!(
+            attention_cells(&status, false, false, false)
+                .iter()
+                .any(|(_, k)| *k == AttentionCell::DirtySub)
         );
     }
 }

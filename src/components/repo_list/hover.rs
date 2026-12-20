@@ -166,7 +166,9 @@ impl RepoList {
             let mut lag_idx = 0usize;
             let stash_expanded = self.stashes_expanded_path(&entry.path);
             let wt_expanded = self.worktrees_expanded_path(&entry.path);
-            for (text, kind) in attention_cells(status, stash_expanded, wt_expanded) {
+            let sub_count = self.submodule_counts.get(&entry.path).copied().unwrap_or(0);
+            for (text, kind) in attention_cells(status, stash_expanded, wt_expanded, sub_count > 0)
+            {
                 let hint = match kind {
                     AttentionCell::Stash => HoverHint {
                         glyph: text.clone(),
@@ -242,17 +244,29 @@ impl RepoList {
         let sub_count = self.submodule_counts.get(&entry.path).copied().unwrap_or(0);
         if sub_count > 0 {
             let expanded = self.submodules_expanded(&entry.path);
+            let dirty = entry
+                .status
+                .as_ref()
+                .is_some_and(|s| s.has_dirty_submodules);
             let text = disclosure(sub_count, expanded);
+            let action = if expanded { "collapse" } else { "expand" };
+            let description = if dirty {
+                format!(
+                    "{} (dirty; click or m to {action})",
+                    plural(sub_count, "submodule", "submodules")
+                )
+            } else {
+                format!(
+                    "{} (click or m to {action})",
+                    plural(sub_count, "submodule", "submodules")
+                )
+            };
             segments.push((
                 text.clone(),
                 HoverHint {
                     glyph: text,
                     color: t.dirty_submodule,
-                    description: format!(
-                        "{} (click or m to {})",
-                        plural(sub_count, "submodule", "submodules"),
-                        if expanded { "collapse" } else { "expand" }
-                    ),
+                    description,
                 },
             ));
         }
@@ -394,17 +408,26 @@ impl RepoList {
         let padding = 12_usize.min(branch_budget).saturating_sub(branch_w) + 1;
         x = x.saturating_add((branch_w + padding) as u16);
 
+        let has_control = control_text.is_some();
         if let Some(text) = control_text {
             let w = Span::raw(text.as_str()).width() as u16;
             if rel_col >= x && rel_col < x + w {
+                let action = if expanded { "collapse" } else { "expand" };
+                let description = if wt.has_dirty_submodules {
+                    format!(
+                        "{} (dirty; click or m to {action})",
+                        plural(sub_count, "submodule", "submodules")
+                    )
+                } else {
+                    format!(
+                        "{} (click or m to {action})",
+                        plural(sub_count, "submodule", "submodules")
+                    )
+                };
                 return Some(HoverHint {
                     glyph: text,
                     color: t.dirty_submodule,
-                    description: format!(
-                        "{} (click or m to {})",
-                        plural(sub_count, "submodule", "submodules"),
-                        if expanded { "collapse" } else { "expand" }
-                    ),
+                    description,
                 });
             }
             x = x.saturating_add(w + 1);
@@ -459,7 +482,7 @@ impl RepoList {
             x = x.saturating_add(Span::raw(padded.as_str()).width() as u16);
         }
 
-        if wt.has_dirty_submodules {
+        if wt.has_dirty_submodules && !has_control {
             if rel_col == x {
                 return Some(HoverHint {
                     glyph: "\u{25c8}".into(),
@@ -835,10 +858,9 @@ mod tests {
             ("\u{2191}2", "2 commits ahead of upstream"),
             ("\u{2193}3", "3 commits behind upstream"),
             ("\u{2193}4 main", "4 commits behind main"),
-            ("\u{25c8}", "Dirty submodule changes"),
             ("\u{21e1}", "Unpushed submodule commits"),
             ("\u{26a0}", "Remote fetch failed"),
-            ("\u{25be}\u{25c8}1", "1 submodule"),
+            ("\u{25be}\u{25c8}1", "1 submodule (dirty"),
             ("\u{25d0}", "Agent working (claude): Running tests"),
             ("[1]", "1 changed file"),
         ];
