@@ -82,6 +82,16 @@ gitpane diagnostic          # print config, watcher, and workspace diagnostics
 - **Full mouse, hover, and clipboard support:** Hover any repo-list symbol for a full-width bottom-bar explanation, press `?` for a scrollable legend, drag visible text to copy to the clipboard, right-click (or press `Menu`) for git operations, and drag panel borders to resize.
 - **Launchpad and worktree lifecycle:** Press `o` to open any repo or worktree in a multiplexer split, tab, or editor, `v` to review changes against its base branch, `G` to focus a live session, or add custom `[[keybindings]]`.
 
+## Live Rex Workspace Integration
+
+When running inside [Rex](https://www.superlogical.com/rex), Gitpane can sit horizontally across the full width directly above the status bar beneath a 2x2 agent grid. Switching panes or running `cd` updates Repositories, Changes, Activity & Tasks, and Git Graph in milliseconds via `rex events`, highlighting the active agent while dimming other cards.
+
+<p align="center">
+  <img src="assets/demo-rex.gif" alt="Gitpane running horizontally below a Rex 2x2 agent grid with live focus following, instant cd switching, Activity card delimiters, split diffs, attention jump, and the built-in legend" width="880">
+</p>
+
+See [docs/multiplexers.md](docs/multiplexers.md#rex-rex) and [docs/activity-and-tasks.md](docs/activity-and-tasks.md) for the event stream and Activity panel details.
+
 ## VS Code Extension
 
 Gitpane for VS Code brings the terminal layout (repositories, changes, worktrees, submodules, stashes, PR inbox, and commit graph) into the Explorer sidebar.

@@ -25,6 +25,10 @@ All local-desktop multiplexers (`rex`, `orca`, `herdr-app`, `cmux`, `zellij`, `w
 
 Verified with `rex 1.0.1` on macOS. Every CLI invocation passes `--autostart=false` so probing never starts a stopped server.
 
+<p align="center">
+  <img src="../assets/demo-rex.gif" alt="Gitpane running horizontally below a Rex 2x2 agent grid with live focus following, instant cd switching, and Activity progress detail" width="840">
+</p>
+
 - **Real-time event stream:** When `$REX_BLOCK` is set and liveness is enabled, Gitpane subscribes to `rex --autostart=false events -s <block-id> --json` on a background thread.
   - `session_view_changed` bursts coalesce into a single `rex session inspect` (~50ms) to update focused-pane state, Activity highlighting/dimming, and repo/worktree auto-follow.
   - `process_changed` updates the changed pane's working directory and foreground command in place (interactive shell `cd` applies immediately; short-lived non-shell foreground commands such as `git -C ../other` are held 250ms to prevent repo jumping).
