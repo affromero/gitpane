@@ -239,7 +239,7 @@ fn renders_live_activity_with_goal_now_lines_ascii_progress_and_detail() {
         .draw(|frame| panel.draw(frame, frame.area()).unwrap())
         .unwrap();
     let rendered = buffer_text(&terminal);
-    assert!(rendered.contains("Activity & Tasks (1 live"), "{rendered}");
+    assert!(rendered.contains("Activity (1 live"), "{rendered}");
     assert!(
         rendered.contains("◐ antigravity [working 60%] · feat/five-pane"),
         "{rendered}"
@@ -255,7 +255,10 @@ fn renders_live_activity_with_goal_now_lines_ascii_progress_and_detail() {
     assert!(rendered.contains("Running 1200 unit tests"), "{rendered}");
     assert!(rendered.contains("✓ PR 357"), "{rendered}");
     assert!(rendered.contains("◐ 5-pane UI"), "{rendered}");
-    assert!(rendered.contains("── Tasks"), "{rendered}");
+    assert!(
+        rendered.contains("Tasks (beads · active · 1R/0W)"),
+        "{rendered}"
+    );
     assert!(
         rendered.contains("demo-1 Add streaming parser"),
         "{rendered}"
@@ -491,11 +494,11 @@ fn mouse_wheel_scrolls_activity_viewport_without_moving_selection() {
             })
             .unwrap();
     }
-    assert!(panel.manual_viewport);
+    assert!(panel.activity_view.manual_viewport);
     panel
         .handle_key_event(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE))
         .unwrap();
-    assert!(!panel.manual_viewport);
+    assert!(!panel.activity_view.manual_viewport);
     assert_eq!(panel.selected_activity_handle(), Some("block:a1"));
     terminal
         .draw(|frame| panel.draw(frame, frame.area()).unwrap())
@@ -513,7 +516,7 @@ fn mouse_wheel_scrolls_activity_viewport_without_moving_selection() {
             })
             .unwrap();
     }
-    assert!(panel.manual_viewport);
+    assert!(panel.activity_view.manual_viewport);
     terminal
         .draw(|frame| panel.draw(frame, frame.area()).unwrap())
         .unwrap();
@@ -525,7 +528,7 @@ fn mouse_wheel_scrolls_activity_viewport_without_moving_selection() {
             modifiers: KeyModifiers::NONE,
         })
         .unwrap();
-    assert!(!panel.manual_viewport);
+    assert!(!panel.activity_view.manual_viewport);
 
     // If the selected card vanishes while manual_viewport is active, selection
     // falls back and auto-scroll re-engages so the fallback card is visible.
@@ -543,9 +546,9 @@ fn mouse_wheel_scrolls_activity_viewport_without_moving_selection() {
             })
             .unwrap();
     }
-    assert!(panel.manual_viewport);
+    assert!(panel.activity_view.manual_viewport);
     panel.set_live_activities(activities[1..].to_vec(), None);
-    assert!(!panel.manual_viewport);
+    assert!(!panel.activity_view.manual_viewport);
     assert_eq!(panel.selected_activity_handle(), Some("block:a2"));
 
     // Wheel tick on a list that fits inside the viewport must not stick manual_viewport.
@@ -560,7 +563,7 @@ fn mouse_wheel_scrolls_activity_viewport_without_moving_selection() {
             modifiers: KeyModifiers::NONE,
         })
         .unwrap();
-    assert!(!panel.manual_viewport);
+    assert!(!panel.activity_view.manual_viewport);
 }
 
 #[test]
@@ -637,4 +640,170 @@ fn activity_cards_render_delimiters_between_cards_only_and_ignore_divider_clicks
     assert!(res.is_none());
     assert_eq!(panel.selected_activity_handle(), Some("block:a1"));
     assert!(!panel.has_detail());
+}
+
+#[test]
+fn activity_and_tasks_split_vertically_with_independent_scroll_click_and_selection_bounds() {
+    use crate::session::activity::LiveActivity;
+    use crate::session::backends::AgentState;
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::layout::Position;
+
+    let make_act = |handle: &str, goal: &str| LiveActivity {
+        handle: handle.into(),
+        location: "main".into(),
+        app: "codex".into(),
+        state: Some(AgentState::Working),
+        state_tag: "working".into(),
+        goal: Some(goal.into()),
+        now_lines: vec![format!("Running {goal}")],
+        steps: vec![],
+        recent_tail: vec![],
+        cwd: PathBuf::from("/repo"),
+    };
+    let activities = vec![
+        make_act("block:a1", "Alpha work"),
+        make_act("block:a2", "Beta work"),
+        make_act("block:a3", "Gamma work"),
+        make_act("block:a4", "Delta work"),
+    ];
+    let tasks: Vec<TaskItem> = (1..=8)
+        .map(|i| TaskItem {
+            id: format!("task-{i}"),
+            title: format!("Implement milestone {i}"),
+            status: "open".into(),
+            readiness: TaskReadiness::Ready,
+            priority: Some(2),
+            issue_type: Some("task".into()),
+            assignee: None,
+            updated_at: "2026-12-19".into(),
+            blocked_by: Vec::new(),
+            dependency_count: 0,
+            dependent_count: 0,
+            comment_count: 0,
+        })
+        .collect();
+
+    let mut panel = TasksPanel::new(Arc::new(Theme::default()));
+    panel.focused = true;
+    panel.set_target(Some(RepoId(PathBuf::from("/repo"))), "demo-web", "active");
+    panel.set_data("beads", tasks, "demo-web", "active");
+    panel.set_live_activities(activities, Some("block:a1"));
+    assert_eq!(panel.selected_activity_handle(), Some("block:a1"));
+
+    // Even with 4 stacked Activity cards overflowing the top sub-pane, Tasks stay visible below.
+    let mut terminal = Terminal::new(TestBackend::new(64, 16)).unwrap();
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let initial = buffer_text(&terminal);
+    assert!(
+        initial.contains("Activity (4 live · demo-web)"),
+        "{initial}"
+    );
+    assert!(
+        initial.contains("Tasks (beads · active · 8R/0W)"),
+        "{initial}"
+    );
+    assert!(initial.contains("Alpha work"), "{initial}");
+    assert!(!initial.contains("Delta work"), "{initial}");
+    assert!(
+        initial.contains("task-1 Implement milestone 1"),
+        "{initial}"
+    );
+    assert!(
+        !initial.contains("task-8 Implement milestone 8"),
+        "{initial}"
+    );
+
+    // Sub-pane bounds are disjoint and text_selection_area clamps per sub-pane.
+    let act_pos = Position::new(4, panel.activity_view.area.y + 1);
+    let task_pos = Position::new(4, panel.tasks_view.area.y + 1);
+    let act_sel = panel.text_selection_area(act_pos).expect("activity inner");
+    let task_sel = panel.text_selection_area(task_pos).expect("tasks inner");
+    assert!(act_sel.y + act_sel.height <= task_sel.y);
+
+    // Scrolling mouse wheel over Tasks scrolls ONLY Tasks without changing selection or Activity scroll.
+    for _ in 0..4 {
+        panel
+            .handle_mouse_event(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: task_pos.x,
+                row: task_pos.y,
+                modifiers: KeyModifiers::NONE,
+            })
+            .unwrap();
+    }
+    assert_eq!(panel.selected_activity_handle(), Some("block:a1"));
+    assert_eq!(panel.activity_view.scroll, 0);
+    assert!(panel.tasks_view.scroll > 0);
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let after_task_scroll = buffer_text(&terminal);
+    assert!(
+        after_task_scroll.contains("Alpha work"),
+        "{after_task_scroll}"
+    );
+    assert!(
+        after_task_scroll.contains("task-8 Implement milestone 8"),
+        "{after_task_scroll}"
+    );
+
+    // Scrolling mouse wheel over Activity scrolls ONLY Activity without disturbing Tasks scroll.
+    let saved_tasks_scroll = panel.tasks_view.scroll;
+    for _ in 0..9 {
+        panel
+            .handle_mouse_event(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: act_pos.x,
+                row: act_pos.y,
+                modifiers: KeyModifiers::NONE,
+            })
+            .unwrap();
+    }
+    assert_eq!(panel.selected_activity_handle(), Some("block:a1"));
+    assert_eq!(panel.tasks_view.scroll, saved_tasks_scroll);
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let after_act_scroll = buffer_text(&terminal);
+    assert!(
+        after_act_scroll.contains("Delta work"),
+        "{after_act_scroll}"
+    );
+    assert!(
+        after_act_scroll.contains("task-8 Implement milestone 8"),
+        "{after_act_scroll}"
+    );
+
+    // Clicking a task row in the bottom sub-pane selects that task and moves focus border to Tasks.
+    panel
+        .handle_mouse_event(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: task_pos.x,
+            row: task_pos.y,
+            modifiers: KeyModifiers::NONE,
+        })
+        .unwrap();
+    assert!(panel.selected_id().is_some());
+    assert_eq!(panel.selected_activity_handle(), None);
+    terminal
+        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    assert_eq!(
+        buf[(0, panel.tasks_view.area.y)].fg,
+        panel.theme.file_list.border_focused
+    );
+    assert_eq!(
+        buf[(0, panel.activity_view.area.y)].fg,
+        panel.theme.file_list.border_unfocused
+    );
+
+    // Tiny terminal (< 6 rows) falls back cleanly to a single combined pane without panicking.
+    let mut tiny = Terminal::new(TestBackend::new(50, 5)).unwrap();
+    tiny.draw(|frame| panel.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    assert_eq!(panel.tasks_view.area, ratatui::layout::Rect::default());
 }

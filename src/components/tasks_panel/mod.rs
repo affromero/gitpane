@@ -1,5 +1,6 @@
 mod activity;
 mod detail;
+mod render;
 #[cfg(test)]
 mod tests;
 
@@ -8,9 +9,6 @@ use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKin
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Position, Rect},
-    style::{Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
 };
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -20,10 +18,10 @@ use crate::components::Component;
 use crate::components::scroll_pane;
 use crate::repo_id::RepoId;
 use crate::session::activity::LiveActivity;
-use crate::tasks::{TaskDetail, TaskItem, TaskReadiness};
+use crate::tasks::{TaskDetail, TaskItem};
 use crate::theme::Theme;
 
-use activity::{PanelEntry, RenderedRow, format_activity_detail, render_activity_rows};
+use activity::{PanelEntry, format_activity_detail};
 use detail::{DetailLineKind, format_detail};
 
 enum PanelStatus {
@@ -33,19 +31,72 @@ enum PanelStatus {
     Error(String),
 }
 
+#[derive(Default)]
+struct ListViewport {
+    area: Rect,
+    scroll: usize,
+    max_scroll: usize,
+    manual_viewport: bool,
+    visible_row_owners: Vec<Option<PanelEntry>>,
+}
+
+impl ListViewport {
+    fn reset(&mut self) {
+        self.area = Rect::default();
+        self.scroll = 0;
+        self.max_scroll = 0;
+        self.manual_viewport = false;
+        self.visible_row_owners.clear();
+    }
+
+    fn scroll_up(&mut self) -> bool {
+        let next = self.scroll.saturating_sub(1);
+        if next != self.scroll {
+            self.scroll = next;
+            self.manual_viewport = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn scroll_down(&mut self) -> bool {
+        let next = (self.scroll + 1).min(self.max_scroll);
+        if next != self.scroll {
+            self.scroll = next;
+            self.manual_viewport = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn hit_test(&self, pos: Position) -> Option<PanelEntry> {
+        if !self.area.contains(pos) {
+            return None;
+        }
+        let inner = scroll_pane::bordered_inner(self.area);
+        if !inner.contains(pos) {
+            return None;
+        }
+        let row_idx = usize::from(pos.y - inner.y);
+        self.visible_row_owners.get(row_idx).copied().flatten()
+    }
+}
+
 /// Optional 5th panel showing live process/agent activity (goal, 1-2 live
 /// output lines, ASCII progress diagram) and local repository tasks (e.g.
-/// Beads `.beads/` or `TASKS.md`).
+/// Beads `.beads/` or `TASKS.md`). When both sections have content, the panel
+/// splits vertically into independently scrollable Activity (~55%) and Tasks
+/// (~45%) sub-panes.
 pub(crate) struct TasksPanel {
     activities: Vec<LiveActivity>,
     items: Vec<TaskItem>,
     provider_name: String,
     selected_entry: Option<PanelEntry>,
     last_focused_activity_handle: Option<String>,
-    list_scroll: usize,
-    list_max_scroll: usize,
-    manual_viewport: bool,
-    visible_row_owners: Vec<Option<PanelEntry>>,
+    activity_view: ListViewport,
+    tasks_view: ListViewport,
     repo_name: String,
     repo_id: Option<RepoId>,
     filter_label: String,
@@ -77,10 +128,8 @@ impl TasksPanel {
             provider_name: String::new(),
             selected_entry: None,
             last_focused_activity_handle: None,
-            list_scroll: 0,
-            list_max_scroll: 0,
-            manual_viewport: false,
-            visible_row_owners: Vec::new(),
+            activity_view: ListViewport::default(),
+            tasks_view: ListViewport::default(),
             repo_name: String::new(),
             repo_id: None,
             filter_label: "active".to_owned(),
@@ -138,7 +187,7 @@ impl TasksPanel {
             Some(handle) if self.activities.iter().any(|a| a.handle == handle) => {
                 if self.last_focused_activity_handle.as_deref() != Some(handle) {
                     self.last_focused_activity_handle = Some(handle.to_owned());
-                    self.manual_viewport = false;
+                    self.activity_view.manual_viewport = false;
                     preferred_handle = Some(handle);
                     preferred_task = None;
                     if self.activity_detail_handle.is_some()
@@ -189,12 +238,14 @@ impl TasksPanel {
         if repo_changed {
             self.activities.clear();
             self.last_focused_activity_handle = None;
+            self.activity_view.reset();
         }
         if repo_changed || filter_changed {
             self.items.clear();
-            self.list_scroll = 0;
-            self.list_max_scroll = 0;
-            self.manual_viewport = false;
+            self.tasks_view.reset();
+            if self.activities.is_empty() {
+                self.activity_view.reset();
+            }
             self.close_detail();
             self.status = PanelStatus::Loading;
             self.reconcile_selection(None, None);
@@ -280,8 +331,14 @@ impl TasksPanel {
             }
         };
         self.selected_entry = next;
-        if self.selected_activity_handle() != prev_handle || self.selected_id() != prev_task_id {
-            self.manual_viewport = false;
+        if self.selected_activity_handle() != prev_handle {
+            self.activity_view.manual_viewport = false;
+        }
+        if self.selected_id() != prev_task_id {
+            self.tasks_view.manual_viewport = false;
+            if self.activities.is_empty() {
+                self.activity_view.manual_viewport = false;
+            }
         }
     }
 
@@ -372,8 +429,12 @@ impl TasksPanel {
             let inner = scroll_pane::bordered_inner(self.detail_area);
             return inner.contains(position).then_some(inner);
         }
-        if self.list_area.contains(position) {
-            let inner = scroll_pane::bordered_inner(self.list_area);
+        if self.activity_view.area.contains(position) {
+            let inner = scroll_pane::bordered_inner(self.activity_view.area);
+            return inner.contains(position).then_some(inner);
+        }
+        if self.tasks_view.area.contains(position) {
+            let inner = scroll_pane::bordered_inner(self.tasks_view.area);
             return inner.contains(position).then_some(inner);
         }
         None
@@ -510,247 +571,6 @@ impl TasksPanel {
             scroll_pane::offset_for_track_row(layout.gauge, bar.height, row.saturating_sub(bar.y));
         true
     }
-
-    fn row_line(&self, item: &TaskItem) -> Line<'static> {
-        let r = &self.theme.repo_list;
-        let g = &self.theme.graph;
-        let f = &self.theme.file_list;
-
-        let glyph_color = match item.readiness {
-            TaskReadiness::Ready => r.task_ready,
-            TaskReadiness::InProgress => r.task_in_progress,
-            TaskReadiness::Blocked => r.task_blocked,
-            TaskReadiness::Closed => r.task_closed,
-            TaskReadiness::Deferred | TaskReadiness::Other => f.empty_text,
-        };
-        let mut spans = vec![Span::styled(
-            format!("{} ", item.readiness.glyph()),
-            Style::default().fg(glyph_color),
-        )];
-        if let Some(priority) = item.priority {
-            let p_color = match priority {
-                0 => r.agent_error,
-                1 => r.agent_blocked,
-                _ => g.time,
-            };
-            spans.push(Span::styled(
-                format!("P{priority} "),
-                Style::default().fg(p_color),
-            ));
-        }
-        spans.push(Span::styled(
-            format!("{} ", item.id),
-            Style::default().fg(g.commit_id),
-        ));
-        let title_style = if item.readiness == TaskReadiness::Closed {
-            Style::default().fg(f.empty_text)
-        } else {
-            Style::default().fg(f.regular_path)
-        };
-        spans.push(Span::styled(item.title.clone(), title_style));
-
-        if self.linked_task_ids.contains(&item.id.to_ascii_lowercase()) {
-            spans.push(Span::styled(
-                " \u{2387}",
-                Style::default().fg(r.worktree_count),
-            ));
-        }
-
-        if item.readiness == TaskReadiness::Blocked && !item.blocked_by.is_empty() {
-            spans.push(Span::styled(
-                format!(" \u{2190} {}", item.blocked_by.join(",")),
-                Style::default().fg(r.agent_blocked),
-            ));
-        } else if item.dependency_count > 0 && item.readiness == TaskReadiness::Blocked {
-            spans.push(Span::styled(
-                format!(" ({} blk)", item.dependency_count),
-                Style::default().fg(r.agent_blocked),
-            ));
-        }
-        Line::from(spans)
-    }
-
-    fn build_title(&self) -> String {
-        let switch_hint = if self.show_github_switch_hint {
-            " \u{00b7} [=]"
-        } else {
-            ""
-        };
-        let live_count = self.activities.len();
-        if self.repo_name.is_empty() {
-            return if live_count > 0 {
-                format!(" Activity ({live_count} live){switch_hint} ")
-            } else {
-                format!(" Tasks [T]{switch_hint} ")
-            };
-        }
-        let ready = self
-            .items
-            .iter()
-            .filter(|item| item.readiness == TaskReadiness::Ready)
-            .count();
-        let active = self
-            .items
-            .iter()
-            .filter(|item| item.readiness == TaskReadiness::InProgress)
-            .count();
-        let provider = if self.provider_name.is_empty() {
-            String::new()
-        } else {
-            format!("{} \u{00b7} ", self.provider_name)
-        };
-
-        if live_count > 0 && !self.items.is_empty() {
-            format!(
-                " Activity & Tasks ({live_count} live \u{00b7} {provider}{} \u{00b7} {ready}R/{active}W){switch_hint} ",
-                self.filter_label
-            )
-        } else if live_count > 0 {
-            format!(
-                " Activity ({live_count} live \u{00b7} {}){switch_hint} ",
-                self.repo_name
-            )
-        } else {
-            format!(
-                " Tasks ({provider}{} \u{00b7} {ready}R/{active}W){switch_hint} ",
-                self.filter_label
-            )
-        }
-    }
-
-    fn draw_list(&mut self, frame: &mut Frame, area: Rect) {
-        self.list_area = area;
-        self.visible_row_owners.clear();
-        let f = &self.theme.file_list;
-        let border_color = if self.focused && !self.has_detail() {
-            f.border_focused
-        } else {
-            f.border_unfocused
-        };
-
-        let block = Block::default()
-            .title(self.build_title())
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(border_color));
-
-        if self.activities.is_empty() && self.items.is_empty() {
-            let msg = match &self.status {
-                PanelStatus::Loading => "Loading\u{2026}",
-                PanelStatus::NoStore => "No live sessions or task store (.beads/ or TASKS.md)",
-                PanelStatus::Error(error) => error.as_str(),
-                PanelStatus::Ready => "No matching tasks",
-            };
-            let paragraph = Paragraph::new(msg)
-                .style(Style::default().fg(f.empty_text))
-                .block(block);
-            frame.render_widget(paragraph, area);
-            return;
-        }
-
-        let inner = block.inner(area);
-        let max_width = usize::from(inner.width);
-        let compact_now = self.activities.len() > 1 || inner.height < 8;
-
-        let mut rows: Vec<RenderedRow> = Vec::new();
-        let card_divider_style = Style::default()
-            .fg(f.border_unfocused)
-            .add_modifier(Modifier::DIM);
-        for (idx, act) in self.activities.iter().enumerate() {
-            if idx > 0 {
-                rows.push(RenderedRow {
-                    line: Line::from(Span::styled(
-                        "\u{2500}".repeat(max_width),
-                        card_divider_style,
-                    )),
-                    owner: None,
-                    is_header: false,
-                });
-            }
-            rows.extend(render_activity_rows(
-                idx,
-                act,
-                max_width,
-                compact_now,
-                &self.theme,
-            ));
-        }
-        if !self.activities.is_empty() && !self.items.is_empty() {
-            let sep_len = max_width.saturating_sub(10).min(24);
-            rows.push(RenderedRow {
-                line: Line::from(Span::styled(
-                    format!("\u{2500}\u{2500} Tasks {}", "\u{2500}".repeat(sep_len)),
-                    Style::default().fg(f.border_unfocused),
-                )),
-                owner: None,
-                is_header: false,
-            });
-        }
-        for (idx, item) in self.items.iter().enumerate() {
-            rows.push(RenderedRow {
-                line: self.row_line(item),
-                owner: Some(PanelEntry::Task(idx)),
-                is_header: true,
-            });
-        }
-
-        let height = usize::from(inner.height);
-        if height == 0 {
-            frame.render_widget(block, area);
-            return;
-        }
-
-        // Keep the selected entry's header row inside the viewport unless the
-        // user manually scrolled with the mouse wheel.
-        if !self.manual_viewport
-            && let Some(selected) = self.selected_entry
-            && let Some(first_row) = rows
-                .iter()
-                .position(|r| r.owner == Some(selected) && r.is_header)
-        {
-            let last_row = rows
-                .iter()
-                .rposition(|r| r.owner == Some(selected))
-                .unwrap_or(first_row);
-            if first_row < self.list_scroll {
-                self.list_scroll = first_row;
-            } else if last_row >= self.list_scroll + height {
-                let desired = last_row + 1 - height;
-                self.list_scroll = desired.min(first_row);
-            }
-        }
-        let max_scroll = rows.len().saturating_sub(height);
-        self.list_max_scroll = max_scroll;
-        self.list_scroll = self.list_scroll.min(max_scroll);
-        if max_scroll == 0 {
-            self.manual_viewport = false;
-        }
-
-        let end = (self.list_scroll + height).min(rows.len());
-        let highlight_style = Style::default()
-            .bg(f.selection_bg)
-            .add_modifier(Modifier::BOLD);
-        let dim_other_activities = self.activities.len() > 1
-            && matches!(self.selected_entry, Some(PanelEntry::Activity(_)));
-        let dim_style = Style::default().add_modifier(Modifier::DIM);
-
-        let mut visible_lines: Vec<Line<'static>> = Vec::with_capacity(end - self.list_scroll);
-        for row in &rows[self.list_scroll..end] {
-            self.visible_row_owners.push(row.owner);
-            let mut line = row.line.clone();
-            if row.is_header && row.owner.is_some() && row.owner == self.selected_entry {
-                line = line.patch_style(highlight_style);
-            } else if dim_other_activities
-                && matches!(row.owner, Some(PanelEntry::Activity(_)))
-                && row.owner != self.selected_entry
-            {
-                line = line.patch_style(dim_style);
-            }
-            visible_lines.push(line);
-        }
-
-        let paragraph = Paragraph::new(visible_lines).block(block);
-        frame.render_widget(paragraph, area);
-    }
 }
 
 impl Component for TasksPanel {
@@ -760,7 +580,8 @@ impl Component for TasksPanel {
                 if self.has_detail() {
                     self.detail_scroll = self.detail_scroll.saturating_add(1);
                 } else {
-                    self.manual_viewport = false;
+                    self.activity_view.manual_viewport = false;
+                    self.tasks_view.manual_viewport = false;
                     self.select_next();
                 }
                 Ok(Some(Action::Render))
@@ -769,7 +590,8 @@ impl Component for TasksPanel {
                 if self.has_detail() {
                     self.detail_scroll = self.detail_scroll.saturating_sub(1);
                 } else {
-                    self.manual_viewport = false;
+                    self.activity_view.manual_viewport = false;
+                    self.tasks_view.manual_viewport = false;
                     self.select_prev();
                 }
                 Ok(Some(Action::Render))
@@ -810,19 +632,21 @@ impl Component for TasksPanel {
                     }
                     return Ok(None);
                 }
-                if self.list_area.contains(pos) {
-                    let inner = scroll_pane::bordered_inner(self.list_area);
-                    if inner.contains(pos) {
-                        let row_idx = usize::from(mouse.row - inner.y);
-                        if let Some(Some(entry)) = self.visible_row_owners.get(row_idx).copied() {
-                            self.manual_viewport = false;
-                            if self.selected_entry == Some(entry) {
-                                return Ok(self.request_selected_detail());
-                            }
-                            self.selected_entry = Some(entry);
-                            return Ok(Some(Action::Render));
-                        }
+                if let Some(entry) = self.activity_view.hit_test(pos) {
+                    self.activity_view.manual_viewport = false;
+                    if self.selected_entry == Some(entry) {
+                        return Ok(self.request_selected_detail());
                     }
+                    self.selected_entry = Some(entry);
+                    return Ok(Some(Action::Render));
+                }
+                if let Some(entry) = self.tasks_view.hit_test(pos) {
+                    self.tasks_view.manual_viewport = false;
+                    if self.selected_entry == Some(entry) {
+                        return Ok(self.request_selected_detail());
+                    }
+                    self.selected_entry = Some(entry);
+                    return Ok(Some(Action::Render));
                 }
                 Ok(None)
             }
@@ -839,24 +663,20 @@ impl Component for TasksPanel {
             MouseEventKind::ScrollUp => {
                 if self.has_detail() && self.detail_area.contains(pos) {
                     self.detail_scroll = self.detail_scroll.saturating_sub(3);
-                } else if self.list_area.contains(pos) {
-                    let next = self.list_scroll.saturating_sub(1);
-                    if next != self.list_scroll {
-                        self.list_scroll = next;
-                        self.manual_viewport = true;
-                    }
+                } else if self.activity_view.area.contains(pos) {
+                    self.activity_view.scroll_up();
+                } else if self.tasks_view.area.contains(pos) {
+                    self.tasks_view.scroll_up();
                 }
                 Ok(Some(Action::Render))
             }
             MouseEventKind::ScrollDown => {
                 if self.has_detail() && self.detail_area.contains(pos) {
                     self.detail_scroll = self.detail_scroll.saturating_add(3);
-                } else if self.list_area.contains(pos) {
-                    let next = (self.list_scroll + 1).min(self.list_max_scroll);
-                    if next != self.list_scroll {
-                        self.list_scroll = next;
-                        self.manual_viewport = true;
-                    }
+                } else if self.activity_view.area.contains(pos) {
+                    self.activity_view.scroll_down();
+                } else if self.tasks_view.area.contains(pos) {
+                    self.tasks_view.scroll_down();
                 }
                 Ok(Some(Action::Render))
             }
