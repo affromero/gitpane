@@ -47,9 +47,19 @@ function getHtml(webview, extensionUri) {
   <section class="pane" id="repositories-pane" aria-labelledby="repositories-title"><h2 id="repositories-title">Repositories</h2><iframe title="Repositories" data-surface="repositories" sandbox="allow-scripts allow-same-origin" data-document="${repositories}"></iframe></section>
   <div class="splitter" role="separator" tabindex="0" aria-label="Resize repositories and changes" aria-orientation="horizontal" aria-controls="repositories-pane changes-pane"></div>
   <section class="pane" id="changes-pane" aria-labelledby="changes-title"><h2 id="changes-title">Changes</h2><iframe title="Changes" data-surface="changes" sandbox="allow-scripts allow-same-origin" data-document="${changes}"></iframe></section>
-  <div class="splitter" role="separator" tabindex="0" aria-label="Resize changes and Git graph" aria-orientation="horizontal" aria-controls="changes-pane graph-pane"></div>
+  <div class="splitter" role="separator" tabindex="0" aria-label="Resize activity" aria-orientation="horizontal" hidden></div>
+  <section class="pane" id="activity-pane" aria-labelledby="activity-title" hidden>
+    <h2 id="activity-title">Activity <button id="attention" title="Next checkout needing attention (A)">Next ↑</button></h2>
+    <div class="feed" id="cards" aria-label="Live agents" tabindex="0"></div>
+  </section>
+  <div class="splitter" role="separator" tabindex="0" aria-label="Resize tasks" aria-orientation="horizontal" hidden></div>
+  <section class="pane" id="tasks-pane" aria-labelledby="tasks-title" hidden>
+    <h2 id="tasks-title">Tasks <span id="provider"></span><button id="refresh" title="Refresh tasks">↻</button><button id="filter" title="Cycle task filter (c)">Active</button></h2>
+    <div class="feed" id="tasks" aria-label="Repository tasks" tabindex="0"></div>
+  </section>
+  <div class="splitter" role="separator" tabindex="0" aria-label="Resize Git graph" aria-orientation="horizontal" aria-controls="changes-pane graph-pane"></div>
   <section class="pane" id="graph-pane" aria-labelledby="graph-title"><h2 id="graph-title">Git Graph</h2><iframe title="Git Graph" data-surface="graph" sandbox="allow-scripts allow-same-origin" data-document="${graph}"></iframe></section>
-</main><script src="${resource('view.js')}"></script></body></html>`;
+</main>${script('unified/activity.js')}<script src="${resource('view.js')}"></script></body></html>`;
 }
 
 module.exports = { getHtml };

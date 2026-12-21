@@ -42,6 +42,7 @@ Run **Gitpane: Open Settings**, click the cog icon in the Gitpane view, or searc
 | `gitpane.graph.labelMaxLength` | `-1` | Inherit native label length, or set 0 to 120 characters (`0` shows an ellipsis) |
 | `gitpane.backendPath` | empty | Use bundled backend, or set an absolute path to a compatible `gitpane` executable on the workspace host |
 | `gitpane.sessionBackend` | `auto` | Auto-detect multiplexer, or pin `tmux`, `rex`, `orca`, `herdr-app`, `herdr-core`, `herdr`, `cmux`, `zellij`, `wezterm`, or `kitty` |
+| `gitpane.rexFollowBlock` | Empty | Follow the focused terminal in this local Rex block's window while VS Code is unfocused |
 
 View settings apply immediately; graph first-parent applies to the next opened graph. `backendPath` belongs in User or Remote settings, and `sessionBackend` is excluded from Settings Sync. Use **Gitpane: Choose Theme** to preview and save a theme; native `config.toml` theme, graph, worktree, and session settings also apply.
 

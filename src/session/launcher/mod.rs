@@ -326,6 +326,7 @@ pub(crate) fn plan_with_herdr_workspace(
     dir: &str,
     base: Option<&str>,
     workspace: &str,
+    task: Option<(&str, &str)>,
 ) -> LaunchPlan {
     if workspace.is_empty()
         || workspace.len() > 128
@@ -342,7 +343,7 @@ pub(crate) fn plan_with_herdr_workspace(
         dir,
         target: dir,
         base,
-        task: None,
+        task,
         mux: Multiplexer::Herdr,
         herdr_workspace: Some(workspace),
     })

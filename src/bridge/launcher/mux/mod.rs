@@ -329,6 +329,16 @@ pub(in crate::bridge) fn execute(
             path,
             action.review_base.as_deref(),
             workspace,
+            action.task_fields(),
+        )
+    } else if let Some(task) = action.task_fields() {
+        launcher::plan_for_task(
+            action.command.as_deref(),
+            &choice.placement,
+            path,
+            path,
+            Some(task),
+            mux,
         )
     } else {
         launcher::plan(

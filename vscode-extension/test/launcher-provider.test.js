@@ -36,9 +36,21 @@ function fixture() {
       return result;
     },
   };
-  const provider = new LauncherProvider(tree, backend, { vscode: { window } });
+  const provider = new LauncherProvider(tree, backend, { vscode: { window, Uri: { file: fsPath => ({ fsPath }) } } });
   return { repo, root, tree, action, opened, errors, calls, backend, window, provider, reopen() { incarnation++; } };
 }
+
+test('task launches use the bound checkout and recheck selection after planning', async () => {
+  const f = fixture();
+  const result = { path: '/workspace/demo-docs', launcher: { kind: 'task', id:'task:T-1',
+    label:'Task T-1', fingerprint:'a'.repeat(64) } };
+  await f.provider.launchTask(result, () => true);
+  assert.equal(f.opened[0].options.cwd.fsPath, result.path);
+  let current = true;
+  f.backend.validateLauncher = async () => { current = false; return { valid:true }; };
+  await assert.rejects(f.provider.launchTask(result, () => current), /changed/);
+  assert.equal(f.opened.length, 1);
+});
 
 test('a configured argv launcher starts only after a selection and validation', async () => {
   const f = fixture();

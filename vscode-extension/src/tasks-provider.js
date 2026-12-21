@@ -28,6 +28,13 @@ function formatTaskDetail(detail) {
   if (detail.issue_type) meta.push(text(detail.issue_type));
   if (detail.assignee) meta.push(`@${text(detail.assignee)}`);
   const lines = [`${text(detail.id)}: ${text(detail.title)}`, meta.join(' · ')];
+  for (const [name, value] of [
+    ['Status', detail.status], ['Created by', detail.created_by], ['Owner', detail.owner],
+    ['Created', detail.created_at], ['Started', detail.started_at], ['Updated', detail.updated_at],
+    ['Closed', detail.closed_at], ['Reference', detail.external_ref], ['Parent', detail.parent]
+  ]) {
+    if (value) lines.push(`${name}: ${text(value)}`);
+  }
   if (detail.labels.length) lines.push(`Labels: ${detail.labels.map(text).join(', ')}`);
   if (detail.dependencies.length) {
     lines.push('', 'Depends on');
@@ -66,6 +73,7 @@ class TasksProvider {
     this.tree = tree;
     this.backend = backend;
     this.mutations = mutations;
+    this.launchers = options.launchers;
     this.vscode = options.vscode || require('vscode');
     this.realpath = options.realpath || fs.realpath;
     this.createClient = options.createClient || (executable => new BridgeClient(executable, { timeoutMs: 30000 }));
@@ -87,7 +95,7 @@ class TasksProvider {
     const client = this.createClient(snapshot.executable);
     this.clients.add(client);
     try {
-      await client.initialize(snapshot.roots);
+      await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
       if (!this.current(repo, generation, snapshot, repoPath, guard)) throw new Error('Repository or workspace changed; reopen Tasks view.');
       const value = await client.call(method, { repo: repoPath, ...params });
       if (await this.realpath(repo.rootUri.fsPath) !== repoPath || !this.current(repo, generation, snapshot, repoPath, guard)) {
@@ -139,7 +147,7 @@ class TasksProvider {
 
   async startWork(repo, generation, data, item, guard) {
     if (!this.mutations) throw new Error('Task worktree launch is unavailable.');
-    const status = this.tree.statusFor?.(repo);
+    const status = this.tree.backendStatuses.get(repo.rootUri.toString());
     const lockKey = status?.common_dir || data.repoPath;
     const result = await this.mutations.execute('task_work_start', {
       repo: data.repoPath,
@@ -150,9 +158,18 @@ class TasksProvider {
       lockKey,
       validateTarget: () => this.current(repo, generation, data.snapshot, data.repoPath, guard)
     });
-    if (this.tree.refreshRepository) await this.tree.refreshRepository(repo);
+    await this.tree.refreshTargets([repo], guard);
     const branch = typeof result?.branch === 'string' ? result.branch : item.id;
-    await this.vscode.window.showInformationMessage(`Started ${text(item.id)} in worktree '${text(branch)}'.`);
+    const description = `${result?.reused ? 'Reused' : 'Created'} worktree '${text(branch)}' for ${text(item.id)}.`;
+    try {
+      const current = () => this.current(repo, generation, data.snapshot, data.repoPath, guard) &&
+        result?.task_id === item.id && this.backend.isCurrentMutation(data.snapshot, result.path);
+      if (!current()) throw new Error('Workspace or task changed.');
+      await this.launchers.launchTask(result, current);
+    } catch (error) {
+      throw new Error(`${description} Launcher: ${error.message}`);
+    }
+    this.vscode.window.showInformationMessage(description);
   }
 
   async openDetail(repo, generation, item, guard) {
@@ -198,7 +215,7 @@ class TasksProvider {
         } else if (selected.action === 'item') {
           const item = selected.item;
           const actions = [
-            ...(item.readiness !== 'closed' ? [{ label: `Claim & Create Worktree (${label(item.id)})`, action: 'work' }] : []),
+            ...(item.readiness !== 'closed' ? [{ label: `Start or Resume Work (${label(item.id)})`, action: 'work' }] : []),
             { label: 'View Task Details', action: 'detail' },
             { label: 'Back to Tasks', action: 'back' }
           ];
@@ -229,4 +246,4 @@ class TasksProvider {
   }
 }
 
-module.exports = { TasksProvider, formatTaskDetail };
+module.exports = { TasksProvider, formatTaskDetail, FILTERS, GLYPHS };

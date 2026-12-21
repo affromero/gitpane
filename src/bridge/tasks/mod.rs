@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::config::Config;
 use crate::git::worktree_ops;
-use crate::tasks::binding::{set_branch_task_id, task_branch_name};
+use crate::tasks::binding::{set_branch_task_id, task_branch_name, worktree_for_task};
 use crate::tasks::{self, TaskDetail, TaskFilter, TaskItem, TaskProvider};
 
 use super::{
@@ -49,7 +49,7 @@ fn default_filter() -> String {
     "active".to_owned()
 }
 
-fn parse_filter(raw: &str) -> Result<TaskFilter, BridgeError> {
+pub(super) fn parse_filter(raw: &str) -> Result<TaskFilter, BridgeError> {
     match raw {
         "active" => Ok(TaskFilter::Active),
         "ready" => Ok(TaskFilter::Ready),
@@ -74,7 +74,7 @@ fn validate_task_id(id: &str) -> Result<&str, BridgeError> {
     Ok(trimmed)
 }
 
-fn bounded(value: Value) -> Result<Value, BridgeError> {
+pub(super) fn bounded(value: Value) -> Result<Value, BridgeError> {
     let size = serde_json::to_vec(&value)
         .map_err(|err| BridgeError::new("tasks_error", err.to_string()))?
         .len();
@@ -92,7 +92,8 @@ fn resolve_repo_provider(
     repo: &Path,
 ) -> Result<(PathBuf, Config, Box<dyn TaskProvider>), BridgeError> {
     let repo = scope.repository(repo)?;
-    let config = Config::load().unwrap_or_default();
+    let config =
+        Config::load_read_only().map_err(|e| BridgeError::new("config_error", e.to_string()))?;
     if !config.tasks.enabled {
         return Err(BridgeError::new(
             "tasks_disabled",
@@ -119,7 +120,7 @@ fn revalidate(scope: &Scope, repo: &Path) -> Result<(), BridgeError> {
     Ok(())
 }
 
-fn item_json(item: TaskItem) -> Value {
+pub(super) fn item_json(item: TaskItem) -> Value {
     json!({
         "id": item.id,
         "title": item.title,
@@ -217,6 +218,67 @@ pub(super) fn work_start(scope: &Scope, input: WorkStartRequest) -> Result<Value
         ));
     }
     let (repo, config, provider) = resolve_repo_provider(scope, &input.repo)?;
+    let identity = super::changes::RepositoryIdentity::read(&repo)?;
+    let detail = provider
+        .detail(&repo, id)
+        .map_err(|error| BridgeError::new("tasks_error", error))?;
+    if detail.id != id
+        || detail.title != input.title
+        || detail.readiness == tasks::TaskReadiness::Closed
+    {
+        return Err(BridgeError::new(
+            "stale_target",
+            "Task changed or closed. Refresh Tasks and try again.",
+        ));
+    }
+    let check = || {
+        revalidate(scope, &repo)?;
+        if super::changes::RepositoryIdentity::read(&repo)? != identity {
+            return Err(BridgeError::new(
+                "stale_target",
+                "Repository changed before starting task",
+            ));
+        }
+        Ok(())
+    };
+    check()?;
+    let status = crate::git::status::query_status_scoped(
+        &repo,
+        &config.submodules,
+        &|path| scope.allows(path),
+        true,
+    )
+    .map_err(|error| BridgeError::new("git_error", error.to_string()))?;
+    let started = |path: &Path, branch: &str, reused: bool| {
+        check()?;
+        let (target, checkout) = scope.repository_open(path)?;
+        if !super::changes::RepositoryIdentity::read(&target)?.same_common(&identity)
+            || !super::mutation::is_registered_linked_worktree(checkout.gix(), &target)?
+        {
+            return Err(BridgeError::new(
+                "stale_target",
+                "Task worktree changed. Refresh before launching.",
+            ));
+        }
+        let launcher = super::launcher::task_summary(&config, &target, (id, &detail.title))?;
+        bounded(
+            json!({"provider":provider.name(),"task_id":id,"branch":branch,"path":target,
+            "reused":reused,"launcher":launcher}),
+        )
+    };
+    if let Some(existing) = worktree_for_task(&status.worktree_info, id) {
+        if existing
+            .bound_task_id
+            .as_deref()
+            .is_some_and(|bound| !bound.eq_ignore_ascii_case(id))
+        {
+            return Err(BridgeError::new(
+                "stale_target",
+                "Matching worktree is bound to another task",
+            ));
+        }
+        return started(&existing.path, &existing.branch, true);
+    }
     let branch = match input.branch.as_deref().map(str::trim) {
         Some(b) if !b.is_empty() => b.to_owned(),
         _ => task_branch_name(id, &input.title),
@@ -227,23 +289,29 @@ pub(super) fn work_start(scope: &Scope, input: WorkStartRequest) -> Result<Value
         None => crate::config::worktree_path(&config.worktree, &repo, &branch),
     };
     let target = validate_worktree_destination(scope, &raw_target)?;
-    revalidate(scope, &repo)?;
-
-    let should_claim = !input
-        .readiness
-        .as_deref()
-        .is_some_and(|r| r.eq_ignore_ascii_case("in_progress"));
+    check()?;
+    let should_claim = detail.readiness != tasks::TaskReadiness::InProgress;
     if should_claim {
         provider
             .claim(&repo, id)
             .map_err(|error| BridgeError::new("tasks_error", error))?;
     }
 
+    let create_error = |message: &str| {
+        if should_claim {
+            BridgeError::new(
+                "partial_completion",
+                format!("Claimed {id}, but worktree creation failed: {message}"),
+            )
+        } else {
+            BridgeError::new("git_error", message)
+        }
+    };
+    check().map_err(|error| create_error(&error.message))?;
     let mut args = vec!["-c".to_owned(), "submodule.recurse=false".to_owned()];
     args.extend(worktree_ops::create_arguments(&branch, &target));
-    let output = crate::git::process::run_git_op_capturing(&repo, &args).map_err(|error| {
-        BridgeError::new("git_error", format!("git worktree add failed: {error}"))
-    })?;
+    let output = crate::git::process::run_git_op_capturing(&repo, &args)
+        .map_err(|error| create_error(&error.to_string()))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let first = stderr
@@ -251,20 +319,24 @@ pub(super) fn work_start(scope: &Scope, input: WorkStartRequest) -> Result<Value
             .find(|line| !line.trim().is_empty())
             .unwrap_or("git worktree add failed")
             .trim();
-        return Err(BridgeError::new("git_error", first));
+        return Err(create_error(first));
     }
 
-    set_branch_task_id(&repo, &branch, id).map_err(|error| BridgeError::new("git_error", error))?;
-
-    let path_str = target
-        .to_str()
-        .ok_or_else(|| BridgeError::new("repository_error", "non-UTF-8 worktree path"))?;
-    Ok(json!({
-        "provider": provider.name(),
-        "task_id": id,
-        "branch": branch,
-        "path": path_str,
-    }))
+    set_branch_task_id(&repo, &branch, id).map_err(|error| {
+        BridgeError::new(
+            "partial_completion",
+            format!("Created {branch}, but task binding failed: {error}"),
+        )
+    })?;
+    started(&target, &branch, false).map_err(|error| {
+        BridgeError::new(
+            "partial_completion",
+            format!(
+                "Created {branch}, but launch preparation failed: {}",
+                error.message
+            ),
+        )
+    })
 }
 
 #[cfg(test)]

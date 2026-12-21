@@ -186,6 +186,7 @@ class WorkspaceViews {
         }
       }
       const selected = this.current(this.selectedId);
+      this.activity?.sync(selected);
       const ownerPath = selected && (this.provider.currentOwner(this.selectedId)?.rootUri.fsPath ||
         this.provider.worktrees?.get(this.selectedId)?.path || selected.owner.path);
       const ownerLabel = selected && [ownerPath || selected.owner.name || selected.owner.branch,
@@ -286,6 +287,10 @@ class WorkspaceViews {
     this.unifiedDisposables.push(
       view.webview.onDidReceiveMessage(envelope => {
         if (!envelope || typeof envelope.surface !== 'string' || !envelope.message || typeof envelope.message !== 'object') return;
+        if (envelope.surface === 'activity' && view === this.unifiedView) {
+          this.activity?.receive(envelope.message);
+          return;
+        }
         const listeners = messageListeners.get(envelope.surface);
         if (!listeners) return;
         for (const listener of [...listeners]) listener(envelope.message);

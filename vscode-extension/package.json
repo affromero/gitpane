@@ -25,6 +25,8 @@
       ]
     },
     "commands": [
+      { "command": "gitpane.toggleActivityTasks", "title": "Gitpane: Toggle Activity and Tasks" },
+      { "command": "gitpane.nextAttention", "title": "Gitpane: Jump to Next Checkout Needing Attention" },
       { "command": "gitpane.refresh", "title": "Gitpane: Refresh", "icon": "$(refresh)" },
       { "command": "gitpane.openInbox", "title": "Gitpane: Open PR Inbox", "icon": "$(inbox)" },
       { "command": "gitpane.openSettings", "title": "Gitpane: Open Settings", "icon": "$(settings-gear)" },
@@ -45,6 +47,8 @@
         { "command": "gitpane.openInbox", "when": "!gitpane.inboxDisabled" }
       ],
       "view/title": [{ "command": "gitpane.openInbox", "when": "view == gitpane.repositories && !gitpane.inboxDisabled", "group": "navigation" },
+        { "command": "gitpane.toggleActivityTasks", "when": "view == gitpane.repositories" },
+        { "command": "gitpane.nextAttention", "when": "view == gitpane.repositories" },
         { "command": "gitpane.sort", "when": "view == gitpane.repositories", "group": "navigation" },
         { "command": "gitpane.openSettings", "when": "view == gitpane.repositories", "group": "navigation" },
         { "command": "gitpane.pickTheme", "when": "view == gitpane.repositories", "group": "navigation" },
@@ -166,6 +170,12 @@
           "scope": "machine",
           "order": 80,
           "description": "Path to a compatible Gitpane backend on the workspace host. Leave empty to use the bundled backend."
+        },
+        "gitpane.rexFollowBlock": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Local Rex terminal block ID whose window Gitpane follows while VS Code is unfocused. Leave empty to keep selection manual."
         },
         "gitpane.sessionBackend": {
           "type": "string",

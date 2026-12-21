@@ -3,16 +3,35 @@
 (() => {
   const vscode = acquireVsCodeApi();
   const root = document.getElementById('panes');
-  const panes = [...root.querySelectorAll('.pane')];
-  const splitters = [...root.querySelectorAll('.splitter')];
+  const allPanes = [...root.querySelectorAll('.pane')];
+  const allSplitters = [...root.querySelectorAll('.splitter')];
+  let panes, splitters, sizes, sizeKey;
   const frames = Object.fromEntries([...root.querySelectorAll('iframe')].map(frame => [frame.dataset.surface, frame]));
   const surfaces = new Set(Object.keys(frames));
-  const saved = vscode.getState() || {};
-  const stored = saved.paneSizes;
-  let sizes = Array.isArray(stored) && stored.length === 3 && stored.every(value => Number.isFinite(value) && value > 0)
-    ? stored.map(value => value / stored.reduce((a, b) => a + b, 0)) : [0.34, 0.33, 0.33];
 
   function save(field, value) { vscode.setState({ ...(vscode.getState() || {}), [field]: value }); }
+  const activity = window.GitpaneActivity(message => vscode.postMessage({ surface: 'activity', message }));
+  function layout() {
+    panes = allPanes.filter(pane => !pane.hidden);
+    splitters = allSplitters.filter((splitter, index) => {
+      splitter.hidden = allPanes[index + 1].hidden;
+      return !splitter.hidden;
+    });
+    const key = panes.length === 3 ? 'paneSizes' : panes.map(pane => pane.id).join('.');
+    if (sizeKey === key) return;
+    sizeKey = key;
+    const previous = vscode.getState()?.[key];
+    const stored = vscode.getState()?.paneSizes;
+    const original = Array.isArray(stored) && stored.length === 3 && stored.every(n => Number.isFinite(n) && n > 0)
+      ? stored : [0.34, 0.33, 0.33];
+    const weights = { 'repositories-pane': original[0], 'changes-pane': original[1],
+      'activity-pane': 0.38, 'tasks-pane': 0.32, 'graph-pane': original[2] };
+    const values = Array.isArray(previous) && previous.length === panes.length &&
+      previous.every(n => Number.isFinite(n) && n > 0) ? previous : panes.map(pane => weights[pane.id]);
+    const total = values.reduce((a,b) => a+b, 0);
+    sizes = values.map(n => n / total);
+    render();
+  }
   window.GitpaneFrameApi = surface => {
     if (!surfaces.has(surface)) throw new Error('Unknown Gitpane view.');
     return {
@@ -23,6 +42,11 @@
   };
   window.addEventListener('message', event => {
     const { surface, message } = event.data || {};
+    if (surface === 'activity' && message && !Object.values(frames).some(frame => event.source === frame.contentWindow)) {
+      activity(message);
+      layout();
+      return;
+    }
     if (surfaces.has(surface) && message && !Object.values(frames).some(frame => event.source === frame.contentWindow)) {
       if (message.type === 'sectionTitle' && ['changes', 'graph'].includes(surface) && typeof message.title === 'string') {
         const heading = document.getElementById(`${surface}-title`);
@@ -104,12 +128,14 @@
   function render() {
     panes.forEach((pane, index) => { pane.style.flex = `${sizes[index]} 1 0px`; });
     splitters.forEach((splitter, index) => {
+      splitter.setAttribute('aria-controls', panes[index].id + ' ' + panes[index + 1].id);
       splitter.setAttribute('aria-valuemin', '0');
       splitter.setAttribute('aria-valuemax', '100');
       splitter.setAttribute('aria-valuenow', String(Math.round(sizes[index] * 100)));
     });
   }
   function resize(index, delta, persist = true) {
+    if (index < 0) return;
     const height = panes.reduce((sum, pane) => sum + pane.getBoundingClientRect().height, 0);
     if (!height) return;
     const total = sizes[index] + sizes[index + 1];
@@ -118,9 +144,9 @@
     sizes[index] = next;
     sizes[index + 1] = total - next;
     render();
-    if (persist) save('paneSizes', sizes);
+    if (persist) save(sizeKey, sizes);
   }
-  splitters.forEach((splitter, index) => {
+  allSplitters.forEach(splitter => {
     splitter.addEventListener('pointerdown', event => {
       if (event.button !== 0) return;
       event.preventDefault();
@@ -130,14 +156,14 @@
       const move = next => {
         if (next.clientY === previous) return;
         moved = true;
-        resize(index, next.clientY - previous, false);
+        resize(splitters.indexOf(splitter), next.clientY - previous, false);
         previous = next.clientY;
       };
       const stop = () => {
         splitter.removeEventListener('pointermove', move);
         splitter.removeEventListener('pointerup', stop);
         splitter.removeEventListener('pointercancel', stop);
-        if (moved) save('paneSizes', sizes);
+        if (moved) save(sizeKey, sizes);
       };
       splitter.addEventListener('pointermove', move);
       splitter.addEventListener('pointerup', stop);
@@ -147,8 +173,9 @@
       const delta = event.key === 'ArrowUp' ? -10 : event.key === 'ArrowDown' ? 10 : 0;
       if (!delta) return;
       event.preventDefault();
-      resize(index, delta);
+      resize(splitters.indexOf(splitter), delta);
     });
   });
-  render();
+  layout();
+  vscode.postMessage({surface:'activity', message:{type:'activityReady'}});
 })();

@@ -87,7 +87,7 @@ async function waitForFile(file) {
     const root = fs.realpathSync.native(workspace);
     const repoPath = fs.realpathSync.native(repo);
     const outsidePath = fs.realpathSync.native(outside);
-    assert.deepEqual(await client.initialize([root]), { version: 1, capabilities: { unique_changes_snapshots: true, deferred_graph_stats: true } });
+    assert.deepEqual(await client.initialize([root]), { version: 1, capabilities: { unique_changes_snapshots: true, deferred_graph_stats: true, activity_tasks: true } });
 
     if (process.platform !== 'win32') {
       const alias = path.join(temporary, 'workspace-alias');
@@ -323,6 +323,34 @@ async function waitForFile(file) {
       try { return await mutations.execute(method, params, actionOptions); }
       finally { if (workers.length) await workers.at(-1).closed; }
     };
+    const pollTasks = (force, links = []) => client.call('tasks_poll', { repo:repoPath, filter:'active', force, links });
+    assert.deepEqual((await pollTasks(false)).items, []);
+    write('TASKS.md', '- [ ] [T-1] Write docs\n- [x] [T-2] Review docs\n');
+    const local = await pollTasks(false, [{ branch:'feature/T-2' }]);
+    assert.deepEqual(local.items.map(item => item.id), ['T-1']);
+    assert.deepEqual(local.badges, [{ id:'T-2', readiness:'closed' }]);
+    await assert.rejects(client.call('tasks_poll', { repo:outsidePath, filter:'all', force:true, links:[] }),
+      error => error.code === 'outside_workspace');
+    const startTask = () => runMutation('task_work_start', { repo:repoPath, id:'T-1', title:'Write docs', readiness:'ready' });
+    const firstTask = await startTask();
+    assert.equal(firstTask.reused, false);
+    assert.equal((await pollTasks(true)).items[0].readiness, 'in_progress');
+    assert.equal(git(repo, 'config', '--local', 'branch.' + firstTask.branch + '.gitpaneTask'), 'T-1');
+    const launch = firstTask.launcher;
+    const plan = await client.planLauncher(firstTask.path, launch.id, launch.fingerprint);
+    assert.equal(plan.fingerprint, launch.fingerprint);
+    await assert.rejects(client.planLauncher(repoPath, launch.id, launch.fingerprint), error => error.code === 'stale_launcher');
+    write('TASKS.md', '- [ ] [T-1] Write docs\n');
+    const resumed = await startTask();
+    assert.equal(resumed.reused, true);
+    assert.equal(resumed.path, firstTask.path);
+    assert.equal((await pollTasks(true)).items[0].readiness, 'ready');
+    write('TASKS.md', '- [x] [T-1] Write docs\n');
+    await assert.rejects(startTask(), error => error.code === 'stale_target');
+    git(repo, 'worktree', 'remove', firstTask.path);
+    fs.unlinkSync(path.join(repo, 'TASKS.md'));
+    assert.deepEqual((await pollTasks(false)).items, []);
+    console.log('PASS task discovery, claim, binding, resume, launcher scope and stale task rejection');
     const action = async (operation, target) => {
       const params = { repo: repoPath, path: target, operation };
       if (operation === 'discard' || operation === 'delete_untracked') {
@@ -394,6 +422,32 @@ async function waitForFile(file) {
 
     if (process.platform !== 'win32') {
       fs.mkdirSync(sessionDir);
+      const rex = path.join(sessionDir, 'rex');
+      const block = { block_id:'block:1', creator_name:'com.superlogical.terminal', host_id:'local' };
+      const rexSession = { session_id:'session:1', active_window_id:'window:1',
+        windows:[{window_id:'window:1', focused_block_id:block.block_id, layers:[{kind:'tiled',blocks:[block]}]}] };
+      const processInfo = { foreground:{pid:101, name:'zsh', cwd:repoPath} };
+      const change = { type:'session_event', payload:{ session_id:rexSession.session_id,
+        event:{type:'block_event', payload:{ ...block, name:'process_changed', payload:processInfo }} } };
+      const replies = {
+        'api call server.status':{instance_id:'instance:1',host_id:'local'},
+        'ls --json':{sessions:[{session_id:rexSession.session_id}]},
+        'session inspect session:1 --json':rexSession,
+        'block call *process':processInfo,
+        'block call *program_status':{records:[{state:'working',app:'Agent',msg:'Update examples'}]},
+        'block call *format *':{content:'[x] Build\n[ ] Review\nChecking examples'}
+      };
+      const lines = ['#!/bin/sh', 'test "$1" = --autostart=false || exit 1', 'shift', 'case "$*" in'];
+      for (const [command, value] of Object.entries(replies)) {
+        const key = command.split('*').map(part => '"' + part + '"').join('*');
+        const envKey = 'GITPANE_REX_FIXTURE_' + lines.length;
+        gitEnv[envKey] = JSON.stringify(value);
+        lines.push(key + ') printf "%s\\n" "$' + envKey + '" ;;');
+      }
+      gitEnv.GITPANE_REX_EVENT = JSON.stringify(change);
+      lines.push('"events -s block:1 --json") printf "%s\\n" "$GITPANE_REX_EVENT"; exec sleep 10 ;;',
+        '*) exit 1 ;;', 'esac', '');
+      fs.writeFileSync(rex, lines.join('\n'), {mode:0o755});
       const paneFile = path.join(temporary, 'session-panes.json');
       const focusFile = path.join(temporary, 'session-focused');
       const safeSession = 'tab $(not-a-command)';
@@ -413,6 +467,27 @@ async function waitForFile(file) {
         return sessionChild;
       } });
       await sessionClient.initialize([root]);
+      const activity = { repo:repoPath, owners:[{path:repoPath}], backend:'herdr', capture:true };
+      const frame = await sessionClient.call('activity_snapshot', activity);
+      assert.deepEqual(frame.items.map(item => item.handle), [safeSession]);
+      assert.equal(frame.items[0].owner, 0);
+      assert.ok(!JSON.stringify(frame).includes(outsidePath));
+      await assert.rejects(sessionClient.call('activity_snapshot', { ...activity, owners:[{path:outsidePath}] }),
+        error => error.code === 'outside_workspace');
+      await assert.rejects(sessionClient.call('activity_wait', { repo:repoPath, target:'--bad' }),
+        error => error.code === 'session_error');
+      const rexFrame = await sessionClient.call('activity_snapshot', { ...activity, backend:'rex', target:'block:1' });
+      assert.equal(rexFrame.focus, 0);
+      assert.equal(rexFrame.items[0].goal, 'Update examples');
+      assert.match(rexFrame.items[0].progress, /Build.*Review/);
+      assert.ok(rexFrame.items[0].now.includes('Checking examples'));
+      let changed = false;
+      for (let i = 0; i < 4 && !changed; i++) {
+        changed = (await sessionClient.call('activity_wait', {repo:repoPath, target:'block:1'})).changed;
+      }
+      assert.ok(changed, 'events from the explicit editor target must not be discarded as self events');
+      await sessionClient.initialize([root]);
+      console.log('PASS explicit Rex focus, progress, output and event subscription with a fake host');
       assert.deepEqual(await sessionClient.sessionLiveness([repoPath]), {
         enabled: true, reason: null, repos: [{ repo: repoPath, live: true }]
       });

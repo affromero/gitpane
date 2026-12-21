@@ -2,6 +2,10 @@
 
 Back to [README](../README.md).
 
+In VS Code, [Activity and Tasks](../vscode-extension/README.md#activity-and-tasks)
+appear between Changes and Git Graph. The Explorer uses the same task providers
+and progress parser. Set `gitpane.rexFollowBlock` to enable Rex focus following.
+
 Gitpane's **Activity & Tasks** panel (`T`) runs independently alongside the GitHub panel (`=`) for up to 5 panes (`Repos`, `Changes`, `GitHub`, `Activity & Tasks`, `Git Graph`) in both horizontal and vertical layouts. It opens automatically when the selected repository has live multiplexer panes or a local task store (`.beads/` or `TASKS.md`), with zero task-subprocess cost on repos without a store. When both live activities and repository tasks are present, the panel splits vertically into independently scrollable **Activity** (~55%) and **Tasks** (~45%) sub-panes so tasks stay visible alongside stacked agent cards. Opt out with `[tasks] enabled = false`.
 
 ## Live Agent Activity
