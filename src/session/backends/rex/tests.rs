@@ -4,6 +4,41 @@ use super::parse::*;
 use crate::session::backends::types::{AgentBlockedKind, AgentState};
 
 #[test]
+fn session_scan_keeps_live_sessions_when_a_listed_session_closes() {
+    let sessions = parse_sessions(
+        br#"{"sessions":[{"session_id":"session:a"},{"session_id":"session:b"},{"session_id":"session:c"}]}"#,
+    )
+    .unwrap();
+    let scan = |reply: Result<Vec<u8>, String>| {
+        super::inspect_listed_sessions(&sessions, |args| match args {
+            ["session", "inspect", "session:b", "--json"] => reply.clone(),
+            ["session", "inspect", id, "--json"] => {
+                Ok(format!(r#"{{"session_id":"{id}"}}"#).into_bytes())
+            }
+            _ => panic!("unexpected Rex command {args:?}"),
+        })
+    };
+    let live = scan(Err(r#"Error: session target "session:b" not found"#.into())).unwrap();
+    assert_eq!(
+        live.iter()
+            .map(|s| s.session_id.as_str())
+            .collect::<Vec<_>>(),
+        ["session:a", "session:c"]
+    );
+    for error in [
+        r#"Error: session target "session:z" not found"#,
+        "Error: permission denied",
+    ] {
+        assert!(scan(Err(error.into())).unwrap_err().contains(error));
+    }
+    assert!(
+        scan(Ok(b"{}".to_vec()))
+            .unwrap_err()
+            .contains("invalid Rex session inspect")
+    );
+}
+
+#[test]
 fn parses_server_status_sessions_and_filters_local_terminal_blocks() {
     let status = parse_server_status(
         br#"{"pid":123,"instance_id":"inst-1","host_id":"host-local","listeners":[]}"#,
