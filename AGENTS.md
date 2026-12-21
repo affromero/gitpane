@@ -159,6 +159,10 @@ Linux or Windows behavior.
   doc tweaks).
 - Follow `.github/PULL_REQUEST_TEMPLATE.md` when writing the PR body. Pass the
   completed body explicitly when using `gh pr create`.
+- Honor the author's review preferences and scope limits. A blank or missing
+  choice means no preference. Maintainers may make follow-up changes within
+  the PR's scope, including with AI agents, without asking first. Clarify
+  conflicting instructions before editing. Decide merge readiness separately.
 - Embed GIFs in the Demo section before requesting review whenever a PR
   changes behavior that can be demonstrated visually, including bug fixes.
   Cover each affected interface, such as the TUI and VS Code. Show the same
