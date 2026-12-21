@@ -1,4 +1,22 @@
 :root { color-scheme: light dark; }
+.pane[hidden], .splitter[hidden] { display: none; }
+.feed { overflow: auto; flex: 1; min-height: 0; overscroll-behavior: contain; }
+.feed article { border-bottom: 1px solid var(--vscode-panel-border, #555); padding: 4px 6px; min-width: max-content; }
+.feed article.focused { border-left: 2px solid var(--vscode-focusBorder); }
+.feed article.dim { opacity: .68; }
+.feed article:hover { background: var(--vscode-list-hoverBackground); }
+.feed article:focus-within { background: var(--vscode-list-inactiveSelectionBackground); }
+.feed .error, .feed .blocked { color: var(--vscode-errorForeground); }
+.feed .done, .feed .closed { color: var(--vscode-gitDecoration-addedResourceForeground); }
+.feed .working, .feed .in_progress { color: var(--vscode-textLink-foreground); }
+.feed .muted, #provider { color: var(--vscode-descriptionForeground); }
+.feed div { white-space: pre; }
+.feed > div { padding: 5px; }
+.pane button { font: inherit; color: inherit; border: none; background: transparent; cursor: pointer; padding: 0 3px; }
+.pane button:hover { background: var(--vscode-toolbar-hoverBackground); }
+.pane button:focus-visible, .feed:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.pane button.action, .pane h2 button { float: right; margin-left: 6px; color: var(--vscode-textLink-foreground); }
+.feed button.title { padding: 0; font-weight: 600; white-space: pre; }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; overflow: hidden; }
 body { color: var(--vscode-sideBar-foreground); background: var(--vscode-sideBar-background); font: var(--gitpane-font-size, var(--vscode-editor-font-size, 13px))/1.4 var(--vscode-editor-font-family, monospace); }

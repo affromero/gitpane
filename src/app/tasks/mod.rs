@@ -1,7 +1,7 @@
 mod activity;
 #[cfg(test)]
 mod activity_tests;
-mod freshness;
+use crate::tasks::freshness;
 #[cfg(test)]
 mod freshness_tests;
 #[cfg(test)]

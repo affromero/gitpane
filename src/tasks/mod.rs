@@ -9,6 +9,7 @@
 pub(crate) mod beads;
 pub(crate) mod binding;
 pub(crate) mod custom;
+pub(crate) mod freshness;
 pub(crate) mod github;
 pub(crate) mod markdown;
 pub(crate) mod process;

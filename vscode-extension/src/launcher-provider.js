@@ -64,6 +64,7 @@ class LauncherProvider {
 
   current(repo, generation, guard = () => true) {
     if (!guard() || !repo?.rootUri || this.disposed || generation !== this.generation) return null;
+    if (repo === this.taskTarget) return repo;
     const current = this.tree.git.repositories.find(item => item.rootUri.toString() === repo.rootUri.toString());
     return current && this.tree.isVisible(current) ? current : null;
   }
@@ -123,11 +124,23 @@ class LauncherProvider {
       plan.repo_identity, backend, target.id, target.contextToken, () => !!this.current(repo, generation, guard), ...baseArgs);
   }
 
+  async launchTask(result, guard) {
+    const action = result.launcher;
+    if (action?.kind !== 'task' || !validString(action.id) || !identity(action.fingerprint) ||
+        !path.isAbsolute(result.path)) throw new Error('Invalid task launcher. Check the Gitpane backend version.');
+    const target = { rootUri: this.vscode.Uri.file(result.path) };
+    this.taskTarget = target;
+    try {
+      return await this.execute(target, ++this.generation, guard, action);
+    } finally {
+      if (this.taskTarget === target) this.taskTarget = undefined;
+    }
+  }
+
   async open(repo, guard = () => true, selector) {
     const generation = ++this.generation;
     const token = repo && this.tree.repositoryToken(repo);
     const currentGuard = () => guard() && this.tree.isCurrentRepository(repo, token);
-    let terminal;
     try {
       this.requireCurrent(repo, generation, currentGuard);
       const result = await this.backend.listLaunchers(repo.rootUri.fsPath);
@@ -150,6 +163,16 @@ class LauncherProvider {
       if (selector && !selected) throw new Error('The configured launcher changed. Refresh and try again.');
       this.requireCurrent(repo, generation, currentGuard);
       if (!selected || !choices.includes(selected)) return;
+      await this.execute(repo, generation, currentGuard, selected);
+    } catch (error) {
+      await this.vscode.window.showErrorMessage(`Gitpane launcher: ${error?.message || String(error)}`);
+    }
+  }
+
+  async execute(repo, generation, currentGuard, selected) {
+    let terminal;
+    try {
+      this.requireCurrent(repo, generation, currentGuard);
       const plan = await this.backend.planLauncher(repo.rootUri.fsPath, selected.id, selected.fingerprint);
       let current = this.requireCurrent(repo, generation, currentGuard);
       if (selected.kind === 'review' && !(plan?.base_ref === null ||
@@ -168,7 +191,7 @@ class LauncherProvider {
       terminal.show();
     } catch (error) {
       terminal?.dispose();
-      await this.vscode.window.showErrorMessage(`Gitpane launcher: ${error?.message || String(error)}`);
+      throw error;
     }
   }
 

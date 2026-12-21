@@ -204,10 +204,22 @@ impl Drop for RexEventWatcher {
 }
 
 impl RexEventWatcher {
+    pub(crate) fn connected(&self) -> bool {
+        self.child.lock().is_ok_and(|child| child.is_some())
+    }
+
     /// Start listening to the current Rex session's events when `$REX_BLOCK`
     /// is set to a valid Rex block ID. Returns `None` outside Rex.
     pub(crate) fn spawn(action_tx: UnboundedSender<Action>) -> Option<Self> {
         let own_block_id = std::env::var("REX_BLOCK").ok().filter(|id| valid_id(id))?;
+        Self::start(action_tx, own_block_id, true)
+    }
+
+    pub(crate) fn for_editor(action_tx: UnboundedSender<Action>, block: &str) -> Option<Self> {
+        valid_id(block).then(|| Self::start(action_tx, block.to_owned(), false))?
+    }
+
+    fn start(action_tx: UnboundedSender<Action>, target: String, inside: bool) -> Option<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
         let child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
@@ -218,13 +230,16 @@ impl RexEventWatcher {
         std::thread::Builder::new()
             .name("rex-events".into())
             .spawn(move || {
-                run_event_loop(EventLoopHandles {
-                    own_block_id,
-                    action_tx,
-                    stop: thread_stop,
-                    paused: thread_paused,
-                    child_slot: thread_child,
-                });
+                run_event_loop(
+                    target.clone(),
+                    EventLoopHandles {
+                        own_block_id: if inside { target } else { String::new() },
+                        action_tx,
+                        stop: thread_stop,
+                        paused: thread_paused,
+                        child_slot: thread_child,
+                    },
+                );
             })
             .ok()?;
 
@@ -397,8 +412,8 @@ struct EventLoopHandles {
     child_slot: Arc<Mutex<Option<Child>>>,
 }
 
-fn run_event_loop(handles: EventLoopHandles) {
-    let spawn_block_id = handles.own_block_id.clone();
+fn run_event_loop(target: String, handles: EventLoopHandles) {
+    let spawn_block_id = target.clone();
     let spawn_stream = move || -> SpawnOutcome {
         let Ok(status) = server_status() else {
             return SpawnOutcome::Retry;
@@ -424,7 +439,7 @@ fn run_event_loop(handles: EventLoopHandles) {
             Err(_) => SpawnOutcome::Retry,
         }
     };
-    let probe_block_id = handles.own_block_id.clone();
+    let probe_block_id = target;
     let probe_focus = move |session_id: &str, host_id: &str| {
         probe_focused_block_for_session_with_host(session_id, host_id, Some(&probe_block_id))
     };

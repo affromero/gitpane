@@ -36,9 +36,17 @@ struct Action {
     command: Option<String>,
     placement: String,
     review_base: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task: Option<(String, String)>,
 }
 
 impl Action {
+    fn task_fields(&self) -> Option<(&str, &str)> {
+        self.task
+            .as_ref()
+            .map(|(id, title)| (id.as_str(), title.as_str()))
+    }
+
     fn fingerprint(&self) -> String {
         let data = serde_json::to_vec(self).expect("launcher action is serializable");
         crate::hash::hex(Sha256::digest(data).as_ref())
@@ -58,6 +66,7 @@ fn actions(config: &Config) -> Vec<Action> {
         command: config.open.command.clone(),
         placement: config.open.placement.clone(),
         review_base: None,
+        task: None,
     }];
     if config
         .review
@@ -73,6 +82,7 @@ fn actions(config: &Config) -> Vec<Action> {
             command: config.review.command.clone(),
             placement: config.review.placement.clone(),
             review_base: config.review.base.clone(),
+            task: None,
         });
     }
     result.extend(
@@ -92,6 +102,7 @@ fn actions(config: &Config) -> Vec<Action> {
                 command: Some(binding.command.clone()),
                 placement: binding.placement.clone(),
                 review_base: None,
+                task: None,
             }),
     );
     result
@@ -101,16 +112,58 @@ fn load() -> Result<Config, BridgeError> {
     Config::load_read_only().map_err(|error| BridgeError::new("config_error", error.to_string()))
 }
 
-fn selected(config: &Config, id: &str, fingerprint: &str) -> Result<Action, BridgeError> {
-    let action = actions(config)
-        .into_iter()
-        .find(|action| action.id == id)
-        .ok_or_else(|| {
-            BridgeError::new(
-                "stale_launcher",
-                "The configured launcher no longer exists.",
-            )
-        })?;
+// Launch planning runs in separate short-lived processes. Bind the configured
+// action to the verified checkout identity and the exact provider metadata.
+fn task_action(config: &Config, repo: &Path, task: (&str, &str)) -> Result<Action, BridgeError> {
+    let identity = super::changes::RepositoryIdentity::read(repo)?.fingerprint()?;
+    Ok(Action {
+        id: format!("task:{}", json!([task.0, task.1, identity])),
+        label: format!("Task {}", task.0),
+        kind: "task",
+        key: None,
+        review_base: None,
+        command: config
+            .tasks
+            .launch_command
+            .clone()
+            .or_else(|| config.open.command.clone()),
+        placement: config
+            .tasks
+            .launch_placement
+            .clone()
+            .unwrap_or_else(|| config.open.placement.clone()),
+        task: Some((task.0.to_owned(), task.1.to_owned())),
+    })
+}
+
+pub(super) fn task_summary(
+    config: &Config,
+    repo: &Path,
+    task: (&str, &str),
+) -> Result<Value, BridgeError> {
+    Ok(task_action(config, repo, task)?.summary())
+}
+
+fn selected(
+    config: &Config,
+    repo: &Path,
+    id: &str,
+    fingerprint: &str,
+) -> Result<Action, BridgeError> {
+    let action = if let Some(raw) = id.strip_prefix("task:") {
+        let (key, title, _): (String, String, String) = serde_json::from_str(raw)
+            .map_err(|_| BridgeError::new("invalid_request", "Invalid task launcher"))?;
+        let action = task_action(config, repo, (&key, &title))?;
+        (config.tasks.enabled && action.id == id).then_some(action)
+    } else {
+        actions(config).into_iter().find(|action| action.id == id)
+    }
+    .ok_or_else(|| {
+        BridgeError::new(
+            "stale_launcher",
+            "The configured launcher no longer exists.",
+        )
+    })?;
     if fingerprint != action.fingerprint() {
         return Err(BridgeError::new(
             "stale_launcher",
@@ -151,7 +204,7 @@ fn selected_with_base(
     fingerprint: &str,
     expected: Option<&str>,
 ) -> Result<Action, BridgeError> {
-    let mut action = selected(&load()?, id, fingerprint)?;
+    let mut action = selected(&load()?, repo, id, fingerprint)?;
     let base = review_base(&action, repo)?;
     if base.as_deref() != expected {
         return Err(BridgeError::new(
@@ -185,6 +238,43 @@ fn make_plan_with_base(
         .as_deref()
         .filter(|value| !value.trim().is_empty());
     let fingerprint = action.fingerprint();
+    if let Some(task) = action.task_fields()
+        && let Some(template) = command
+        && action.placement.trim() != "ask"
+    {
+        let placement = action.placement.trim();
+        if placement == "command"
+            && template
+                .split_whitespace()
+                .next()
+                .is_some_and(|exe| exe.contains("{task_"))
+        {
+            return Err(BridgeError::new(
+                "invalid_request",
+                "Task fields cannot choose the launcher executable",
+            ));
+        }
+        return match launcher::plan_for_task(
+            Some(template),
+            placement,
+            path,
+            path,
+            Some(task),
+            Multiplexer::Tmux,
+        ) {
+            LaunchPlan::Spawn(argv) if placement == "command" => {
+                Ok(json!({"kind":"argv","argv":argv,"fingerprint":fingerprint}))
+            }
+            LaunchPlan::Spawn(_) => Ok(json!({"kind":"multiplexer","fingerprint":fingerprint})),
+            LaunchPlan::Inline(script) if cfg!(unix) => Ok(json!({"kind":"shell","script":script,
+                "env":{"GITPANE_LAUNCH_PATH":path,"GITPANE_LAUNCH_BASE":""},"fingerprint":fingerprint})),
+            LaunchPlan::Error(message) => Err(BridgeError::new("invalid_request", message)),
+            _ => Err(BridgeError::new(
+                "unsupported_placement",
+                "Unsupported task placement",
+            )),
+        };
+    }
     match action.placement.trim() {
         "command" if command.is_none() => {
             Ok(json!({ "kind": "terminal", "fingerprint": fingerprint }))
@@ -246,7 +336,7 @@ pub(super) fn list(scope: &Scope, input: ListRequest) -> Result<Value, BridgeErr
 pub(super) fn plan(scope: &Scope, input: ActionRequest) -> Result<Value, BridgeError> {
     let repo = scope.repository(&input.repo)?;
     let identity = super::changes::RepositoryIdentity::read(&repo)?;
-    let action = selected(&load()?, &input.id, &input.fingerprint)?;
+    let action = selected(&load()?, &repo, &input.id, &input.fingerprint)?;
     let mut plan = make_plan(&action, &repo)?;
     if scope.repository(&repo)? != repo
         || super::changes::RepositoryIdentity::read(&repo)? != identity
@@ -275,6 +365,51 @@ pub(super) fn validate(scope: &Scope, input: ActionRequest) -> Result<Value, Bri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_launch_preserves_fields_and_rejects_retargeted_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        for path in [dir.path(), other.path()] {
+            crate::git::test_fixture::TestRepo::init(path);
+        }
+        let mut config = Config::default();
+        config.open.command = Some("editor {task_id} {task_title}".into());
+        config.open.placement = "command".into();
+        let title = "Don't expand $(printf bad) or {path}";
+        let action = task_action(&config, dir.path(), ("T-1", title)).unwrap();
+        let plan = make_plan(&action, dir.path()).unwrap();
+        assert_eq!(plan["argv"], json!(["editor", "T-1", title]));
+        assert_eq!(
+            selected(&config, other.path(), &action.id, &action.fingerprint())
+                .err()
+                .unwrap()
+                .code,
+            "stale_launcher"
+        );
+        config.tasks.launch_command = Some("printf '%s' {task_title}".into());
+        config.tasks.launch_placement = Some("inline".into());
+        assert_eq!(
+            selected(&config, dir.path(), &action.id, &action.fingerprint())
+                .err()
+                .unwrap()
+                .code,
+            "stale_launcher"
+        );
+        #[cfg(unix)]
+        {
+            let action = task_action(&config, dir.path(), ("T-1", title)).unwrap();
+            let plan = make_plan(&action, dir.path()).unwrap();
+            let output = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(plan["script"].as_str().unwrap())
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, title.as_bytes());
+        }
+    }
 
     #[test]
     fn review_launchers_preserve_raw_configured_bases_and_quote_shell_data() {
@@ -361,7 +496,10 @@ mod tests {
         );
         config.open.command = Some("other {path}".into());
         assert_eq!(
-            selected(&config, "open", &fingerprint).err().unwrap().code,
+            selected(&config, Path::new("."), "open", &fingerprint)
+                .err()
+                .unwrap()
+                .code,
             "stale_launcher"
         );
         config.open.command = Some("printf '%s' {path}".into());

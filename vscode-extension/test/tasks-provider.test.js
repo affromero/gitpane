@@ -15,8 +15,8 @@ function createHarness(picks, rpcHandlers) {
     isVisible: () => true,
     repositoryToken: () => 'tok-1',
     isCurrentRepository: (_repo, token) => token === 'tok-1',
-    statusFor: () => ({ common_dir: '/ws/repo/.git' }),
-    refreshRepository: async () => {}
+    backendStatuses: new Map([['file:///ws/repo', { common_dir: '/ws/repo/.git' }]]),
+    refreshTargets: async () => {}
   };
   const backend = {
     mutationSnapshot: async () => ({ executable: '/bin/gitpane', roots: ['/ws'] }),
@@ -48,6 +48,10 @@ function createHarness(picks, rpcHandlers) {
   };
   const provider = new TasksProvider(tree, backend, mutations, {
     vscode,
+    launchers: { launchTask: async (result, current) => {
+      assert.ok(current());
+      assert.equal(result.path, '/ws/repo-bd-42');
+    } },
     realpath: async value => value,
     createClient: () => ({
       initialize: async () => {},
@@ -62,6 +66,7 @@ test('formatTaskDetail renders dependencies, sections, and comments', () => {
   const text = formatTaskDetail({
     id: 'bd-1',
     title: 'Wire tasks',
+    owner: 'team', created_by: 'alice', started_at: '2026-12-17', parent: 'bd-9', external_ref: 'R-5',
     readiness: 'blocked',
     priority: 1,
     issue_type: 'feature',
@@ -77,6 +82,7 @@ test('formatTaskDetail renders dependencies, sections, and comments', () => {
     comments: [{ author: 'bob', body: 'LGTM', created_at: '2026-12-17' }]
   });
   assert.match(text, /bd-1: Wire tasks/);
+  assert.match(text, /Created by: alice\nOwner: team\nStarted: 2026-12-17\nReference: R-5\nParent: bd-9/);
   assert.match(text, /⊘ blocked · P1 · feature · @alice/);
   assert.match(text, /Depends on[\s\S]*bd-0 \(blocks\) \[open\] Base/);
   assert.match(text, /Blocks[\s\S]*bd-2 \(blocks\) \[open\] Docs/);
@@ -150,7 +156,7 @@ test('TasksProvider opens detail preview and executes instant task_work_start mu
   assert.equal(mutationCalls[0].params.id, 'bd-42');
   assert.equal(mutationCalls[0].lockKey, '/ws/repo/.git');
   assert.equal(infoMessages.length, 1);
-  assert.match(infoMessages[0], /Started bd-42/);
+  assert.match(infoMessages[0], /Created worktree 'bd-42-work' for bd-42/);
   assert.ok(seenCalls.some(c => c.method === 'tasks_list'));
   assert.ok(seenCalls.some(c => c.method === 'tasks_detail'));
 });
