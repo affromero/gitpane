@@ -487,6 +487,7 @@ impl App {
                 lines.push(Line::from(""));
                 lines.push(section("GitHub"));
                 lines.push(Line::from(vec![key("j / k"), desc("Move / scroll")]));
+                lines.push(Line::from(vec![key("h / l"), desc("Scroll left / right")]));
                 lines.push(Line::from(vec![
                     key("Enter"),
                     desc("Preview, then open in browser"),

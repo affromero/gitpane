@@ -626,6 +626,7 @@ impl App {
                     // border's wider hit zone must not steal text selection.
                     if self.git_graph.is_on_scroll_indicator(pos)
                         || self.file_list.is_on_scroll_indicator(pos)
+                        || (self.github_visible && self.github_panel.is_on_scroll_indicator(pos))
                         || (self.tasks.visible && self.tasks.panel.is_on_scroll_indicator(pos))
                         || self.text_selection_area(pos).is_some()
                     {

@@ -87,6 +87,7 @@ Appears automatically when the selected repo's `github.com` remote has open issu
 |-----|--------|
 | `j` / `↓` | Next item or scroll preview |
 | `k` / `↑` | Previous item or scroll preview |
+| `h` / `l` (`←` / `→`) | Scroll list left / right (`h` / `←` closes preview when open) |
 | `Enter` | Toggle preview (body and comments); press again to open in browser |
 | `Esc` / `q` | Close preview |
 | `c` | Cycle state filter: open, all, closed |
