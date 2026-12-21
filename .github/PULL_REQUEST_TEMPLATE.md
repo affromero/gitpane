@@ -71,17 +71,17 @@ Keep media used by the product or maintained documentation.
 
 ## Review assistance
 
-If review identifies changes, how would you like us to proceed?
+Choose one option if you have a preference. Leaving this blank or omitting
+the section means no preference. In that case, maintainers may make follow-up
+changes within the PR's scope, including with AI agents, without asking first.
 
-- [ ] Please use our AI agents to review this PR and prepare any requested
-      follow-up changes. I will review the result.
-- [ ] I will make any requested changes myself. Please leave review comments
-      only.
 - [ ] No preference.
+- [ ] Maintainers may use AI agents to prepare changes. I'd like to review them.
+- [ ] Maintainers may finish the work with AI agents without further review from me.
+- [ ] I'll make the changes myself. Please leave review comments only.
+- [ ] Please ask me before preparing changes.
 
-If you selected AI-agent assistance, describe any constraints, acceptance
-criteria, or files that should be included in the follow-up work:
+<!-- Note any constraints, acceptance criteria, or files to leave unchanged. -->
 
-<!--
-Leave this section blank if you selected another option.
--->
+Maintainers will respect stated limits and ask if instructions conflict.
+Merge decisions are separate.
