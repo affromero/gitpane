@@ -97,7 +97,7 @@ src/
 │   ├── repo_list/         # Repos, worktrees, submodules, attention, hover hit-testing
 │   ├── file_list/         # Changed files and split diff viewer
 │   ├── git_graph/         # Commit graph, search, and commit detail drill-down
-│   ├── github_panel.rs    # Optional GitHub issues and PRs panel
+│   ├── github_panel/      # Optional GitHub issues and PRs panel
 │   ├── tasks_panel/       # Optional Activity & Tasks panel (viewport-only wheel scroll, detail view)
 │   ├── scroll_pane/       # Shared scrollable pane with thumb and seen/total counter
 │   ├── commit_box/        # Commit summary/body editor modal
