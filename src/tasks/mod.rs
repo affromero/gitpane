@@ -168,6 +168,20 @@ pub(crate) struct TaskDetail {
     pub comments: Vec<TaskComment>,
 }
 
+/// Lightweight filesystem fingerprint for detecting local task-store mutations
+/// without spawning provider subprocesses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StoreStamp {
+    File {
+        path: std::path::PathBuf,
+        modified: Option<std::time::SystemTime>,
+        len: u64,
+    },
+    Dir {
+        modified: Option<std::time::SystemTime>,
+    },
+}
+
 /// Provider abstraction for local or external task trackers.
 pub(crate) trait TaskProvider: Send + Sync {
     /// Short provider identifier (e.g. `"beads"`).
@@ -175,6 +189,13 @@ pub(crate) trait TaskProvider: Send + Sync {
 
     /// Cheap, subprocess-free check for whether `repo_path` uses this provider.
     fn detect(&self, repo_path: &Path) -> bool;
+
+    /// Cheap, subprocess-free fingerprint of the task store's current state.
+    /// Returns `None` for providers without a local file to stat (e.g. GitHub
+    /// or custom commands), which fall back to periodic reconciliation.
+    fn stamp(&self, _repo_path: &Path) -> Option<StoreStamp> {
+        None
+    }
 
     /// Fetch tasks for `repo_path` matching `filter`.
     fn list(&self, repo_path: &Path, filter: TaskFilter) -> Result<TaskList, String>;

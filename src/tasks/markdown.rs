@@ -16,7 +16,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::tasks::{
-    TaskDetail, TaskFilter, TaskItem, TaskList, TaskProvider, TaskReadiness, TaskRelation,
+    StoreStamp, TaskDetail, TaskFilter, TaskItem, TaskList, TaskProvider, TaskReadiness,
+    TaskRelation,
 };
 
 const CANDIDATE_FILES: &[&str] = &["TASKS.md", ".tasks/TASKS.md"];
@@ -42,6 +43,16 @@ impl TaskProvider for MarkdownProvider {
 
     fn detect(&self, repo_path: &Path) -> bool {
         Self::locate_file(repo_path).is_some()
+    }
+
+    fn stamp(&self, repo_path: &Path) -> Option<StoreStamp> {
+        let path = Self::locate_file(repo_path)?;
+        let meta = std::fs::metadata(&path).ok()?;
+        Some(StoreStamp::File {
+            path,
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        })
     }
 
     fn list(&self, repo_path: &Path, filter: TaskFilter) -> Result<TaskList, String> {

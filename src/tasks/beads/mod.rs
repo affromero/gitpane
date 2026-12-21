@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::tasks::process::{DEFAULT_MAX_STDOUT, DEFAULT_TIMEOUT, run_command_checked};
-use crate::tasks::{TaskDetail, TaskFilter, TaskItem, TaskList, TaskProvider};
+use crate::tasks::{StoreStamp, TaskDetail, TaskFilter, TaskItem, TaskList, TaskProvider};
 
 const LIST_LIMIT: &str = "200";
 const BD_MIGRATION_NOTE: &str = "NOTE: bd --json output format";
@@ -61,6 +61,22 @@ impl TaskProvider for BeadsProvider {
 
     fn detect(&self, repo_path: &Path) -> bool {
         repo_path.join(".beads").is_dir()
+    }
+
+    fn stamp(&self, repo_path: &Path) -> Option<StoreStamp> {
+        let beads_dir = repo_path.join(".beads");
+        let last_touched = beads_dir.join("last-touched");
+        if let Ok(meta) = std::fs::metadata(&last_touched) {
+            return Some(StoreStamp::File {
+                path: last_touched,
+                modified: meta.modified().ok(),
+                len: meta.len(),
+            });
+        }
+        let meta = std::fs::metadata(&beads_dir).ok()?;
+        Some(StoreStamp::Dir {
+            modified: meta.modified().ok(),
+        })
     }
 
     fn list(&self, repo_path: &Path, filter: TaskFilter) -> Result<TaskList, String> {
