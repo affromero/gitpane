@@ -7,17 +7,19 @@ use ratatui::{
 };
 
 use crate::components::scroll_pane::{self, BarColors};
-use crate::tasks::TaskDetail;
+use crate::tasks::{TaskDetail, TaskReadiness};
 
 use super::TasksPanel;
 
 /// Visual category for each flattened line in the task detail pane.
 #[derive(Clone, Copy)]
 pub(super) enum DetailLineKind {
+    Title,
     Meta,
     SectionHeader,
     Relation,
     Body,
+    Muted,
     CommentHeader,
 }
 
@@ -28,7 +30,7 @@ impl TasksPanel {
         let g = &self.theme.graph;
 
         let title = if let Some(d) = &self.detail {
-            format!(" {}: {} (Esc to close) ", d.id, d.title)
+            format!(" {} (Esc to close) ", d.id)
         } else if let Some(handle) = &self.activity_detail_handle {
             let label = self
                 .activities
@@ -86,12 +88,16 @@ impl TasksPanel {
             layout.gauge.offset(),
             usize::from(layout.content.height),
             |line_idx, _line| match kinds.get(line_idx).copied().unwrap_or(DetailLineKind::Body) {
+                DetailLineKind::Title => Style::default()
+                    .fg(f.regular_path)
+                    .add_modifier(Modifier::BOLD),
                 DetailLineKind::Meta => Style::default().fg(g.time),
                 DetailLineKind::SectionHeader => Style::default()
                     .fg(f.diff_border)
                     .add_modifier(Modifier::BOLD),
                 DetailLineKind::Relation => Style::default().fg(r.branch),
                 DetailLineKind::Body => Style::default().fg(f.regular_path),
+                DetailLineKind::Muted => Style::default().fg(f.empty_text),
                 DetailLineKind::CommentHeader => Style::default().fg(g.commit_id),
             },
         );
@@ -104,9 +110,16 @@ impl TasksPanel {
     }
 }
 
-/// Flatten task metadata, dependencies, text sections, and comments once so
-/// `scroll_pane` can virtualize and wrap rows deterministically.
-pub(super) fn format_detail(detail: &TaskDetail) -> (String, Vec<DetailLineKind>) {
+fn flatten_inline(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Flatten task title, metadata, dependencies, text sections, and comments once
+/// so `scroll_pane` can virtualize and wrap rows deterministically.
+pub(super) fn format_detail(
+    detail: &TaskDetail,
+    linked_branch: Option<&str>,
+) -> (String, Vec<DetailLineKind>) {
     let mut text = String::new();
     let mut kinds = Vec::new();
     let mut push = |line: &str, kind: DetailLineKind| {
@@ -117,6 +130,11 @@ pub(super) fn format_detail(detail: &TaskDetail) -> (String, Vec<DetailLineKind>
         kinds.push(kind);
     };
 
+    let clean_title = flatten_inline(&detail.title);
+    if !clean_title.is_empty() {
+        push(&clean_title, DetailLineKind::Title);
+    }
+
     let mut meta = vec![format!(
         "{} {}",
         detail.readiness.glyph(),
@@ -126,21 +144,102 @@ pub(super) fn format_detail(detail: &TaskDetail) -> (String, Vec<DetailLineKind>
         meta.push(format!("P{priority}"));
     }
     if let Some(issue_type) = detail.issue_type.as_deref() {
-        meta.push(issue_type.to_owned());
+        let clean = flatten_inline(issue_type);
+        if !clean.is_empty() {
+            meta.push(clean);
+        }
     }
     if let Some(assignee) = detail.assignee.as_deref() {
-        meta.push(format!("@{assignee}"));
+        let clean = flatten_inline(assignee);
+        if !clean.is_empty() {
+            meta.push(format!("@{clean}"));
+        }
     }
     push(&meta.join(" \u{00b7} "), DetailLineKind::Meta);
 
     if !detail.labels.is_empty() {
-        push(
-            &format!("labels: {}", detail.labels.join(", ")),
-            DetailLineKind::Meta,
-        );
+        let clean_labels: Vec<String> = detail
+            .labels
+            .iter()
+            .map(|l| flatten_inline(l))
+            .filter(|l| !l.is_empty())
+            .collect();
+        if !clean_labels.is_empty() {
+            push(
+                &format!("labels: {}", clean_labels.join(", ")),
+                DetailLineKind::Meta,
+            );
+        }
     }
 
+    let mut people = Vec::new();
+    if let Some(created_by) = detail.created_by.as_deref() {
+        let clean = flatten_inline(created_by);
+        let same_as_assignee = detail
+            .assignee
+            .as_deref()
+            .is_some_and(|a| flatten_inline(a).eq_ignore_ascii_case(&clean));
+        if !clean.is_empty() && !same_as_assignee {
+            people.push(format!("by {clean}"));
+        }
+    }
+    if let Some(owner) = detail.owner.as_deref() {
+        let clean = flatten_inline(owner);
+        let dup_assignee = detail
+            .assignee
+            .as_deref()
+            .is_some_and(|a| flatten_inline(a).eq_ignore_ascii_case(&clean));
+        let dup_creator = detail
+            .created_by
+            .as_deref()
+            .is_some_and(|c| flatten_inline(c).eq_ignore_ascii_case(&clean));
+        if !clean.is_empty() && !dup_assignee && !dup_creator {
+            people.push(format!("owner: {clean}"));
+        }
+    }
+    if !people.is_empty() {
+        push(&people.join(" \u{00b7} "), DetailLineKind::Meta);
+    }
+
+    let mut dates = Vec::new();
+    for (label, value) in [
+        ("created", detail.created_at.as_str()),
+        ("started", detail.started_at.as_str()),
+        ("updated", detail.updated_at.as_str()),
+        ("closed", detail.closed_at.as_str()),
+    ] {
+        let clean = flatten_inline(value);
+        if !clean.is_empty() {
+            dates.push(format!("{label} {clean}"));
+        }
+    }
+    if !dates.is_empty() {
+        push(&dates.join(" \u{00b7} "), DetailLineKind::Meta);
+    }
+
+    if let Some(parent) = detail.parent.as_deref() {
+        let clean = flatten_inline(parent);
+        if !clean.is_empty() {
+            push(&format!("parent: {clean}"), DetailLineKind::Meta);
+        }
+    }
+    if let Some(ext) = detail.external_ref.as_deref() {
+        let clean = flatten_inline(ext);
+        if !clean.is_empty() {
+            push(&format!("ref: {clean}"), DetailLineKind::Meta);
+        }
+    }
+    if let Some(branch) = linked_branch {
+        let clean = flatten_inline(branch);
+        if !clean.is_empty() {
+            push(&format!("worktree: {clean}"), DetailLineKind::Relation);
+        }
+    }
+
+    let mut has_body_content = false;
+
     if !detail.dependencies.is_empty() {
+        has_body_content = true;
         push("", DetailLineKind::Body);
         push(
             "\u{2500}\u{2500} Depends on \u{2500}\u{2500}",
@@ -150,21 +249,28 @@ pub(super) fn format_detail(detail: &TaskDetail) -> (String, Vec<DetailLineKind>
             let title = if dep.title.is_empty() {
                 String::new()
             } else {
-                format!(" {}", dep.title)
+                format!(" {}", flatten_inline(&dep.title))
             };
             let status = if dep.status.is_empty() {
                 String::new()
             } else {
-                format!(" [{}]", dep.status)
+                format!(" [{}]", flatten_inline(&dep.status))
             };
             push(
-                &format!("  {} ({}){}{}", dep.id, dep.relation_type, status, title),
+                &format!(
+                    "  {} ({}){}{}",
+                    flatten_inline(&dep.id),
+                    flatten_inline(&dep.relation_type),
+                    status,
+                    title
+                ),
                 DetailLineKind::Relation,
             );
         }
     }
 
     if !detail.dependents.is_empty() {
+        has_body_content = true;
         push("", DetailLineKind::Body);
         push(
             "\u{2500}\u{2500} Blocks \u{2500}\u{2500}",
@@ -174,15 +280,21 @@ pub(super) fn format_detail(detail: &TaskDetail) -> (String, Vec<DetailLineKind>
             let title = if dep.title.is_empty() {
                 String::new()
             } else {
-                format!(" {}", dep.title)
+                format!(" {}", flatten_inline(&dep.title))
             };
             let status = if dep.status.is_empty() {
                 String::new()
             } else {
-                format!(" [{}]", dep.status)
+                format!(" [{}]", flatten_inline(&dep.status))
             };
             push(
-                &format!("  {} ({}){}{}", dep.id, dep.relation_type, status, title),
+                &format!(
+                    "  {} ({}){}{}",
+                    flatten_inline(&dep.id),
+                    flatten_inline(&dep.relation_type),
+                    status,
+                    title
+                ),
                 DetailLineKind::Relation,
             );
         }
@@ -196,6 +308,7 @@ pub(super) fn format_detail(detail: &TaskDetail) -> (String, Vec<DetailLineKind>
         ("Close reason", detail.close_reason.as_str()),
     ] {
         if !body.trim().is_empty() {
+            has_body_content = true;
             push("", DetailLineKind::Body);
             push(
                 &format!("\u{2500}\u{2500} {heading} \u{2500}\u{2500}"),
@@ -208,19 +321,23 @@ pub(super) fn format_detail(detail: &TaskDetail) -> (String, Vec<DetailLineKind>
     }
 
     if !detail.comments.is_empty() {
+        has_body_content = true;
         for comment in &detail.comments {
             push("", DetailLineKind::Body);
-            let author = if comment.author.is_empty() {
-                "unknown"
+            let author = if comment.author.trim().is_empty() {
+                "unknown".to_owned()
             } else {
-                comment.author.as_str()
+                flatten_inline(&comment.author)
             };
             let date = comment
                 .created_at
                 .get(..10)
                 .unwrap_or(comment.created_at.as_str());
             push(
-                &format!("\u{2500}\u{2500} @{author} \u{00b7} {date}"),
+                &format!(
+                    "\u{2500}\u{2500} @{author} \u{00b7} {}",
+                    flatten_inline(date)
+                ),
                 DetailLineKind::CommentHeader,
             );
             for line in comment.body.lines() {
@@ -228,6 +345,19 @@ pub(super) fn format_detail(detail: &TaskDetail) -> (String, Vec<DetailLineKind>
             }
         }
     }
+
+    if !has_body_content {
+        push("", DetailLineKind::Body);
+        push("(No description)", DetailLineKind::Muted);
+    }
+
+    push("", DetailLineKind::Body);
+    let hint = if detail.readiness == TaskReadiness::Closed {
+        "Press y copy id \u{00b7} Esc close"
+    } else {
+        "Press w to work \u{00b7} y copy id \u{00b7} Esc close"
+    };
+    push(hint, DetailLineKind::CommentHeader);
 
     if text.ends_with('\n') {
         text.push('\n');

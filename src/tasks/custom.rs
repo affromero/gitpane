@@ -11,7 +11,15 @@
 use std::path::Path;
 use std::process::Command;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+
+fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 use crate::config::TasksConfig;
 use crate::tasks::process::{DEFAULT_MAX_STDOUT, DEFAULT_TIMEOUT, run_command_checked};
@@ -145,6 +153,14 @@ impl TaskProvider for CustomProvider {
             priority: item.priority,
             issue_type: item.issue_type,
             assignee: item.assignee,
+            created_by: None,
+            owner: None,
+            created_at: String::new(),
+            started_at: String::new(),
+            updated_at: item.updated_at,
+            closed_at: String::new(),
+            external_ref: None,
+            parent: None,
             labels: Vec::new(),
             description: String::new(),
             design: String::new(),
@@ -256,22 +272,38 @@ struct RawDetail {
     #[serde(default)]
     assignee: Option<String>,
     #[serde(default)]
+    created_by: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    created_at: String,
+    #[serde(default, deserialize_with = "null_default")]
+    started_at: String,
+    #[serde(default, deserialize_with = "null_default")]
+    updated_at: String,
+    #[serde(default, deserialize_with = "null_default")]
+    closed_at: String,
+    #[serde(default)]
+    external_ref: Option<String>,
+    #[serde(default)]
+    parent: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
     labels: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     design: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     acceptance_criteria: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     notes: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     close_reason: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     dependencies: Vec<RawRelation>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     dependents: Vec<RawRelation>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     comments: Vec<RawComment>,
 }
 
@@ -354,6 +386,18 @@ fn parse_single_item_json(bytes: &[u8]) -> Result<TaskItem, String> {
         .ok_or_else(|| "custom claim command returned empty task list".to_owned())
 }
 
+fn short_date(raw: &str) -> String {
+    raw.split('T')
+        .next()
+        .map(|s| s.get(..10).unwrap_or(s))
+        .unwrap_or(raw)
+        .to_owned()
+}
+
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|s| !s.trim().is_empty())
+}
+
 fn parse_detail_json(bytes: &[u8]) -> Result<TaskDetail, String> {
     let raw: RawDetail = serde_json::from_slice(bytes)
         .map_err(|err| format!("invalid custom task detail JSON: {err}"))?;
@@ -364,8 +408,16 @@ fn parse_detail_json(bytes: &[u8]) -> Result<TaskDetail, String> {
         status: raw.status,
         readiness,
         priority: raw.priority,
-        issue_type: raw.issue_type,
-        assignee: raw.assignee,
+        issue_type: non_empty(raw.issue_type),
+        assignee: non_empty(raw.assignee),
+        created_by: non_empty(raw.created_by),
+        owner: non_empty(raw.owner),
+        created_at: short_date(&raw.created_at),
+        started_at: short_date(&raw.started_at),
+        updated_at: short_date(&raw.updated_at),
+        closed_at: short_date(&raw.closed_at),
+        external_ref: non_empty(raw.external_ref),
+        parent: non_empty(raw.parent),
         labels: raw.labels,
         description: raw.description,
         design: raw.design,
@@ -398,7 +450,7 @@ fn parse_detail_json(bytes: &[u8]) -> Result<TaskDetail, String> {
             .map(|c| TaskComment {
                 author: c.author,
                 body: c.body,
-                created_at: c.created_at.get(..10).unwrap_or(&c.created_at).to_owned(),
+                created_at: short_date(&c.created_at),
             })
             .collect(),
     })

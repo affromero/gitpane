@@ -104,6 +104,14 @@ fn parse_detail_reads_hydrated_dependencies_and_comments() {
         "priority": 2,
         "issue_type": "task",
         "assignee": "andres",
+        "created_by": "alice",
+        "owner": "alice@example.com",
+        "created_at": "2026-12-16T09:00:00Z",
+        "started_at": "2026-12-17T10:00:00Z",
+        "updated_at": "2026-12-17T22:10:00Z",
+        "closed_at": null,
+        "external_ref": "gh-12",
+        "parent": "demo-epic",
         "labels": ["tui", "agentic"],
         "description": "Connect streaming parser output to panel rows.",
         "design": "Use bounded channel.",
@@ -122,6 +130,14 @@ fn parse_detail_reads_hydrated_dependencies_and_comments() {
     let detail = parse_detail(show_json).unwrap();
     assert_eq!(detail.id, "demo-2");
     assert_eq!(detail.readiness, TaskReadiness::Blocked);
+    assert_eq!(detail.created_by.as_deref(), Some("alice"));
+    assert_eq!(detail.owner.as_deref(), Some("alice@example.com"));
+    assert_eq!(detail.created_at, "2026-12-16");
+    assert_eq!(detail.started_at, "2026-12-17");
+    assert_eq!(detail.updated_at, "2026-12-17");
+    assert_eq!(detail.closed_at, "");
+    assert_eq!(detail.external_ref.as_deref(), Some("gh-12"));
+    assert_eq!(detail.parent.as_deref(), Some("demo-epic"));
     assert_eq!(detail.labels, vec!["tui", "agentic"]);
     assert_eq!(detail.dependencies.len(), 1);
     assert_eq!(detail.dependencies[0].id, "demo-1");
@@ -130,6 +146,25 @@ fn parse_detail_reads_hydrated_dependencies_and_comments() {
     assert_eq!(detail.comments.len(), 1);
     assert_eq!(detail.comments[0].body, "Looks solid");
     assert_eq!(detail.comments[0].created_at, "2026-12-17");
+}
+
+#[test]
+fn parse_detail_tolerates_null_optional_fields() {
+    let show_json = br#"[{
+        "id": "demo-9",
+        "title": "Minimal bead",
+        "status": "in_progress",
+        "description": null,
+        "labels": null,
+        "dependencies": null,
+        "dependents": null,
+        "comments": null
+    }]"#;
+    let detail = parse_detail(show_json).unwrap();
+    assert_eq!(detail.id, "demo-9");
+    assert_eq!(detail.description, "");
+    assert!(detail.labels.is_empty());
+    assert!(detail.comments.is_empty());
 }
 
 #[cfg(unix)]

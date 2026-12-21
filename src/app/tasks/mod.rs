@@ -4,7 +4,7 @@ mod activity_tests;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -306,7 +306,7 @@ impl App {
         }
         self.repo_list.worktree_tasks = badges;
 
-        let mut linked_ids = HashSet::new();
+        let mut linked_worktrees = HashMap::new();
         if let Some((target_id, _, _)) = self.tasks_target()
             && let Some(idx) = self.repo_list.resolve_index(&target_id)
             && let Some(status) = &self.repo_list.repos[idx].status
@@ -318,17 +318,22 @@ impl App {
                 .map(RepoTasksState::all_known_tasks)
                 .unwrap_or_default();
             for task in &known_tasks {
-                if worktree_for_task(&status.worktree_info, &task.id).is_some() {
-                    linked_ids.insert(task.id.to_ascii_lowercase());
+                if let Some(wt) = worktree_for_task(&status.worktree_info, &task.id) {
+                    linked_worktrees.insert(task.id.to_ascii_lowercase(), wt.branch.clone());
                 }
             }
             for wt in &status.worktree_info {
-                if let Some(id) = &wt.bound_task_id {
-                    linked_ids.insert(id.to_ascii_lowercase());
+                if let Some(id) = wt
+                    .bound_task_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    linked_worktrees.insert(id.to_ascii_lowercase(), wt.branch.clone());
                 }
             }
         }
-        self.tasks.panel.set_linked_task_ids(linked_ids);
+        self.tasks.panel.set_linked_worktrees(linked_worktrees);
     }
 
     /// Background badge refresh during `PollLocal`: only polls repos that both
@@ -674,6 +679,7 @@ impl App {
                 .unwrap_or(""),
             self.tasks.filter.label(),
         );
+        self.sync_worktree_task_badges();
     }
 
     pub(in crate::app) fn refresh_tasks_panel(&mut self) {

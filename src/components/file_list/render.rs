@@ -1,18 +1,64 @@
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, Paragraph},
+    widgets::{Block, Borders, Paragraph},
 };
 
 use crate::components::scroll_pane::BarColors;
 
 use super::*;
 
+pub(super) const H_SCROLL_STEP: u16 = 4;
+pub(super) const H_SCROLL_ARROW_STEP: u16 = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HScrollArrow {
+    Left,
+    Right,
+}
+
 impl FileList {
+    pub(super) fn clear_h_scroll(&mut self) {
+        self.h_scroll = 0;
+        self.max_h_scroll = 0;
+        self.left_arrow = None;
+        self.right_arrow = None;
+    }
+
+    pub(super) fn scroll_left(&mut self, cols: u16) -> bool {
+        let next = self.h_scroll.saturating_sub(cols);
+        if next != self.h_scroll {
+            self.h_scroll = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn scroll_right(&mut self, cols: u16) -> bool {
+        let next = self.h_scroll.saturating_add(cols).min(self.max_h_scroll);
+        if next != self.h_scroll {
+            self.h_scroll = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn hit_test_h_arrow(&self, pos: Position) -> Option<HScrollArrow> {
+        if self.left_arrow.is_some_and(|rect| rect.contains(pos)) {
+            return Some(HScrollArrow::Left);
+        }
+        if self.right_arrow.is_some_and(|rect| rect.contains(pos)) {
+            return Some(HScrollArrow::Right);
+        }
+        None
+    }
+
     pub(super) fn draw_file_list(&mut self, frame: &mut Frame, area: Rect) {
-        let t = &self.theme.file_list;
+        let t = self.theme.file_list.clone();
         let border_color = if self.focused && !self.viewing_diff() {
             t.border_focused
         } else {
@@ -38,6 +84,7 @@ impl FileList {
             .selected()
             .and_then(|i| self.files.get(i))
             .and_then(|entry| entry.recorded_commits);
+        let mut bottom_left_width: u16 = 0;
         if let Some((old, new)) = recorded {
             let (old, new) = (old.to_string(), new.to_string());
             let common = old.len().min(new.len());
@@ -46,14 +93,18 @@ impl FileList {
                 .unwrap_or(common);
             let pair = format!("{} → {}", &old[..length], &new[..length]);
             let detail = format!(" Recorded commit: {pair} ");
-            block = block.title_bottom(if detail.chars().count() + 2 <= usize::from(area.width) {
+            let label = if detail.chars().count() + 2 <= usize::from(area.width) {
                 detail
             } else {
                 pair
-            });
+            };
+            bottom_left_width =
+                u16::try_from(Line::from(label.as_str()).width()).unwrap_or(u16::MAX);
+            block = block.title_bottom(label);
         }
 
         if self.files.is_empty() {
+            self.clear_h_scroll();
             let (msg, style) = match &self.content_state {
                 ContentState::Loading => ("Loading stash…".to_string(), t.empty_text),
                 ContentState::Error(error) => (error.clone(), t.status_deleted),
@@ -75,18 +126,22 @@ impl FileList {
             return;
         }
 
+        let inner = block.inner(area);
+        if inner.width == 0 || inner.height == 0 {
+            self.clear_h_scroll();
+            frame.render_widget(block, area);
+            return;
+        }
+
         let has_no_match_footer = self.filter.is_active() && self.filter.count() == 0;
         let total_items = self.files.len() + usize::from(has_no_match_footer);
-        let (visible_range, mut local_state) = crate::components::list_viewport_window(
-            total_items,
-            block.inner(area),
-            &mut self.state,
-        );
+        let (visible_range, local_state) =
+            crate::components::list_viewport_window(total_items, inner, &mut self.state);
         let query_lower = self.filter.query().to_lowercase();
         let file_end = visible_range.end.min(self.files.len());
         let file_start = visible_range.start.min(file_end);
 
-        let mut items: Vec<ListItem> = self.files[file_start..file_end]
+        let mut visible_lines: Vec<Line<'_>> = self.files[file_start..file_end]
             .iter()
             .enumerate()
             .map(|(offset, entry)| {
@@ -114,7 +169,7 @@ impl FileList {
                         &entry.submodule_state,
                         &entry.submodule_head,
                         &entry.submodule_warn,
-                        t,
+                        &t,
                     ));
                 }
 
@@ -152,29 +207,119 @@ impl FileList {
                         .add_modifier(Modifier::BOLD),
                 ));
 
-                ListItem::new(Line::from(spans)).style(item_style)
+                Line::from(spans).patch_style(item_style)
             })
             .collect();
 
         // No-matches note when the filter hides everything (very large lists).
         if has_no_match_footer && visible_range.contains(&self.files.len()) {
-            items.push(ListItem::new(Line::from(Span::styled(
+            visible_lines.push(Line::from(Span::styled(
                 "  no matching files ",
                 Style::default().fg(t.empty_text),
-            ))));
+            )));
         }
-        let list = List::new(items).block(block).highlight_style(
-            Style::default()
-                .bg(t.selection_bg)
-                .add_modifier(Modifier::BOLD),
-        );
 
-        frame.render_stateful_widget(list, area, &mut local_state);
+        let max_line_width = visible_lines.iter().map(Line::width).max().unwrap_or(0);
+        let max_h_scroll = max_line_width
+            .saturating_sub(usize::from(inner.width))
+            .min(usize::from(u16::MAX)) as u16;
+        self.max_h_scroll = max_h_scroll;
+        self.h_scroll = self.h_scroll.min(max_h_scroll);
+        self.left_arrow = None;
+        self.right_arrow = None;
+
+        let search_input = (recorded.is_none() && (self.searching || self.filter.is_active()))
+            .then(|| format!(" /{}▏ ", self.filter.query()));
+        if let Some(ref input) = search_input {
+            bottom_left_width =
+                u16::try_from(Line::from(input.as_str()).width()).unwrap_or(u16::MAX);
+        }
+
+        if max_h_scroll > 0 && area.height >= 2 {
+            let bottom_y = area.y + area.height - 1;
+            let show_left = self.h_scroll > 0;
+            let show_right = self.h_scroll < max_h_scroll;
+            let inner_w = area.width.saturating_sub(2);
+            let arrow_style = Style::default()
+                .fg(t.border_focused)
+                .add_modifier(Modifier::BOLD);
+            if bottom_left_width == 0 {
+                if show_left && show_right {
+                    if inner_w >= 6 {
+                        block = block
+                            .title_bottom(
+                                Line::from(Span::styled(" \u{2039} ", arrow_style)).left_aligned(),
+                            )
+                            .title_bottom(
+                                Line::from(Span::styled(" \u{203a} ", arrow_style)).right_aligned(),
+                            );
+                        self.left_arrow = Some(Rect::new(area.x + 1, bottom_y, 3, 1));
+                        self.right_arrow = Some(Rect::new(area.right() - 4, bottom_y, 3, 1));
+                    }
+                } else if show_left && inner_w >= 3 {
+                    block = block.title_bottom(
+                        Line::from(Span::styled(" \u{2039} ", arrow_style)).left_aligned(),
+                    );
+                    self.left_arrow = Some(Rect::new(area.x + 1, bottom_y, 3, 1));
+                } else if show_right && inner_w >= 3 {
+                    block = block.title_bottom(
+                        Line::from(Span::styled(" \u{203a} ", arrow_style)).right_aligned(),
+                    );
+                    self.right_arrow = Some(Rect::new(area.right() - 4, bottom_y, 3, 1));
+                }
+            } else {
+                let avail = inner_w.saturating_sub(bottom_left_width);
+                if show_left && show_right && avail >= 6 {
+                    block = block.title_bottom(
+                        Line::from(Span::styled(" \u{2039}  \u{203a} ", arrow_style))
+                            .right_aligned(),
+                    );
+                    self.left_arrow = Some(Rect::new(area.right() - 7, bottom_y, 3, 1));
+                    self.right_arrow = Some(Rect::new(area.right() - 4, bottom_y, 3, 1));
+                } else if show_left && avail >= 3 {
+                    block = block.title_bottom(
+                        Line::from(Span::styled(" \u{2039} ", arrow_style)).right_aligned(),
+                    );
+                    self.left_arrow = Some(Rect::new(area.right() - 4, bottom_y, 3, 1));
+                } else if show_right && avail >= 3 {
+                    block = block.title_bottom(
+                        Line::from(Span::styled(" \u{203a} ", arrow_style)).right_aligned(),
+                    );
+                    self.right_arrow = Some(Rect::new(area.right() - 4, bottom_y, 3, 1));
+                }
+            }
+        }
+
+        let highlight_style = Style::default()
+            .bg(t.selection_bg)
+            .add_modifier(Modifier::BOLD);
+        let selected_visual_row = local_state
+            .selected()
+            .filter(|&idx| idx < visible_lines.len());
+        if let Some(visual_idx) = selected_visual_row {
+            visible_lines[visual_idx] = visible_lines[visual_idx]
+                .clone()
+                .patch_style(highlight_style);
+        }
+
+        let selection_bg = t.selection_bg;
+        let border_focused = t.border_focused;
+        let paragraph = Paragraph::new(visible_lines)
+            .block(block)
+            .scroll((0, self.h_scroll));
+        frame.render_widget(paragraph, area);
+
+        if let Some(visual_idx) = selected_visual_row {
+            let y = inner.y + visual_idx as u16;
+            let buf = frame.buffer_mut();
+            for x in inner.x..inner.right() {
+                buf[(x, y)].set_bg(selection_bg);
+            }
+        }
 
         // Bottom input line: makes the typing mode unmistakable even while the
         // query is still empty (it would otherwise look like nothing happened).
-        if recorded.is_none() && (self.searching || self.filter.is_active()) {
-            let input = format!(" /{}▏ ", self.filter.query());
+        if let Some(input) = search_input {
             let over = Rect::new(
                 area.x + 1,
                 area.y + area.height.saturating_sub(1),
@@ -182,8 +327,7 @@ impl FileList {
                 1,
             );
             frame.render_widget(
-                Paragraph::new(input)
-                    .style(Style::default().fg(t.border_focused).bg(t.selection_bg)),
+                Paragraph::new(input).style(Style::default().fg(border_focused).bg(selection_bg)),
                 over,
             );
         }
