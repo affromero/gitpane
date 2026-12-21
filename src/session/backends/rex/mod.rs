@@ -49,6 +49,14 @@ fn rex_command(args: &[&str]) -> Command {
 }
 
 fn run_rex_checked(args: &[&str]) -> Result<std::process::Output, String> {
+    run_rex(args).map_err(|detail| rex_failure(args, &detail))
+}
+
+fn rex_failure(args: &[&str], detail: &str) -> String {
+    format!("rex {} failed: {detail}", args.join(" "))
+}
+
+fn run_rex(args: &[&str]) -> Result<std::process::Output, String> {
     let mut command = rex_command(args);
     let output = liveness::probe_output(&mut command, PROBE_TIMEOUT)
         .map_err(|error| format!("rex unavailable: {error}"))?;
@@ -59,7 +67,7 @@ fn run_rex_checked(args: &[&str]) -> Result<std::process::Output, String> {
             .find(|line| !line.trim().is_empty())
             .map(str::trim)
             .unwrap_or("command failed");
-        return Err(format!("rex {} failed: {detail}", args.join(" ")));
+        return Err(detail.to_owned());
     }
     Ok(output)
 }
@@ -92,18 +100,25 @@ fn inspect_all_sessions() -> Result<(ServerStatus, Vec<SessionInspect>), String>
     let status = server_status()?;
     let ls = run_rex_checked(&["ls", "--json"])?;
     let sessions = parse_sessions(&ls.stdout)?;
-    if sessions.is_empty() {
-        return Ok((status, Vec::new()));
-    }
-    let inspected = run_bounded_parallel(&sessions, |summary| {
-        let out = run_rex_checked(&["session", "inspect", &summary.session_id, "--json"])?;
-        parse_session_inspect(&out.stdout)
+    let inspected = inspect_listed_sessions(&sessions, |args| run_rex(args).map(|out| out.stdout))?;
+    Ok((status, inspected))
+}
+
+fn inspect_listed_sessions(
+    sessions: &[parse::SessionSummary],
+    run: impl Fn(&[&str]) -> Result<Vec<u8>, String> + Sync,
+) -> Result<Vec<SessionInspect>, String> {
+    let inspected = run_bounded_parallel(sessions, |summary| {
+        let id = &summary.session_id;
+        let args = ["session", "inspect", id, "--json"];
+        match run(&args) {
+            Ok(bytes) => Some(parse_session_inspect(&bytes)),
+            // A session can close between `rex ls` and its inspection.
+            Err(detail) if detail == format!(r#"Error: session target "{id}" not found"#) => None,
+            Err(detail) => Some(Err(rex_failure(&args, &detail))),
+        }
     });
-    let mut results = Vec::with_capacity(sessions.len());
-    for item in inspected {
-        results.push(item?);
-    }
-    Ok((status, results))
+    inspected.into_iter().flatten().collect()
 }
 
 fn run_bounded_parallel<T, R, F>(items: &[T], f: F) -> Vec<R>
