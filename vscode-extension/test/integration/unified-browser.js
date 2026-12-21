@@ -268,6 +268,30 @@ const scenario = String.raw`
   tasks.querySelector('.action').click();
   check('resume sends current task identity', received.at(-1).message.type === 'work' &&
     received.at(-1).message.seq === 10 && received.at(-1).message.id === 'T-1');
+  const longActivity = {
+    ...activity,
+    tasks: [{ ...activity.tasks[0], title: 'Implement horizontal scrolling across narrow sidebar panes for every task entry tail-end' }],
+    cards: [{ ...activity.cards[0], goal: 'Verify long live activity goal lines scroll cleanly inside the Activity feed without outer overflow' }]
+  };
+  send('activity', longActivity); await tick();
+  const cardTitle = cards.querySelector('.title'), taskTitle = tasks.querySelector('.title');
+  cardTitle.focus({ preventScroll: true });
+  cards.scrollLeft = 0;
+  check('activity feed scrolls horizontally without outer overflow',
+    cards.scrollWidth > cards.clientWidth && document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
+  cardTitle.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true }));
+  check('keyboard scrolls activity feed horizontally right', cards.scrollLeft > 0);
+  cardTitle.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true }));
+  check('keyboard scrolls activity feed horizontally back left', cards.scrollLeft === 0);
+  taskTitle.focus({ preventScroll: true });
+  tasks.scrollLeft = 0;
+  check('tasks feed scrolls horizontally without outer overflow',
+    tasks.scrollWidth > tasks.clientWidth && document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
+  taskTitle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  check('keyboard scrolls tasks feed horizontally right', tasks.scrollLeft > 0);
+  taskTitle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+  check('keyboard scrolls tasks feed horizontally back left', tasks.scrollLeft === 0);
+  send('activity', activity); await tick();
   const longList = {...activity, tasks: Array.from({length:25}, (_, i) => ({...activity.tasks[0],id:String(i)}))};
   send('activity', longList);
   tasks.scrollTop = 80;
