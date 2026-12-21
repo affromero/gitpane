@@ -237,12 +237,32 @@ const scenario = String.raw`
     options()[0].click();
     window.postMessage({ type: 'commitFiles', oid: 'abcdef1234', files: [
       { id: 'safe-id', path: '<img src=x>', status: 'M' }, { id: 'source-id', path: 'src/Server.rs', status: 'A' },
-      { id: 'docs-id', path: 'docs/readme.md', status: 'M' }
+      { id: 'docs-id', path: 'docs/readme.md', status: 'M' },
+      { id: 'long-id', path: 'packages/workspace-components/nested-directory-for-horizontal-scroll-verification/commit-file-tail.ts', status: 'M' }
     ] }, '*');
     await tick();
     check('commit file path rendered safely', document.getElementById('files').textContent.includes('<img src=x>') && !document.querySelector('img'));
     check('commit file path uses native semantic color', getComputedStyle(document.querySelector('.file-path')).color ===
       document.documentElement.style.getPropertyValue('--gitpane-graph-commit-files-path'));
+    const filesList = document.getElementById('files');
+    const prevWidth = document.body.style.width;
+    document.body.style.width = '240px';
+    await tick();
+    check('commit files list overflows horizontally inside its own container', filesList.scrollWidth > filesList.clientWidth);
+    const longFileButton = [...filesList.querySelectorAll('.file')].find(b => b.dataset.fileId === 'long-id');
+    longFileButton.focus();
+    longFileButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true }));
+    check('keyboard scrolls commit files horizontally right', filesList.scrollLeft > 0);
+    longFileButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true }));
+    check('keyboard scrolls commit files horizontally back left', filesList.scrollLeft === 0);
+    graph.focus();
+    graph.scrollLeft = 0;
+    graph.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true }));
+    check('keyboard scrolls commit graph horizontally right', graph.scrollLeft > 0);
+    graph.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true }));
+    check('keyboard scrolls commit graph horizontally back left', graph.scrollLeft === 0);
+    document.body.style.width = prevWidth;
+    await tick();
     document.querySelector('.file').click();
     check('file opens diff', window.posted.some(message => message.type === 'openCommitFile' && message.id === 'safe-id'));
     const selectedBeforeRefresh = window.posted.filter(message => message.type === 'selectCommit').length;

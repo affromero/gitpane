@@ -98,6 +98,14 @@ window.GitpaneActivity = post => {
       case 'c': if (!get('tasks-pane').hidden) send('filter'); break;
       case 'G': if (feed === cards && row) send('goto', row.dataset.id); break;
       case 'w': if (feed === tasks) row?.querySelector('.action')?.click(); break;
+      case 'ArrowRight': case 'l':
+        if (!feed) return;
+        feed.scrollLeft += 48;
+        break;
+      case 'ArrowLeft': case 'h':
+        if (!feed) return;
+        feed.scrollLeft = Math.max(0, feed.scrollLeft - 48);
+        break;
       case 'ArrowDown': case 'j': case 'ArrowUp': case 'k': {
         if (!feed) return;
         const down = event.key === 'j' || event.key === 'ArrowDown';
