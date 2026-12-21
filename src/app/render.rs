@@ -176,9 +176,7 @@ impl App {
         }
         self.git_graph.draw(frame, graph_area)?;
 
-        // Paint thick seam borders in horizontal mode to signal "draggable".
-        // Vertical mode doesn't need this: the full-width horizontal borders
-        // are already easy grab targets, and painting over them destroys titles.
+        // Tint both adjoining borders without replacing their lines or corners.
         if self.horizontal_layout {
             use ratatui::style::Style;
 
@@ -196,7 +194,6 @@ impl App {
                 for x in [x_a, x_b] {
                     for y in repo_area.y..repo_area.y + repo_area.height {
                         if let Some(cell) = buf.cell_mut(ratatui::layout::Position::new(x, y)) {
-                            cell.set_symbol("█");
                             cell.set_style(style);
                         }
                     }

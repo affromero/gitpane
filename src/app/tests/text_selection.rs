@@ -246,9 +246,19 @@ fn scroll_indicators_wheel_and_panel_borders_keep_their_gestures() {
     );
 
     let seam = Position::new(app.changes_area.right(), app.changes_area.y + 4);
+    let check_border = |terminal: &TestTerminal, color| {
+        for x in [seam.x - 1, seam.x] {
+            let cell = &terminal.backend().buffer()[(x, seam.y)];
+            assert_eq!(cell.symbol(), "│");
+            assert_eq!(cell.fg, color);
+        }
+    };
+    check_border(&terminal, app.theme.overlay.border_drag_idle);
     app.handle_mouse_event(mouse(MouseEventKind::Down(MouseButton::Left), seam))
         .unwrap();
     assert_eq!(app.dragging_border, Some(1));
+    draw(&mut app, &mut terminal);
+    check_border(&terminal, app.theme.overlay.border_drag_active);
     let moved = Position::new(seam.x + 5, seam.y);
     app.handle_mouse_event(mouse(MouseEventKind::Drag(MouseButton::Left), moved))
         .unwrap();
