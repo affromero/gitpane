@@ -78,7 +78,7 @@ async fn github_and_tasks_panels_toggle_and_auto_show_independently() {
     app.tasks.cache.remove(&repo_id);
     let state = app.tasks.cache.entry(repo_id.clone()).or_default();
     let task_gen = state
-        .begin_request(TaskFilter::Active, true, std::time::Instant::now())
+        .begin_request(TaskFilter::Active, true, std::time::Instant::now(), None)
         .unwrap();
     app.apply_tasks_fetched(repo_id, task_gen, Ok(sample_ready_task()));
     app.toggle_github_panel();
@@ -160,7 +160,7 @@ async fn worktree_badges_and_closed_task_attention_triage() {
 
     let state = app.tasks.cache.entry(repo_id.clone()).or_default();
     let generation = state
-        .begin_request(TaskFilter::All, true, std::time::Instant::now())
+        .begin_request(TaskFilter::All, true, std::time::Instant::now(), None)
         .unwrap();
     app.apply_tasks_fetched(
         repo_id,

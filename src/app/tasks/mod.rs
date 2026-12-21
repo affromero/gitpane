@@ -1,138 +1,36 @@
 mod activity;
 #[cfg(test)]
 mod activity_tests;
+mod freshness;
+#[cfg(test)]
+mod freshness_tests;
 #[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use color_eyre::Result;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::action::{Action, TasksAction};
-use crate::components::tasks_panel::TasksPanel;
+use crate::components::tasks_panel::{TaskFetchState, TasksPanel};
 use crate::repo_id::RepoId;
 use crate::tasks::binding::{
     resolve_worktree_task, set_branch_task_id, task_branch_name, worktree_for_task,
 };
-use crate::tasks::{self, TaskFilter, TaskItem, TaskList, TaskReadiness};
+use crate::tasks::{self, TaskFilter, TaskList, TaskReadiness};
 use crate::theme::Theme;
 use crate::tui::Tui;
 
 use super::{App, FocusPanel};
-
-/// Freshness cooldown for cached local task queries per repo/filter.
-const TASKS_COOLDOWN: Duration = Duration::from_secs(15);
+use freshness::{RepoTasksState, TaskSnapshot};
 
 /// Selection debounce before spawning `bd`, matching GitHub's 400ms window so
 /// scrolling rapidly through the repo list doesn't spawn processes per row.
 const TASKS_SELECT_DEBOUNCE: Duration = Duration::from_millis(400);
-
-#[derive(Default)]
-struct TaskSnapshot {
-    loading: Option<u64>,
-    fetched_at: Option<Instant>,
-    data: Option<TaskList>,
-    error: Option<String>,
-}
-
-#[derive(Default)]
-pub(super) struct RepoTasksState {
-    has_store: Option<bool>,
-    missing_binary: bool,
-    snapshots: HashMap<TaskFilter, TaskSnapshot>,
-}
-
-impl RepoTasksState {
-    fn begin_request(&mut self, filter: TaskFilter, force: bool, now: Instant) -> Option<u64> {
-        static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
-        let snapshot = self.snapshots.entry(filter).or_default();
-        if snapshot.loading.is_some()
-            || (!force
-                && snapshot
-                    .fetched_at
-                    .is_some_and(|at| now.saturating_duration_since(at) < TASKS_COOLDOWN))
-        {
-            return None;
-        }
-        let generation = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
-        snapshot.loading = Some(generation);
-        Some(generation)
-    }
-
-    fn complete_request(&mut self, generation: u64, result: Result<TaskList, String>) {
-        let Some(snapshot) = self
-            .snapshots
-            .values_mut()
-            .find(|s| s.loading == Some(generation))
-        else {
-            return;
-        };
-        snapshot.loading = None;
-        snapshot.fetched_at = Some(Instant::now());
-        match result {
-            Ok(data) => {
-                self.missing_binary = false;
-                snapshot.data = Some(data);
-                snapshot.error = None;
-            }
-            Err(error) => {
-                if tasks::is_missing_binary_error(&error) {
-                    self.missing_binary = true;
-                }
-                snapshot.error = Some(error);
-            }
-        }
-    }
-
-    fn active_count(&self) -> usize {
-        self.snapshots
-            .get(&TaskFilter::Active)
-            .or_else(|| self.snapshots.get(&TaskFilter::All))
-            .and_then(|snapshot| snapshot.data.as_ref())
-            .map(|data| {
-                data.items
-                    .iter()
-                    .filter(|item| {
-                        matches!(
-                            item.readiness,
-                            TaskReadiness::Ready
-                                | TaskReadiness::InProgress
-                                | TaskReadiness::Blocked
-                        )
-                    })
-                    .count()
-            })
-            .unwrap_or(0)
-    }
-
-    /// Collect all known tasks across cached filters, preferring `All` so
-    /// closed tasks bound to still-open worktrees resolve to `Closed`.
-    pub(super) fn all_known_tasks(&self) -> Vec<TaskItem> {
-        let mut by_id: HashMap<String, TaskItem> = HashMap::new();
-        for filter in [
-            TaskFilter::Ready,
-            TaskFilter::Closed,
-            TaskFilter::Active,
-            TaskFilter::All,
-        ] {
-            if let Some(data) = self
-                .snapshots
-                .get(&filter)
-                .and_then(|snapshot| snapshot.data.as_ref())
-            {
-                for item in &data.items {
-                    by_id.insert(item.id.to_ascii_lowercase(), item.clone());
-                }
-            }
-        }
-        by_id.into_values().collect()
-    }
-}
 
 /// Owns the Tasks panel view, per-repo task cache, live activity probes, and
 /// visibility override.
@@ -152,6 +50,7 @@ pub(in crate::app) struct TasksController {
     pub forced: Option<bool>,
     pub visible: bool,
     select_gen: u64,
+    selection_settled: bool,
     filter: TaskFilter,
 }
 
@@ -173,6 +72,7 @@ impl TasksController {
             forced: None,
             visible: false,
             select_gen: 0,
+            selection_settled: true,
             filter: TaskFilter::Active,
         }
     }
@@ -221,14 +121,18 @@ impl App {
         3 + u16::from(self.github_visible) + u16::from(self.tasks.visible)
     }
 
-    /// Selection changed: reset manual overrides and schedule a debounced fetch.
+    /// Selection changed: reset manual overrides, hydrate immediately from
+    /// cache and cheap provider detection, then schedule a debounced fetch.
     pub(in crate::app) fn tasks_touch_selection(&mut self) {
         if !self.config.tasks.enabled {
             return;
         }
         self.tasks.forced = None;
         self.tasks.filter = TaskFilter::Active;
-        self.retarget_tasks_panel();
+        self.tasks.selection_settled = false;
+        self.tasks.panel.set_forced_open(false);
+        self.sync_selected_repo_store();
+        self.refresh_tasks_panel();
         self.refresh_live_activity(false);
         self.tasks.select_gen = self.tasks.select_gen.wrapping_add(1);
         let generation = self.tasks.select_gen;
@@ -250,11 +154,13 @@ impl App {
         }
         if self.wants_tasks_panel() {
             self.tasks.forced = Some(false);
+            self.tasks.panel.set_forced_open(false);
             if self.focus == FocusPanel::Tasks {
                 self.focus = FocusPanel::Graph;
             }
         } else {
             self.tasks.forced = Some(true);
+            self.tasks.panel.set_forced_open(true);
             self.request_tasks(true);
             self.refresh_tasks_panel();
             self.refresh_live_activity(true);
@@ -336,14 +242,26 @@ impl App {
         self.tasks.panel.set_linked_worktrees(linked_worktrees);
     }
 
-    /// Background badge refresh during `PollLocal`: only polls repos that both
-    /// have a `.beads/` store and at least one linked worktree, respecting the
-    /// cooldown and power state so non-Beads repos pay zero cost.
-    pub(in crate::app) fn poll_beads_repos_for_badges(&mut self) {
+    /// Automatic background freshness during `PollLocal`:
+    /// - Rechecks store presence and stamp for the selected repo (even when
+    ///   the 5th panel is hidden) so newly created/updated tasks show up
+    ///   automatically without manual refresh.
+    /// - Stat-gates worktree badge refreshes for repos with linked worktrees
+    ///   so idle repos pay only a cheap stat call.
+    pub(in crate::app) fn poll_tasks(&mut self) {
         if !self.config.tasks.enabled
             || self.power == crate::session::visibility::PowerState::DeepSleep
         {
             return;
+        }
+        if self.tasks.selection_settled
+            && let Some((id, path, _)) = self.tasks_target()
+        {
+            let provider_changed = self.sync_repo_store(id.clone(), &path);
+            let started = self.request_tasks_for(id, path, self.tasks.filter, false);
+            if provider_changed || started {
+                self.refresh_tasks_panel();
+            }
         }
         let targets: Vec<(RepoId, PathBuf)> = self
             .repo_list
@@ -358,7 +276,54 @@ impl App {
             .map(|entry| (RepoId(entry.path.clone()), entry.path.clone()))
             .collect();
         for (id, path) in targets {
-            self.request_tasks_for(id, path, TaskFilter::All, false);
+            let _ = self.request_tasks_for(id, path, TaskFilter::All, false);
+        }
+    }
+
+    /// Cheaply check whether a watcher-triggered `RefreshRepo` touched a local
+    /// task store (such as `TASKS.md`), scheduling a refresh only when the
+    /// store stamp actually changed.
+    pub(in crate::app) fn check_repo_tasks_on_fs_event(&mut self, repo_id: &RepoId) {
+        if !self.config.tasks.enabled
+            || self.power == crate::session::visibility::PowerState::DeepSleep
+        {
+            return;
+        }
+        let Some(idx) = self.repo_list.resolve_index(repo_id) else {
+            return;
+        };
+        let path = self.repo_list.repos[idx].path.clone();
+        let is_selected = self.tasks.selection_settled
+            && self.tasks_target().map(|t| t.0) == Some(repo_id.clone());
+        let has_worktrees = self.repo_list.repos[idx]
+            .status
+            .as_ref()
+            .is_some_and(|s| !s.worktree_info.is_empty());
+        if !is_selected && !has_worktrees {
+            return;
+        }
+        let provider = tasks::resolve_provider(&path, &self.config.tasks);
+        let entry = self.tasks.cache.entry(repo_id.clone()).or_default();
+        let provider_changed = entry.sync_provider(provider.as_deref().map(|p| p.name()));
+        let stamp = provider.as_deref().and_then(|p| p.stamp(&path));
+        if is_selected {
+            let filter = self.tasks.filter;
+            let dirty = entry.observe_stamp(filter, stamp.as_ref());
+            if provider_changed || dirty {
+                let _ = self.request_tasks_for(repo_id.clone(), path.clone(), filter, false);
+                self.refresh_tasks_panel();
+            }
+        }
+        if has_worktrees {
+            let dirty = self
+                .tasks
+                .cache
+                .entry(repo_id.clone())
+                .or_default()
+                .observe_stamp(TaskFilter::All, stamp.as_ref());
+            if provider_changed || dirty {
+                let _ = self.request_tasks_for(repo_id.clone(), path, TaskFilter::All, false);
+            }
         }
     }
 
@@ -369,7 +334,7 @@ impl App {
         result: std::result::Result<TaskList, String>,
     ) {
         if let Some(entry) = self.tasks.cache.get_mut(&repo_id) {
-            entry.complete_request(generation, result);
+            entry.complete_request(generation, result, Instant::now());
         }
         self.sync_worktree_task_badges();
         if self.tasks_target().map(|t| t.0) == Some(repo_id) {
@@ -386,6 +351,7 @@ impl App {
         match action {
             TasksAction::SelectionSettled(generation) => {
                 if generation == self.tasks.select_gen {
+                    self.tasks.selection_settled = true;
                     self.request_tasks(false);
                     // Also fetch TaskFilter::All when the selected repo has linked
                     // worktrees so closed-task worktree badges resolve immediately.
@@ -397,7 +363,7 @@ impl App {
                             .as_ref()
                             .is_some_and(|s| !s.worktree_info.is_empty())
                     {
-                        self.request_tasks_for(id, path, TaskFilter::All, false);
+                        let _ = self.request_tasks_for(id, path, TaskFilter::All, false);
                     }
                     self.refresh_tasks_panel();
                     self.refresh_live_activity(true);
@@ -601,6 +567,18 @@ impl App {
         Ok(())
     }
 
+    fn sync_repo_store(&mut self, id: RepoId, path: &std::path::Path) -> bool {
+        let provider_name = tasks::resolve_provider(path, &self.config.tasks).map(|p| p.name());
+        let entry = self.tasks.cache.entry(id).or_default();
+        entry.sync_provider(provider_name)
+    }
+
+    fn sync_selected_repo_store(&mut self) {
+        if let Some((id, path, _)) = self.tasks_target() {
+            let _ = self.sync_repo_store(id, &path);
+        }
+    }
+
     fn request_tasks(&mut self, force: bool) {
         if !self.config.tasks.enabled {
             return;
@@ -609,23 +587,27 @@ impl App {
             return;
         };
         let filter = self.tasks.filter;
-        self.request_tasks_for(id, path, filter, force);
+        let _ = self.request_tasks_for(id, path, filter, force);
     }
 
-    fn request_tasks_for(&mut self, id: RepoId, path: PathBuf, filter: TaskFilter, force: bool) {
+    fn request_tasks_for(
+        &mut self,
+        id: RepoId,
+        path: PathBuf,
+        filter: TaskFilter,
+        force: bool,
+    ) -> bool {
         let provider = tasks::resolve_provider(&path, &self.config.tasks);
         let entry = self.tasks.cache.entry(id.clone()).or_default();
         let Some(provider) = provider else {
-            entry.has_store = Some(false);
-            return;
+            entry.sync_provider(None);
+            return false;
         };
-        entry.has_store = Some(true);
-        if entry.missing_binary && !force {
-            return;
-        }
+        entry.sync_provider(Some(provider.name()));
+        let current_stamp = provider.stamp(&path);
         let now = Instant::now();
-        let Some(generation) = entry.begin_request(filter, force, now) else {
-            return;
+        let Some(generation) = entry.begin_request(filter, force, now, current_stamp) else {
+            return false;
         };
 
         struct TaskRequestGuard {
@@ -667,6 +649,7 @@ impl App {
                 result,
             }));
         });
+        true
     }
 
     fn retarget_tasks_panel(&mut self) {
@@ -687,26 +670,82 @@ impl App {
         self.tasks
             .panel
             .set_github_switch_hint(!self.wants_github_panel() && self.has_github_panel_hint());
-        let Some((id, _, name)) = self.tasks_target() else {
+        self.tasks
+            .panel
+            .set_forced_open(self.tasks.forced == Some(true));
+        let Some((id, path, name)) = self.tasks_target() else {
             return;
         };
+        if !self
+            .tasks
+            .cache
+            .get(&id)
+            .is_some_and(|state| state.provider_known)
+        {
+            let _ = self.sync_repo_store(id.clone(), &path);
+        }
         let label = self.tasks.filter.label();
-        match self.tasks.cache.get(&id) {
-            None => self.tasks.panel.set_loading(&name),
-            Some(state) if state.has_store == Some(false) => self.tasks.panel.set_no_store(&name),
-            Some(state) => match state.snapshots.get(&self.tasks.filter) {
-                Some(snapshot) if snapshot.error.is_some() => self
-                    .tasks
-                    .panel
-                    .set_error(&name, snapshot.error.clone().unwrap_or_default()),
-                Some(TaskSnapshot {
-                    data: Some(data), ..
-                }) => self
-                    .tasks
-                    .panel
-                    .set_data(&data.provider, data.items.clone(), &name, label),
-                _ => self.tasks.panel.set_loading(&name),
-            },
+        let Some(state) = self.tasks.cache.get(&id) else {
+            self.tasks
+                .panel
+                .apply_snapshot(None, &name, label, None, TaskFetchState::Idle);
+            return;
+        };
+        let provider = state.provider_name.as_deref();
+        if provider.is_none() {
+            self.tasks
+                .panel
+                .apply_snapshot(None, &name, label, None, TaskFetchState::Idle);
+            return;
+        }
+        match state.snapshots.get(&self.tasks.filter) {
+            Some(TaskSnapshot {
+                data: Some(data),
+                error: Some(err),
+                ..
+            }) => self.tasks.panel.apply_snapshot(
+                Some(data.provider.as_str()),
+                &name,
+                label,
+                Some(data.items.clone()),
+                TaskFetchState::Failed(err.clone()),
+            ),
+            Some(TaskSnapshot {
+                data: Some(data),
+                loading: Some(_),
+                ..
+            }) => self.tasks.panel.apply_snapshot(
+                Some(data.provider.as_str()),
+                &name,
+                label,
+                Some(data.items.clone()),
+                TaskFetchState::Refreshing,
+            ),
+            Some(TaskSnapshot {
+                data: Some(data), ..
+            }) => self.tasks.panel.apply_snapshot(
+                Some(data.provider.as_str()),
+                &name,
+                label,
+                Some(data.items.clone()),
+                TaskFetchState::Idle,
+            ),
+            Some(TaskSnapshot {
+                error: Some(err), ..
+            }) => self.tasks.panel.apply_snapshot(
+                provider,
+                &name,
+                label,
+                None,
+                TaskFetchState::Failed(err.clone()),
+            ),
+            _ => self.tasks.panel.apply_snapshot(
+                provider,
+                &name,
+                label,
+                None,
+                TaskFetchState::Refreshing,
+            ),
         }
     }
 }
