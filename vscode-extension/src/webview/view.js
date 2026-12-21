@@ -769,6 +769,11 @@ tree.addEventListener('contextmenu', event => {
 
 tree.addEventListener('keydown', event => {
   if (event.ctrlKey || event.metaKey || event.altKey || event.target.closest('input, textarea, [contenteditable="true"]')) return;
+  if (!changesMode && ['A', 'T'].includes(event.key) && !snapshot.launcherKeys?.includes(event.key)) {
+    event.preventDefault();
+    if (!event.repeat) vscode.postMessage({ type: event.key === 'T' ? 'toggleActivity' : 'nextAttention' });
+    return;
+  }
   if (event.key === 'F6' && !event.shiftKey && snapshot.inboxEnabled === true) {
     event.preventDefault();
     if (!event.repeat) vscode.postMessage({ type: 'openInbox' });
@@ -861,6 +866,24 @@ tree.addEventListener('keydown', event => {
 });
 
 window.addEventListener('message', event => {
+  if (!changesMode && event.data?.type === 'revealOwner') {
+    const id = event.data.id;
+    function reveal(owner) {
+      if (owner.id === id) return true;
+      if (owner.worktrees?.some(reveal)) setWorktreesVisible(owner, true);
+      else if (owner.submodules?.some(reveal)) collapsedSubmodules.delete(owner.submoduleStateKey || owner.id);
+      else return false;
+      return true;
+    }
+    if (snapshot.repositories.some(reveal)) {
+      hostSelectedOwner = undefined;
+      snapshot.selectedOwnerId = id;
+      save();
+      render();
+      visibleByKey.get(selected)?.item.scrollIntoView({ block: 'nearest' });
+    }
+    return;
+  }
   if (event.data?.type !== 'snapshot') return;
   if (event.data.themeClear) window.GitpaneTheme?.clear();
   if (event.data.theme && !window.GitpaneTheme?.set(event.data.theme)) {

@@ -105,7 +105,7 @@ window.addEventListener('DOMContentLoaded',()=>{(async()=>{
  let checks=0;
  const check=(label,value)=>{if(!value)throw new Error(label);checks++;};
  const tick=()=>new Promise(resolve=>setTimeout(resolve,35));
- const wait=async condition=>{for(let n=0;n<80&&!condition();n++){if(scriptErrors.length)throw new Error(scriptErrors.join('\n'));await tick();}check('View initialization completed',condition());};
+ const wait=async (condition,label='View initialization completed')=>{for(let n=0;n<80&&!condition();n++){if(scriptErrors.length)throw new Error(scriptErrors.join('\n'));await tick();}check(label,condition());};
  const row=id=>doc('repos').querySelector('[data-key="repo:'+id+'"] > .row');
  try{
   await wait(()=>ready.size===3&&doc('graph').querySelectorAll('.commit').length===40);await tick();
@@ -139,7 +139,9 @@ window.addEventListener('DOMContentLoaded',()=>{(async()=>{
   row('api').click();await tick();
   const worktreeButton=doc('repos').querySelector('[data-key="repo:api"] .worktree-action');
   worktreeButton.click();await tick();check('Disclosure keeps repository selection',activeOwner==='api');
-  doc('repos').querySelector('[data-key="repo:api"] .worktree-action').click();await tick();
+  win('repos').postMessage({type:'revealOwner',id:'auth'},'*');
+  await wait(()=>doc('repos').querySelector('[data-key="worktree:auth"][aria-selected="true"]'),
+    'An attention jump reveals and selects a collapsed worktree');
   row('api').click();await tick();
   doc('repos').getElementById('repositories').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));await tick();
   check('Arrow selection follows linked worktrees',activeOwner==='auth'&&doc('changes').body.textContent.includes('src/oauth.ts'));
@@ -155,8 +157,8 @@ window.addEventListener('DOMContentLoaded',()=>{(async()=>{
   row('lib').click();await tick();
   check('Clean repos show a clear Changes empty state',doc('changes').body.textContent.includes('No changed files.'));
   check('Clean repos still show their commit graph',doc('graph').querySelectorAll('.commit').length===40);
-  doc('graph').querySelector('.commit').click();await tick();
-  check('Commit selection reveals its files',doc('graph').querySelector('.file'));
+  doc('graph').querySelector('.commit').click();
+  await wait(()=>doc('graph').querySelector('.file'),'Commit selection reveals its files');
   doc('graph').querySelector('.file').click();await tick();
   check('Commit files keep native diff routing',received.some(m=>m.type==='openCommitFile'&&m.id==='commit-file'));
   for(const id of ['repos','changes','graph'])check('Webview has no outer horizontal overflow: '+id,
@@ -180,11 +182,12 @@ window.addEventListener('DOMContentLoaded',()=>{(async()=>{
   check('Unavailable external worktree renders a single status warning icon without a duplicate',
     staleRow && staleRow.querySelectorAll('.behind').length === 1 &&
     staleRow.querySelector('.behind').title.includes('No such file or directory'));
-  staleRow.click(); await tick();
+  staleRow.click();
+  await wait(()=>doc('changes').querySelector('button.retry')?.textContent === 'Prune Stale Worktree',
+    'Changes offers pruning for the selected external worktree');
   const pruneButton = doc('changes').querySelector('button.retry');
-  check('Selecting a prunable external worktree shows its error and a Prune Stale Worktree action',
-    doc('changes').body.textContent.includes('No such file or directory') &&
-    pruneButton?.textContent === 'Prune Stale Worktree');
+  check('Selecting a prunable external worktree shows its error',
+    doc('changes').body.textContent.includes('No such file or directory'));
   pruneButton.click(); await tick();
   check('Clicking Prune Stale Worktree posts the pruneWorktree action',
     received.some(m => m.surface === 'changes' && m.type === 'action' && m.action === 'pruneWorktree' && m.id === 'stale'));

@@ -11,38 +11,38 @@ use std::time::{Duration, Instant};
 use crate::tasks::{self, StoreStamp, TaskFilter, TaskItem, TaskList, TaskReadiness};
 
 /// Minimum interval between automatic provider queries for a repo/filter.
-pub(super) const TASKS_COOLDOWN: Duration = Duration::from_secs(15);
+pub(crate) const TASKS_COOLDOWN: Duration = Duration::from_secs(15);
 
 /// Periodic reconciliation fallback when no local filesystem stamp changed
 /// (covers server/remote Dolt, GitHub Issues, and custom providers).
-pub(super) const TASKS_RECONCILE_INTERVAL: Duration = Duration::from_secs(60);
+pub(crate) const TASKS_RECONCILE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Initial retry delay after a transient provider error; doubles up to max.
-pub(super) const TASKS_ERROR_BACKOFF_BASE: Duration = Duration::from_secs(15);
-pub(super) const TASKS_ERROR_BACKOFF_MAX: Duration = Duration::from_secs(60);
+pub(crate) const TASKS_ERROR_BACKOFF_BASE: Duration = Duration::from_secs(15);
+pub(crate) const TASKS_ERROR_BACKOFF_MAX: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
-pub(super) struct TaskSnapshot {
-    pub(super) loading: Option<u64>,
-    pub(super) fetched_at: Option<Instant>,
-    pub(super) succeeded_at: Option<Instant>,
-    pub(super) fetched_stamp: Option<StoreStamp>,
-    pub(super) in_flight_stamp: Option<StoreStamp>,
-    pub(super) dirty: bool,
-    pub(super) consecutive_errors: u32,
-    pub(super) data: Option<TaskList>,
-    pub(super) error: Option<String>,
+pub(crate) struct TaskSnapshot {
+    pub(crate) loading: Option<u64>,
+    pub(crate) fetched_at: Option<Instant>,
+    pub(crate) succeeded_at: Option<Instant>,
+    pub(crate) fetched_stamp: Option<StoreStamp>,
+    pub(crate) in_flight_stamp: Option<StoreStamp>,
+    pub(crate) dirty: bool,
+    pub(crate) consecutive_errors: u32,
+    pub(crate) data: Option<TaskList>,
+    pub(crate) error: Option<String>,
 }
 
 #[derive(Default)]
-pub(super) struct RepoTasksState {
-    pub(super) provider_known: bool,
-    pub(super) provider_name: Option<String>,
-    pub(super) missing_binary: bool,
-    pub(super) snapshots: HashMap<TaskFilter, TaskSnapshot>,
+pub(crate) struct RepoTasksState {
+    pub(crate) provider_known: bool,
+    pub(crate) provider_name: Option<String>,
+    pub(crate) missing_binary: bool,
+    pub(crate) snapshots: HashMap<TaskFilter, TaskSnapshot>,
 }
 
-pub(super) fn retry_backoff(consecutive_errors: u32) -> Duration {
+pub(crate) fn retry_backoff(consecutive_errors: u32) -> Duration {
     let shift = consecutive_errors.saturating_sub(1).min(4);
     let factor = 1u32 << shift;
     TASKS_ERROR_BACKOFF_BASE
@@ -54,7 +54,7 @@ impl RepoTasksState {
     /// Update the detected provider identity for this repository.
     /// Returns `true` if the provider changed (which also invalidates
     /// snapshots from the previous provider).
-    pub(super) fn sync_provider(&mut self, provider: Option<&str>) -> bool {
+    pub(crate) fn sync_provider(&mut self, provider: Option<&str>) -> bool {
         let changed = !self.provider_known || self.provider_name.as_deref() != provider;
         if self.provider_known && self.provider_name.as_deref() != provider {
             self.snapshots.clear();
@@ -68,7 +68,7 @@ impl RepoTasksState {
     /// Decide whether to start a new fetch for `filter` at `now`, recording
     /// `current_stamp` before the subprocess launches so concurrent mutations
     /// during execution trigger a follow-up refresh.
-    pub(super) fn begin_request(
+    pub(crate) fn begin_request(
         &mut self,
         filter: TaskFilter,
         force: bool,
@@ -126,7 +126,7 @@ impl RepoTasksState {
 
     /// Record a stamp check without starting a fetch immediately: marks
     /// `dirty` when the local store changed since the last successful fetch.
-    pub(super) fn observe_stamp(
+    pub(crate) fn observe_stamp(
         &mut self,
         filter: TaskFilter,
         current_stamp: Option<&StoreStamp>,
@@ -145,7 +145,7 @@ impl RepoTasksState {
         }
     }
 
-    pub(super) fn complete_request(
+    pub(crate) fn complete_request(
         &mut self,
         generation: u64,
         result: Result<TaskList, String>,
@@ -182,7 +182,7 @@ impl RepoTasksState {
         }
     }
 
-    pub(super) fn active_count(&self) -> usize {
+    pub(crate) fn active_count(&self) -> usize {
         self.snapshots
             .get(&TaskFilter::Active)
             .or_else(|| self.snapshots.get(&TaskFilter::All))
@@ -205,7 +205,7 @@ impl RepoTasksState {
 
     /// Collect all known tasks across cached filters, preferring `All` so
     /// closed tasks bound to still-open worktrees resolve to `Closed`.
-    pub(super) fn all_known_tasks(&self) -> Vec<TaskItem> {
+    pub(crate) fn all_known_tasks(&self) -> Vec<TaskItem> {
         let mut by_id: HashMap<String, TaskItem> = HashMap::new();
         for filter in [
             TaskFilter::Ready,

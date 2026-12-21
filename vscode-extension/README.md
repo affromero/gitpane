@@ -88,7 +88,31 @@ Linked worktrees bound to a task (`branch.<name>.gitpaneTask`, with fallback to
 Use the repository menu action **Tasks** to browse active, ready, all, or closed
 tasks from the configured provider (Beads `.beads/`, Markdown `TASKS.md`, GitHub
 Issues, or custom JSON commands), inspect task details and dependency edges, or
-claim a task and create (or jump to) a bound worktree in one step.
+start or resume work in a bound worktree.
+
+### Activity and Tasks
+
+The Explorer shows **Activity** for live panes and **Tasks** for active tasks.
+Drag the dividers to resize each section. Press `T` in Repositories or use
+**Gitpane: Toggle Activity and Tasks** to override visibility until you switch
+checkouts. Press `A` to jump to the next blocked, failed or finished agent,
+or a worktree with a closed task.
+
+Select an agent to expand its progress and recent output. Activity shows up
+to 32 panes, with the focused pane first. Rex and tmux can show terminal text
+for the first four panes. Press `G` on a card or choose **Jump** to
+focus the pane. Disable `gitpane.showSessionLiveness` to turn off activity.
+To follow Rex focus and directory changes, select the Rex backend and set
+`gitpane.rexFollowBlock` to a local terminal block ID in the target window.
+Gitpane follows checkouts in the workspace while VS Code is unfocused.
+
+Task lists use the parent repository's store and refresh while the Explorer
+is visible. Press `c` to cycle filters, select a title for details, or press
+`w` to start or resume work. Gitpane reuses a bound checkout or claims the
+task and creates one. The checkout must be inside a workspace folder. The
+launcher reads `launch_command` and `launch_placement` from `[tasks]` and
+inherits missing values from `[open]`. If launch fails, the worktree remains
+available for **Resume**.
 
 The view updates as workspace folders and detected repositories change. While
 visible, it also refreshes local Git status periodically. The `$` indicator

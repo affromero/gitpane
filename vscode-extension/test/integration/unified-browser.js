@@ -237,7 +237,7 @@ const scenario = String.raw`
   splitter.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
   check('keyboard splitter resizes and persists the pane', document.getElementById('repositories-pane').getBoundingClientRect().height > before &&
    Array.isArray(saved.paneSizes) && saved.paneSizes[0] > 0.25 && splitter.getAttribute('aria-valuenow'));
-  const second = document.querySelectorAll('.splitter')[1];
+  const second = document.querySelectorAll('.splitter:not([hidden])')[1];
   const changesBefore = document.getElementById('changes-pane').getBoundingClientRect().height;
   const changesSizeBefore = saved.paneSizes[1];
   // Synthetic pointer events cannot acquire a browser pointer capture.
@@ -254,6 +254,30 @@ const scenario = String.raw`
   window.GitpaneFrameApi('graph').setState({ search: 'needle' });
   check('pane states and sizes remain independent', JSON.stringify(saved.paneSizes) === beforeState &&
    saved.views.repositories.expanded[0] === 'repo:repo' && saved.views.graph.search === 'needle');
+  const activity = { type:'snapshot', ownerId:'repo', epoch:7, seq:10, showTasks:true, showActivity:true,
+   filter:'active', provider:'markdown', tasks:[{id:'T-1', glyph:'◐', title:'Update docs', blocked_by:[], readiness:'in_progress', worktree:'docs'}],
+   cards:[{handle:'pane-1', app:'Agent', focused:true, now:['<img src=x>'], goal:'Finish docs', progress:'Running',
+    diagram:['First step'], tail:['Recent output']}] };
+  send('activity', activity); await tick();
+  check('five sections share the sidebar', document.querySelectorAll('.pane:not([hidden])').length === 5 &&
+    document.querySelectorAll('.splitter:not([hidden])').length === 4);
+  const cards = document.getElementById('cards'), tasks = document.getElementById('tasks');
+  check('agent output is plain text', cards.textContent.includes('<img src=x>') && !cards.querySelector('img'));
+  cards.querySelector('.title').click();
+  check('agent detail shows progress and recent output', cards.textContent.includes('First step') && cards.textContent.includes('Recent output'));
+  tasks.querySelector('.action').click();
+  check('resume sends current task identity', received.at(-1).message.type === 'work' &&
+    received.at(-1).message.seq === 10 && received.at(-1).message.id === 'T-1');
+  const longList = {...activity, tasks: Array.from({length:25}, (_, i) => ({...activity.tasks[0],id:String(i)}))};
+  send('activity', longList);
+  tasks.scrollTop = 80;
+  send('activity', {...longList, seq:11});
+  check('a refresh preserves task scroll and expanded activity', tasks.scrollTop === 80 && cards.textContent.includes('Recent output'));
+  send('activity', {...activity, cards:[], showActivity:false});
+  check('tasks stay visible without live agents', !tasks.parentElement.hidden && cards.parentElement.hidden);
+  send('activity', {type:'clear'});
+  check('clearing selection removes live content and restores sizes', !cards.textContent && !tasks.textContent &&
+    JSON.stringify(saved.paneSizes) === beforeState && document.querySelectorAll('.pane:not([hidden])').length === 3);
   document.body.dataset.result = btoa(JSON.stringify({ ok: true, checks }));
  } catch (error) { document.body.dataset.result = btoa(JSON.stringify({ ok: false, checks, error: String(error.stack || error) })); }
 })();`;

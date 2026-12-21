@@ -10,6 +10,7 @@ const { ComparisonPanels } = require('./comparison-panels');
 const { BranchReviewProvider } = require('./branch-review-provider');
 const { GithubProvider } = require('./github-provider');
 const { TasksProvider } = require('./tasks-provider');
+const { ActivityController } = require('./activity/controller');
 const { PrInbox } = require('./pr-inbox');
 const { SubmoduleProvider } = require('./submodule-provider');
 const { SessionProvider } = require('./session-provider');
@@ -779,7 +780,7 @@ async function activate(context) {
     isCurrent: (snapshot, repo) => backend.isCurrentMutation(snapshot, repo),
     onStderr: text => output.append(text)
   });
-  const tasks = new TasksProvider(tree, backend, mutations);
+  const tasks = new TasksProvider(tree, backend, mutations, { launchers });
   const workspaceFetch = new WorkspaceFetch({ tree, backend, mutations, vscode, output,
     refresh: async () => { await provider.refresh(); await Promise.all([graph.pollRevision(), sidebarGraph.pollRevision()]); } });
   tree.workspaceFetch = workspaceFetch;
@@ -808,6 +809,10 @@ async function activate(context) {
     if (repo && guard()) sidebarGraph.open(repo, () => guard() && !!provider.currentRepository(id));
   });
   const prInbox = new PrInbox({ vscode, tree, backend, provider, worktreeDisplay, workspaceViews });
+  workspaceViews.activity = new ActivityController(vscode, workspaceViews, backend, tasks);
+  context.subscriptions.push(workspaceViews.activity,
+    vscode.commands.registerCommand('gitpane.toggleActivityTasks', () => workspaceViews.activity.toggle()),
+    vscode.commands.registerCommand('gitpane.nextAttention', () => workspaceViews.activity.nextAttention()));
   provider.openWorktreeGraph = openWorktreeGraph;
   provider.openLauncherShortcut = (repo, guard, selector) => launchers.open(repo, guard, selector);
   const openRepoPanel = target => async (id, guard = () => true) => {

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::config::{Config, GraphConfig, SubmoduleConfig, WorktreeConfig};
 
+mod activity;
 mod changes;
 mod content_worker;
 mod fetch;
@@ -245,7 +246,7 @@ fn process(
         snapshots.clear();
         *scope = Some(updated);
         return Ok(
-            json!({ "version": PROTOCOL_VERSION, "capabilities": { "unique_changes_snapshots": true, "deferred_graph_stats": true } }),
+            json!({ "version": PROTOCOL_VERSION, "capabilities": { "unique_changes_snapshots": true, "deferred_graph_stats": true, "activity_tasks": true } }),
         );
     }
     let scope = scope.as_ref().ok_or_else(|| {
@@ -655,6 +656,7 @@ fn serve_inner(
 ) -> io::Result<()> {
     let mut scope = None;
     let mut snapshots = changes::Snapshots::default();
+    let mut dashboard = activity::Dashboard::default();
     loop {
         if liveness_worker && crate::session::liveness::worker_cancelled() {
             return Ok(());
@@ -737,7 +739,23 @@ fn serve_inner(
                     )?;
                     return Ok(());
                 }
-                let mut result = process(&mut scope, &mut snapshots, request, options);
+                let mut result = match (scope.as_ref(), request.method.as_str()) {
+                    (Some(roots), "tasks_poll") => {
+                        params(request.params).and_then(|input| dashboard.poll(roots, input))
+                    }
+                    (Some(roots), "activity_snapshot") => {
+                        params(request.params).and_then(|input| dashboard.snapshot(roots, input))
+                    }
+                    (Some(roots), "activity_wait") => {
+                        params(request.params).and_then(|input| dashboard.wait(roots, input))
+                    }
+                    _ => {
+                        if request.method == "initialize" {
+                            dashboard = activity::Dashboard::default();
+                        }
+                        process(&mut scope, &mut snapshots, request, options)
+                    }
+                };
                 if liveness_initialization && let Ok(value) = &mut result {
                     value["capabilities"] =
                         json!({"liveness_worker": true, "launcher_choices_worker": true});
