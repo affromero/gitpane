@@ -61,8 +61,9 @@ body {
 
 .search-toolbar { padding: 0 9px 3px; }
 body[data-separate-changes="true"] .search-toolbar { display: none; }
-body[data-view="changes"] #repositories { display: block; }
-body[data-view="changes"] #repositories > .treeitem { display: block; }
+body[data-view="changes"] #repositories { display: block; overflow-x: auto; }
+body[data-view="changes"] #repositories > .treeitem { display: block; width: max-content; min-width: 100%; }
+body[data-view="changes"] #repositories > .treeitem > .children { overflow-x: visible; }
 .search-toolbar button { color: var(--text); background: transparent; border: 0; font: inherit; cursor: pointer; }
 .search-toolbar button:focus-visible, #file-search:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
 #search-box:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; }
@@ -99,7 +100,7 @@ body[data-view="changes"] #column-layout { display: block; }
   grid-template-columns: subgrid;
 }
 
-#repositories > .treeitem > .children { grid-column: 1 / -1; }
+#repositories > .treeitem > .children { grid-column: 1 / -1; min-width: 0; overflow-x: auto; }
 
 .repository-children, .worktree-item, .repository-children > .repository-item {
   display: grid;
@@ -107,7 +108,7 @@ body[data-view="changes"] #column-layout { display: block; }
   grid-template-columns: subgrid;
 }
 
-.repository-children > .treeitem, .worktree-item > .children { grid-column: 1 / -1; }
+.repository-children > .treeitem, .worktree-item > .children { grid-column: 1 / -1; min-width: 0; overflow-x: auto; }
 
 .treeitem { outline: none; }
 
@@ -143,7 +144,8 @@ body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) #repositories >
   align-items: baseline;
 }
 
-.name, .branch, .file-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name, .branch { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-path { white-space: nowrap; }
 .repo-row .name { color: var(--gitpane-repo-list-repo-name, inherit); }
 #repositories > .repository-item > .repo-row > .name { font-weight: bold; }
 #repositories > .repository-item > .repo-row > .name > * { font-weight: normal; }
@@ -200,11 +202,12 @@ body[data-status-alignment="right"] .repo-row > .tail, body[data-status-alignmen
   display: grid;
   align-items: baseline;
   gap: 1ch;
+  min-width: max-content;
 }
 .group-row { grid-template-columns: 1ch 1fr; padding-left: 2.7ch; color: var(--muted); }
-.file-row { grid-template-columns: 1ch minmax(0, 1fr) auto; padding-left: 4.7ch; }
-.submodule-file-row { grid-template-columns: 1ch minmax(0, 1fr) minmax(0, 1fr) auto; }
-.submodule-tag { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-row { grid-template-columns: 1ch max-content auto; padding-left: 4.7ch; }
+.submodule-file-row { grid-template-columns: 1ch max-content max-content auto; }
+.submodule-tag { white-space: nowrap; }
 .submodule-bracket { color: var(--gitpane-file-list-submodule-bracket, var(--submodule)); }
 .submodule-branch { color: var(--gitpane-file-list-submodule-branch, var(--branch)); }
 .submodule-unpushed { color: var(--gitpane-file-list-submodule-unpushed, var(--ahead)); }
@@ -214,8 +217,8 @@ body[data-status-alignment="right"] .repo-row > .tail, body[data-status-alignmen
 .worktree-files .group-row { padding-left: 4.7ch; }
 .worktree-files .file-row { padding-left: 6.7ch; }
 .worktree-markers { display: flex; justify-content: flex-end; gap: .1ch; white-space: nowrap; }
-.stash-row { grid-template-columns: auto minmax(0, 1fr) auto; padding-left: 4.7ch; }
-.stash-message { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stash-row { grid-template-columns: auto max-content auto; padding-left: 4.7ch; }
+.stash-message { white-space: nowrap; }
 .stash-status { color: var(--muted); }
 .stash-status.error { color: var(--vscode-errorForeground, var(--behind)); }
 .stash-files .file-row, .stash-files .page-status { padding-left: 6.7ch; }

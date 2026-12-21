@@ -136,11 +136,12 @@ body.vscode-high-contrast-light .commit[aria-selected="true"] span {
 .details h2 { margin: 8px 0 4px; color: var(--cyan); font: inherit; }
 .commit-message-text { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 12px; }
 #file-search { width: 100%; margin: 0 0 5px; }
-.files { margin: 0; padding: 0; list-style: none; }
+.files { margin: 0; padding: 0; list-style: none; overflow-x: auto; }
 .file {
   display: flex;
   gap: 1ch;
   width: 100%;
+  min-width: max-content;
   padding: 1px 4px;
   border: 0;
   color: var(--text);
@@ -151,7 +152,7 @@ body.vscode-high-contrast-light .commit[aria-selected="true"] span {
 }
 .file:hover { background: var(--vscode-list-hoverBackground); }
 .file:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
-.file-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gitpane-graph-commit-files-path, inherit); }
+.file-path { white-space: nowrap; color: var(--gitpane-graph-commit-files-path, inherit); }
 
 @media (forced-colors: active) {
   .lane, .lane span, .hash, .labels span, .addition, .deletion, .file-status { color: CanvasText !important; }

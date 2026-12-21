@@ -388,7 +388,22 @@ files.addEventListener('click', event => {
 });
 
 files.addEventListener('keydown', event => {
-  if (event.key !== 'y' || event.ctrlKey || event.altKey || event.metaKey) return;
+  if (event.ctrlKey || event.altKey || event.metaKey) return;
+  if (event.key === 'ArrowRight' || event.key === 'l') {
+    if (files.scrollWidth > files.clientWidth) {
+      files.scrollLeft += 48;
+      event.preventDefault();
+    }
+    return;
+  }
+  if (event.key === 'ArrowLeft' || event.key === 'h') {
+    if (files.scrollLeft > 0) {
+      files.scrollLeft = Math.max(0, files.scrollLeft - 48);
+      event.preventDefault();
+    }
+    return;
+  }
+  if (event.key !== 'y') return;
   const button = event.target.closest('.file');
   if (!button || !files.contains(button) || !button.dataset.fileId) return;
   event.preventDefault();
@@ -432,9 +447,21 @@ graph.addEventListener('keydown', event => {
     requestCommitAction('copyCommitSummary');
     return;
   }
+  if (!event.ctrlKey && !event.altKey && !event.metaKey) {
+    if (event.key === 'ArrowRight' || event.key === 'l') {
+      graph.scrollLeft += 48;
+      event.preventDefault();
+      return;
+    }
+    if (event.key === 'ArrowLeft' || event.key === 'h') {
+      graph.scrollLeft = Math.max(0, graph.scrollLeft - 48);
+      event.preventDefault();
+      return;
+    }
+  }
   let index;
-  if (event.key === 'ArrowDown') index = Math.min(active + 1, rows.length - 1);
-  else if (event.key === 'ArrowUp') index = Math.max(active - 1, 0);
+  if (event.key === 'ArrowDown' || event.key === 'j') index = Math.min(active + 1, rows.length - 1);
+  else if (event.key === 'ArrowUp' || event.key === 'k') index = Math.max(active - 1, 0);
   else if (event.key === 'Home') index = 0;
   else if (event.key === 'End') index = rows.length - 1;
   else if (event.key === 'Enter' || event.key === ' ') index = active;

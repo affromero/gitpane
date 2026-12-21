@@ -215,6 +215,23 @@ const scenario = String.raw`
   doc('changes').activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   check('escape closes the file menu and returns focus to its button', !doc('changes').querySelector('[role="menu"]') &&
    doc('changes').activeElement === doc('changes').querySelector('.file-row .menu-action'));
+  const longChanges = structuredClone(snapshot);
+  longChanges.selectedOwner.groups[0].files[0].path = 'packages/nested-workspace-module/very-long-directory-name/target-file-tail.ts';
+  send('changes', longChanges);
+  await tick();
+  const changesTree = doc('changes').getElementById('repositories');
+  const longFileItem = doc('changes').querySelector('.file-row').parentElement;
+  longFileItem.focus({ preventScroll: true });
+  changesTree.scrollLeft = 0;
+  check('changes pane scrolls horizontally inside #repositories without outer overflow',
+   changesTree.scrollWidth > changesTree.clientWidth &&
+   doc('changes').documentElement.scrollWidth <= doc('changes').documentElement.clientWidth + 1);
+  longFileItem.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true }));
+  check('keyboard scrolls changes pane horizontally right', changesTree.scrollLeft > 0);
+  longFileItem.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true }));
+  check('keyboard scrolls changes pane horizontally back left', changesTree.scrollLeft === 0);
+  send('changes', snapshot);
+  await tick();
   const splitter = document.querySelector('.splitter');
   const before = document.getElementById('repositories-pane').getBoundingClientRect().height;
   splitter.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));

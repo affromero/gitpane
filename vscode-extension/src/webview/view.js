@@ -823,15 +823,22 @@ tree.addEventListener('keydown', event => {
     case 'Home': select(visible[0]); break;
     case 'End': select(visible[visible.length - 1]); break;
     case 'l':
-    case 'ArrowRight':
+    case 'ArrowRight': {
+      const child = changesMode ? null : current.item?.closest('.children');
+      const scroller = changesMode ? tree : (child && child.scrollWidth > child.clientWidth ? child : document.getElementById('column-layout') || tree);
       if (current.owner?.submodules?.length && !current.submodulesOpen) toggleSubmodules(current.key, current.owner);
       else if ((current.key.startsWith('repo:') || current.key.startsWith('worktree:')) && current.fileExpandable && !current.filesExpanded) toggle(current);
       else if (current.expandable && !current.isExpanded) toggle(current);
       else if (visible[index + 1]?.parent === current.key) select(visible[index + 1]);
+      else if (scroller && scroller.scrollWidth > scroller.clientWidth) scroller.scrollLeft += 48;
       break;
+    }
     case 'h':
-    case 'ArrowLeft':
-      if (current.key.startsWith('repo:') && current.filesExpanded) toggle(current);
+    case 'ArrowLeft': {
+      const child = changesMode ? null : current.item?.closest('.children');
+      const scroller = changesMode ? tree : (child && child.scrollLeft > 0 ? child : document.getElementById('column-layout') || tree);
+      if (scroller && scroller.scrollLeft > 0) scroller.scrollLeft = Math.max(0, scroller.scrollLeft - 48);
+      else if (current.key.startsWith('repo:') && current.filesExpanded) toggle(current);
       else if (current.key.startsWith('repo:') && current.showWorktrees) toggleWorktrees(current.owner);
       else if (current.key.startsWith('repo:') && current.stashOpen) {
         expandedStashes.delete(`stash-group:${current.owner.id}`);
@@ -841,6 +848,7 @@ tree.addEventListener('keydown', event => {
       else if (current.expandable && current.isExpanded) toggle(current);
       else select(visibleByKey.get(current.parent));
       break;
+    }
     case 'Enter':
     case ' ': activate(current); break;
     default: handled = false;
