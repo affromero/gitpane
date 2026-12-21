@@ -150,7 +150,7 @@ impl App {
             }
             Action::PollLocal => {
                 self.poll_local();
-                self.poll_beads_repos_for_badges();
+                self.poll_tasks();
             }
             Action::PollFetch => {
                 // Remote fetch poll (updates ahead/behind, no spinner)
@@ -177,7 +177,9 @@ impl App {
                     .repo_list
                     .resolve_target(id)
                     .map(|t| RepoId(self.repo_list.repos[t.parent_index].path.clone()));
-                self.schedule_refresh(parent_id.as_ref().unwrap_or(id));
+                let target_id = parent_id.as_ref().unwrap_or(id);
+                self.schedule_refresh(target_id);
+                self.check_repo_tasks_on_fs_event(target_id);
             }
             Action::RefreshRepoAfterCooldown(ref id) => {
                 if self.refresh_scheduled.remove(id) {

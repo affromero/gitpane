@@ -4,6 +4,8 @@ mod render;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_auto;
+#[cfg(test)]
 mod tests_scroll_detail;
 
 use color_eyre::Result;
@@ -26,11 +28,12 @@ use crate::theme::Theme;
 use activity::{PanelEntry, format_activity_detail};
 use detail::{DetailLineKind, format_detail};
 
-enum PanelStatus {
-    Ready,
-    Loading,
-    NoStore,
-    Error(String),
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TaskFetchState {
+    #[default]
+    Idle,
+    Refreshing,
+    Failed(String),
 }
 
 const H_SCROLL_STEP: u16 = 4;
@@ -145,7 +148,10 @@ impl ListViewport {
 pub(crate) struct TasksPanel {
     activities: Vec<LiveActivity>,
     items: Vec<TaskItem>,
-    provider_name: String,
+    provider_name: Option<String>,
+    has_data: bool,
+    fetch_state: TaskFetchState,
+    forced_open: bool,
     selected_entry: Option<PanelEntry>,
     last_focused_activity_handle: Option<String>,
     activity_view: ListViewport,
@@ -155,7 +161,6 @@ pub(crate) struct TasksPanel {
     filter_label: String,
     linked_worktrees: HashMap<String, String>,
     show_github_switch_hint: bool,
-    status: PanelStatus,
     pub focused: bool,
     pub horizontal_layout: bool,
     render_area: Rect,
@@ -178,7 +183,10 @@ impl TasksPanel {
         Self {
             activities: Vec::new(),
             items: Vec::new(),
-            provider_name: String::new(),
+            provider_name: None,
+            has_data: false,
+            fetch_state: TaskFetchState::Idle,
+            forced_open: false,
             selected_entry: None,
             last_focused_activity_handle: None,
             activity_view: ListViewport::default(),
@@ -188,7 +196,6 @@ impl TasksPanel {
             filter_label: "active".to_owned(),
             linked_worktrees: HashMap::new(),
             show_github_switch_hint: false,
-            status: PanelStatus::NoStore,
             focused: false,
             horizontal_layout: true,
             render_area: Rect::default(),
@@ -213,6 +220,10 @@ impl TasksPanel {
 
     pub(crate) fn set_github_switch_hint(&mut self, show: bool) {
         self.show_github_switch_hint = show;
+    }
+
+    pub(crate) fn set_forced_open(&mut self, forced: bool) {
+        self.forced_open = forced;
     }
 
     pub(crate) fn set_linked_worktrees(&mut self, worktrees: HashMap<String, String>) {
@@ -313,60 +324,60 @@ impl TasksPanel {
         if repo_changed {
             self.activities.clear();
             self.linked_worktrees.clear();
+            self.provider_name = None;
             self.last_focused_activity_handle = None;
             self.activity_view.reset();
         }
         if repo_changed || filter_changed {
             self.items.clear();
+            self.has_data = false;
+            self.fetch_state = TaskFetchState::Idle;
             self.tasks_view.reset();
             if self.activities.is_empty() {
                 self.activity_view.reset();
             }
             self.close_detail();
-            self.status = PanelStatus::Loading;
             self.reconcile_selection(None, None);
         }
     }
 
-    pub(crate) fn set_loading(&mut self, repo_name: &str) {
+    pub(crate) fn apply_snapshot(
+        &mut self,
+        provider: Option<&str>,
+        repo_name: &str,
+        filter_label: &str,
+        data: Option<Vec<TaskItem>>,
+        fetch_state: TaskFetchState,
+    ) {
+        let prev_handle = self.selected_activity_handle().map(str::to_owned);
+        let prev_task = self.selected_id().map(str::to_owned);
         self.repo_name = repo_name.to_owned();
-        self.items.clear();
-        self.status = PanelStatus::Loading;
-        self.reconcile_selection(
-            self.selected_activity_handle()
-                .map(str::to_owned)
-                .as_deref(),
-            None,
-        );
-    }
-
-    pub(crate) fn set_no_store(&mut self, repo_name: &str) {
-        self.repo_name = repo_name.to_owned();
-        self.items.clear();
-        if self.detail.is_some() {
-            self.close_detail();
+        self.filter_label = filter_label.to_owned();
+        self.provider_name = provider.filter(|p| !p.is_empty()).map(str::to_owned);
+        match data {
+            Some(items) => {
+                self.items = items;
+                self.has_data = true;
+                self.fetch_state = fetch_state;
+            }
+            None => {
+                self.items.clear();
+                self.has_data = false;
+                if self.provider_name.is_none() && !matches!(fetch_state, TaskFetchState::Failed(_))
+                {
+                    if self.detail.is_some() {
+                        self.close_detail();
+                    }
+                    self.fetch_state = TaskFetchState::Idle;
+                } else {
+                    self.fetch_state = fetch_state;
+                }
+            }
         }
-        self.status = PanelStatus::NoStore;
-        self.reconcile_selection(
-            self.selected_activity_handle()
-                .map(str::to_owned)
-                .as_deref(),
-            None,
-        );
+        self.reconcile_selection(prev_handle.as_deref(), prev_task.as_deref());
     }
 
-    pub(crate) fn set_error(&mut self, repo_name: &str, message: String) {
-        self.repo_name = repo_name.to_owned();
-        self.items.clear();
-        self.status = PanelStatus::Error(message);
-        self.reconcile_selection(
-            self.selected_activity_handle()
-                .map(str::to_owned)
-                .as_deref(),
-            None,
-        );
-    }
-
+    #[cfg(test)]
     pub(crate) fn set_data(
         &mut self,
         provider: &str,
@@ -374,14 +385,13 @@ impl TasksPanel {
         repo_name: &str,
         filter_label: &str,
     ) {
-        let prev_handle = self.selected_activity_handle().map(str::to_owned);
-        let prev_task = self.selected_id().map(str::to_owned);
-        self.provider_name = provider.to_owned();
-        self.repo_name = repo_name.to_owned();
-        self.filter_label = filter_label.to_owned();
-        self.items = items;
-        self.status = PanelStatus::Ready;
-        self.reconcile_selection(prev_handle.as_deref(), prev_task.as_deref());
+        self.apply_snapshot(
+            Some(provider),
+            repo_name,
+            filter_label,
+            Some(items),
+            TaskFetchState::Idle,
+        );
     }
 
     fn reconcile_selection(&mut self, prev_handle: Option<&str>, prev_task_id: Option<&str>) {

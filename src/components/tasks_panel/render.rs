@@ -9,13 +9,61 @@ use ratatui::{
 use crate::tasks::{TaskItem, TaskReadiness};
 
 use super::activity::{PanelEntry, RenderedRow, render_activity_rows};
-use super::{ListViewport, PanelStatus, TasksPanel};
+use super::{ListViewport, TaskFetchState, TasksPanel};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TasksSectionMode {
+    Hidden,
+    CompactStrip,
+    Expanded,
+}
 
 impl TasksPanel {
+    fn tasks_section_mode(&self) -> TasksSectionMode {
+        let has_store = self.provider_name.is_some();
+        let has_error = matches!(self.fetch_state, TaskFetchState::Failed(_));
+        if !has_store && self.items.is_empty() && !has_error {
+            return TasksSectionMode::Hidden;
+        }
+        if !self.items.is_empty()
+            || self.forced_open
+            || self.filter_label != "active"
+            || self.detail.is_some()
+            || (self.focused && matches!(self.selected_entry, Some(PanelEntry::Task(_))))
+        {
+            TasksSectionMode::Expanded
+        } else {
+            TasksSectionMode::CompactStrip
+        }
+    }
+
     fn has_tasks_section(&self) -> bool {
-        !self.items.is_empty()
-            || matches!(self.status, PanelStatus::Error(_))
-            || (matches!(self.status, PanelStatus::Ready) && !self.provider_name.is_empty())
+        self.tasks_section_mode() != TasksSectionMode::Hidden
+    }
+
+    fn is_stale(&self) -> bool {
+        self.has_data && matches!(self.fetch_state, TaskFetchState::Failed(_))
+    }
+
+    fn provider_prefix(&self) -> String {
+        self.provider_name
+            .as_deref()
+            .map(|p| format!("{p} \u{00b7} "))
+            .unwrap_or_default()
+    }
+
+    fn task_counts(&self) -> (usize, usize) {
+        let ready = self
+            .items
+            .iter()
+            .filter(|item| item.readiness == TaskReadiness::Ready)
+            .count();
+        let active = self
+            .items
+            .iter()
+            .filter(|item| item.readiness == TaskReadiness::InProgress)
+            .count();
+        (ready, active)
     }
 
     pub(super) fn row_line(&self, item: &TaskItem) -> Line<'static> {
@@ -110,23 +158,27 @@ impl TasksPanel {
         if self.repo_name.is_empty() {
             return format!(" Tasks [T]{switch_hint} ");
         }
-        let ready = self
-            .items
-            .iter()
-            .filter(|item| item.readiness == TaskReadiness::Ready)
-            .count();
-        let active = self
-            .items
-            .iter()
-            .filter(|item| item.readiness == TaskReadiness::InProgress)
-            .count();
-        let provider = if self.provider_name.is_empty() {
-            String::new()
+        let provider = self.provider_prefix();
+        if !self.has_data {
+            return match &self.fetch_state {
+                TaskFetchState::Failed(_) => format!(" Tasks ({provider}error){switch_hint} "),
+                TaskFetchState::Refreshing => {
+                    format!(" Tasks ({provider}loading\u{2026}){switch_hint} ")
+                }
+                TaskFetchState::Idle if self.provider_name.is_some() => {
+                    format!(" Tasks ({provider}loading\u{2026}){switch_hint} ")
+                }
+                TaskFetchState::Idle => format!(" Tasks ({}){switch_hint} ", self.filter_label),
+            };
+        }
+        let (ready, active) = self.task_counts();
+        let stale = if self.is_stale() {
+            " \u{00b7} stale"
         } else {
-            format!("{} \u{00b7} ", self.provider_name)
+            ""
         };
         format!(
-            " Tasks ({provider}{} \u{00b7} {ready}R/{active}W){switch_hint} ",
+            " Tasks ({provider}{} \u{00b7} {ready}R/{active}W{stale}){switch_hint} ",
             self.filter_label
         )
     }
@@ -142,23 +194,24 @@ impl TasksPanel {
             };
         }
         if live_count > 0 && self.has_tasks_section() {
-            let ready = self
-                .items
-                .iter()
-                .filter(|item| item.readiness == TaskReadiness::Ready)
-                .count();
-            let active = self
-                .items
-                .iter()
-                .filter(|item| item.readiness == TaskReadiness::InProgress)
-                .count();
-            let provider = if self.provider_name.is_empty() {
-                String::new()
+            let provider = self.provider_prefix();
+            if !self.has_data {
+                let state_tag = match &self.fetch_state {
+                    TaskFetchState::Failed(_) => "error",
+                    _ => "loading\u{2026}",
+                };
+                return format!(
+                    " Activity & Tasks ({live_count} live \u{00b7} {provider}{state_tag}){switch_hint} "
+                );
+            }
+            let (ready, active) = self.task_counts();
+            let stale = if self.is_stale() {
+                " \u{00b7} stale"
             } else {
-                format!("{} \u{00b7} ", self.provider_name)
+                ""
             };
             format!(
-                " Activity & Tasks ({live_count} live \u{00b7} {provider}{} \u{00b7} {ready}R/{active}W){switch_hint} ",
+                " Activity & Tasks ({live_count} live \u{00b7} {provider}{} \u{00b7} {ready}R/{active}W{stale}){switch_hint} ",
                 self.filter_label
             )
         } else if live_count > 0 {
@@ -219,19 +272,100 @@ impl TasksPanel {
     pub(super) fn draw_list(&mut self, frame: &mut Frame, area: Rect) {
         self.list_area = area;
         let has_activities = !self.activities.is_empty();
-        let has_tasks = self.has_tasks_section();
+        let mode = self.tasks_section_mode();
 
-        if has_activities && has_tasks && area.height >= 6 {
-            let chunks = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-                .split(area);
-            self.draw_activity_subpane(frame, chunks[0]);
-            self.draw_tasks_subpane(frame, chunks[1]);
+        if has_activities {
+            match mode {
+                TasksSectionMode::Expanded if area.height >= 6 => {
+                    let max_tasks = ((u32::from(area.height) * 45) / 100).max(3) as u16;
+                    let desired_tasks = (self.items.len().max(1) as u16).saturating_add(2);
+                    let tasks_height = desired_tasks
+                        .min(max_tasks)
+                        .min(area.height.saturating_sub(3))
+                        .max(3);
+                    let chunks = Layout::default()
+                        .direction(Direction::Vertical)
+                        .constraints([Constraint::Min(3), Constraint::Length(tasks_height)])
+                        .split(area);
+                    self.draw_activity_subpane(frame, chunks[0]);
+                    self.draw_tasks_subpane(frame, chunks[1]);
+                }
+                TasksSectionMode::CompactStrip if area.height >= 4 => {
+                    let chunks = Layout::default()
+                        .direction(Direction::Vertical)
+                        .constraints([Constraint::Min(3), Constraint::Length(1)])
+                        .split(area);
+                    self.draw_activity_subpane(frame, chunks[0]);
+                    self.draw_tasks_strip(frame, chunks[1]);
+                }
+                _ => {
+                    self.tasks_view.reset();
+                    self.draw_single_pane(frame, area);
+                }
+            }
         } else {
             self.tasks_view.reset();
             self.draw_single_pane(frame, area);
         }
+    }
+
+    fn draw_tasks_strip(&mut self, frame: &mut Frame, area: Rect) {
+        self.tasks_view.clear_scroll_state(area);
+        let f = &self.theme.file_list;
+        let r = &self.theme.repo_list;
+        let rule_style = Style::default().fg(f.border_unfocused);
+        let label_style = Style::default().fg(f.empty_text);
+        let provider = self.provider_prefix();
+
+        let mut spans: Vec<Span<'static>> = vec![Span::styled("\u{2500} ", rule_style)];
+        if !self.has_data {
+            match &self.fetch_state {
+                TaskFetchState::Failed(err) => {
+                    let summary = err.lines().next().unwrap_or("Refresh failed").trim();
+                    let head = match self.provider_name.as_deref() {
+                        Some(p) => format!("Tasks ({p}) \u{00b7} "),
+                        None => "Tasks \u{00b7} ".to_owned(),
+                    };
+                    spans.push(Span::styled(head, label_style));
+                    spans.push(Span::styled(
+                        format!("! {summary}"),
+                        Style::default().fg(r.agent_blocked),
+                    ));
+                }
+                TaskFetchState::Refreshing | TaskFetchState::Idle => {
+                    spans.push(Span::styled(
+                        format!("Tasks ({provider}loading\u{2026})"),
+                        label_style,
+                    ));
+                }
+            }
+        } else {
+            let (ready, active) = self.task_counts();
+            spans.push(Span::styled(
+                format!(
+                    "Tasks ({provider}{} \u{00b7} {ready}R/{active}W",
+                    self.filter_label
+                ),
+                label_style,
+            ));
+            if self.is_stale() {
+                spans.push(Span::styled(
+                    " \u{00b7} stale",
+                    Style::default().fg(r.agent_blocked),
+                ));
+            }
+            spans.push(Span::styled(") \u{00b7} No active tasks", label_style));
+        }
+
+        let used_width: usize = spans.iter().map(Span::width).sum();
+        let total_width = usize::from(area.width);
+        if total_width > used_width + 1 {
+            spans.push(Span::styled(
+                format!(" {}", "\u{2500}".repeat(total_width - used_width - 1)),
+                rule_style,
+            ));
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
     }
 
     fn draw_activity_subpane(&mut self, frame: &mut Frame, area: Rect) {
@@ -260,6 +394,23 @@ impl TasksPanel {
         render_rows_into_viewport(frame, area, block, &rows, style, &mut self.activity_view);
     }
 
+    fn empty_tasks_message(&self, combined_empty: bool) -> &str {
+        if self.has_data {
+            return "No matching tasks";
+        }
+        if let TaskFetchState::Failed(error) = &self.fetch_state {
+            return error.as_str();
+        }
+        if self.provider_name.is_some() || matches!(self.fetch_state, TaskFetchState::Refreshing) {
+            return "Loading\u{2026}";
+        }
+        if combined_empty {
+            "No live sessions or task store (.beads/ or TASKS.md)"
+        } else {
+            "No task store (.beads/ or TASKS.md)"
+        }
+    }
+
     fn draw_tasks_subpane(&mut self, frame: &mut Frame, area: Rect) {
         let f = &self.theme.file_list;
         let active_pane = self.focused
@@ -277,12 +428,7 @@ impl TasksPanel {
 
         if self.items.is_empty() {
             self.tasks_view.clear_scroll_state(area);
-            let msg = match &self.status {
-                PanelStatus::Loading => "Loading\u{2026}",
-                PanelStatus::NoStore => "No task store (.beads/ or TASKS.md)",
-                PanelStatus::Error(error) => error.as_str(),
-                PanelStatus::Ready => "No matching tasks",
-            };
+            let msg = self.empty_tasks_message(false);
             let paragraph = Paragraph::new(msg)
                 .style(Style::default().fg(f.empty_text))
                 .block(block);
@@ -314,12 +460,7 @@ impl TasksPanel {
 
         if self.activities.is_empty() && self.items.is_empty() {
             self.activity_view.clear_scroll_state(area);
-            let msg = match &self.status {
-                PanelStatus::Loading => "Loading\u{2026}",
-                PanelStatus::NoStore => "No live sessions or task store (.beads/ or TASKS.md)",
-                PanelStatus::Error(error) => error.as_str(),
-                PanelStatus::Ready => "No matching tasks",
-            };
+            let msg = self.empty_tasks_message(true);
             let paragraph = Paragraph::new(msg)
                 .style(Style::default().fg(f.empty_text))
                 .block(block);
