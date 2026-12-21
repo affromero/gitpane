@@ -310,3 +310,102 @@ fn cache_tree_fast_path_matches_git_index_and_invalidates_on_staging() {
     assert_eq!(changes[0].path, b"a.txt");
     assert!(changes[0].flags.is_index_modified());
 }
+
+#[test]
+fn collapsed_untracked_dirs_skip_directories_with_only_ignored_and_empty_entries() {
+    let (dir, repo) = init_repo();
+    let root = dir.path();
+
+    fs::write(
+        root.join(".gitignore"),
+        "*.log\nxcuserdata/\nprojects/**\n!projects/*/\n!projects/*/memory/\n!projects/*/memory/**\n",
+    )
+    .unwrap();
+    repo.stage_path(Path::new(".gitignore"));
+    repo.commit_index("add gitignore");
+
+    // 1. Allowlist-style directory holding only an ignored file and an empty subdir.
+    fs::create_dir_all(root.join("projects/tmp-run/memory")).unwrap();
+    fs::write(root.join("projects/tmp-run/session.jsonl"), "{}\n").unwrap();
+
+    // 2. Workspace-style directory holding an ignored subdir and an empty nested subdir.
+    fs::create_dir_all(root.join("apps/ios/Demo.xcodeproj/project.xcworkspace/xcuserdata/user"))
+        .unwrap();
+    fs::write(
+        root.join("apps/ios/Demo.xcodeproj/project.xcworkspace/xcuserdata/user/state.xcuserstate"),
+        "state\n",
+    )
+    .unwrap();
+    fs::create_dir_all(
+        root.join("apps/ios/Demo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/configuration"),
+    )
+    .unwrap();
+
+    // 3. Nested directories containing only ignored files and empty subdirectories.
+    fs::create_dir_all(root.join("outer/inner/empty")).unwrap();
+    fs::write(root.join("outer/inner/debug.log"), "ignored\n").unwrap();
+    fs::write(root.join("outer/top.log"), "ignored\n").unwrap();
+
+    // 4. Directory with ignored + empty entries AND a real untracked file must stay visible.
+    fs::create_dir_all(root.join("mixed/empty")).unwrap();
+    fs::write(root.join("mixed/noise.log"), "ignored\n").unwrap();
+    fs::write(root.join("mixed/keep.txt"), "real\n").unwrap();
+
+    // 5. Deeply nested real untracked file must still collapse to its top-level dir.
+    fs::create_dir_all(root.join("deep/a/b")).unwrap();
+    fs::write(root.join("deep/a/b/new.txt"), "deep\n").unwrap();
+
+    // 6. Tracked parent directory with a subdirectory holding only ignored + empty entries.
+    fs::create_dir_all(root.join("tracked-parent/sub/empty")).unwrap();
+    fs::write(root.join("tracked-parent/kept.txt"), "tracked\n").unwrap();
+    repo.stage_path(Path::new("tracked-parent/kept.txt"));
+    repo.commit_index("add tracked parent");
+    fs::write(root.join("tracked-parent/sub/noise.log"), "ignored\n").unwrap();
+
+    // 7. Nested git repository must stay visible as untracked.
+    let nested_repo_root = root.join("nested-repo");
+    fs::create_dir_all(&nested_repo_root).unwrap();
+    let _nested = TestRepo::init(&nested_repo_root);
+
+    let gix_repo = crate::git::open_gix(root).unwrap();
+    let gix_index = crate::git::open_index_or_empty(&gix_repo).unwrap();
+    let collapsed = collect_worktree_changes_gix(
+        &gix_repo,
+        &gix_index,
+        &[],
+        WorktreeScanOptions {
+            include_untracked: true,
+            recurse_untracked_dirs: false,
+            include_ignored: false,
+            recurse_ignored_dirs: false,
+            emit_tracked: false,
+            exclude_submodules: false,
+            thread_limit: None,
+        },
+    )
+    .unwrap();
+
+    let mut untracked: Vec<String> = collapsed
+        .into_iter()
+        .filter(|c| c.flags.is_wt_new())
+        .map(|c| String::from_utf8(c.path).unwrap())
+        .collect();
+    untracked.sort();
+    assert_eq!(untracked, vec!["deep", "mixed", "nested-repo"]);
+
+    if crate::git::git_test_available() {
+        let out = crate::git::process::git_command(root)
+            .args(["status", "--porcelain=v1", "--untracked-files=normal"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let mut git_untracked: Vec<String> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("?? "))
+            .map(|p| p.trim_end_matches('/').to_owned())
+            .collect();
+        git_untracked.sort();
+        assert_eq!(untracked, git_untracked);
+    }
+}
