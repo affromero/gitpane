@@ -1,12 +1,12 @@
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::{BitAnd, BitOr, BitOrAssign, ControlFlow};
 use std::path::{Path, PathBuf};
 
 use gix::bstr::{BStr, BString};
 use gix::diff::index::ChangeRef as IndexChangeRef;
-use gix::dir::entry::Status as DirStatus;
-use gix::dir::walk::{Action as DirAction, EmissionMode};
+use gix::dir::entry::{Kind as DirKind, Status as DirStatus};
+use gix::dir::walk::{Action as DirAction, CollapsedEntriesEmissionMode, EmissionMode};
 use gix::index::entry::Mode as IndexMode;
 use gix::status::plumbing::index_as_worktree::{Change as WtChange, EntryStatus as WtEntryStatus};
 
@@ -447,7 +447,23 @@ impl gix::status::plumbing::index_as_worktree::traits::SubmoduleStatus for NoopS
 
 struct WorktreeChangeCollector {
     exclude_submodules: bool,
+    filter_empty_collapsed_untracked: bool,
+    non_empty_untracked_dirs: HashSet<Vec<u8>>,
     changes: Vec<WorktreeChange>,
+}
+
+impl WorktreeChangeCollector {
+    fn record_untracked_ancestors(&mut self, rela_path: &[u8]) {
+        let mut cur = rela_path;
+        while let Some(pos) = cur.iter().rposition(|&b| b == b'/') {
+            let parent = &cur[..pos];
+            if self.non_empty_untracked_dirs.contains(parent) {
+                break;
+            }
+            self.non_empty_untracked_dirs.insert(parent.to_vec());
+            cur = parent;
+        }
+    }
 }
 
 impl<'index> gix::status::plumbing::index_as_worktree::VisitEntry<'index>
@@ -534,10 +550,31 @@ impl gix::dir::walk::Delegate for WorktreeChangeCollector {
     fn emit(
         &mut self,
         entry: gix::dir::EntryRef<'_>,
-        _collapsed_directory_status: Option<DirStatus>,
+        collapsed_directory_status: Option<DirStatus>,
     ) -> DirAction {
+        if let Some(collapsed_status) = collapsed_directory_status {
+            if self.filter_empty_collapsed_untracked
+                && collapsed_status == DirStatus::Untracked
+                && entry.status == DirStatus::Untracked
+                && entry.disk_kind != Some(DirKind::Directory)
+            {
+                self.record_untracked_ancestors(entry.rela_path.as_ref());
+            }
+            return DirAction::Continue(());
+        }
         match entry.status {
             DirStatus::Untracked => {
+                if self.filter_empty_collapsed_untracked
+                    && entry.disk_kind == Some(DirKind::Directory)
+                {
+                    let dir_key = entry
+                        .rela_path
+                        .strip_suffix(b"/")
+                        .unwrap_or(entry.rela_path.as_ref());
+                    if !self.non_empty_untracked_dirs.contains(dir_key) {
+                        return DirAction::Continue(());
+                    }
+                }
                 let is_dir = entry.disk_kind.is_some_and(|kind| kind.is_dir());
                 self.changes.push(WorktreeChange {
                     path: entry.rela_path.to_vec(),
@@ -593,6 +630,8 @@ pub(crate) fn collect_worktree_changes_gix(
             "A working tree is required to collect worktree changes",
         ))
     })?;
+    let filter_empty_collapsed_untracked =
+        options.include_untracked && !options.recurse_untracked_dirs;
     let need_dirwalk = options.include_untracked || options.include_ignored || options.emit_tracked;
     let dirwalk_options = if need_dirwalk {
         let mut dw = repo.dirwalk_options()?;
@@ -602,6 +641,11 @@ pub(crate) fn collect_worktree_changes_gix(
             } else {
                 EmissionMode::CollapseDirectory
             });
+            if filter_empty_collapsed_untracked {
+                // Work around gix-dir collapsing a directory containing only
+                // ignored entries and empty subdirectories as Untracked.
+                dw = dw.emit_collapsed(Some(CollapsedEntriesEmissionMode::All));
+            }
         } else {
             dw = dw.emit_untracked(EmissionMode::Matching);
         }
@@ -641,6 +685,8 @@ pub(crate) fn collect_worktree_changes_gix(
     let should_interrupt = crate::git::shutdown_flag();
     let mut collector = WorktreeChangeCollector {
         exclude_submodules: options.exclude_submodules,
+        filter_empty_collapsed_untracked,
+        non_empty_untracked_dirs: HashSet::new(),
         changes: Vec::new(),
     };
 
