@@ -20,7 +20,7 @@ use super::layout::{
     AttentionCell, RowLayout, attention_cells, default_branch_lag_label, row_layout_with_nested,
 };
 use super::render::repo_attention_start;
-use super::{DisplayRow, NESTED_BADGE, NESTED_CONNECTOR, RepoList, middle_ellipsize};
+use super::{DisplayRow, NESTED_CONNECTOR, RepoList, middle_ellipsize};
 
 /// Symbol explanation displayed in the status bar while hovering a glyph.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,25 +126,12 @@ impl RepoList {
             return None;
         }
 
-        // Nested submodule connector and `[sub]` badge on pinned submodule rows.
-        let (nested, label) = super::row_label_with_nested(self.is_repo_nested(repo_idx), entry);
-        if nested {
+        // Nested submodule connector on pinned submodule rows.
+        if self.is_repo_nested(repo_idx) {
             let connector_w = Span::raw(NESTED_CONNECTOR).width() as u16;
             if rel_col >= 2 && rel_col < 2 + connector_w {
                 return Some(HoverHint {
                     glyph: NESTED_CONNECTOR.trim().into(),
-                    color: t.worktree_subtree_icon,
-                    description: "Pinned submodule repository".into(),
-                });
-            }
-            let decoration = NESTED_CONNECTOR.chars().count() + NESTED_BADGE.chars().count();
-            let name =
-                middle_ellipsize(label, (layout.name_col as usize).saturating_sub(decoration));
-            let badge_start = 2 + connector_w + Span::raw(name.as_str()).width() as u16;
-            let badge_end = badge_start + Span::raw(NESTED_BADGE).width() as u16;
-            if rel_col >= badge_start && rel_col < badge_end {
-                return Some(HoverHint {
-                    glyph: "[sub]".into(),
                     color: t.worktree_subtree_icon,
                     description: "Pinned submodule repository".into(),
                 });
@@ -543,7 +530,9 @@ impl RepoList {
         let theme = &self.theme.repo_list;
         let indent = checkout_indent_nested(self.is_repo_nested(repo));
         let depth = 1 + usize::from(worktree.is_some());
-        let connector = format!("{indent}{}{NESTED_CONNECTOR}", CHILD_INDENT.repeat(depth));
+        let leading = format!("{indent}{}", CHILD_INDENT.repeat(depth));
+        let leading_w = Span::raw(leading.as_str()).width();
+        let connector = format!("{leading}{NESTED_CONNECTOR}");
         let connector_w = Span::raw(connector.as_str()).width();
         let marker = if submodule.state.is_some() {
             "* "
@@ -551,6 +540,14 @@ impl RepoList {
             "  "
         };
         let marker_w = Span::raw(marker).width();
+
+        if usize::from(rel_col) >= leading_w && usize::from(rel_col) < connector_w {
+            return Some(HoverHint {
+                glyph: NESTED_CONNECTOR.trim().into(),
+                color: theme.worktree_subtree_icon,
+                description: "Git submodule".into(),
+            });
+        }
 
         if usize::from(rel_col) >= connector_w && usize::from(rel_col) < connector_w + marker_w {
             return submodule.state.as_ref().map(|state| {
@@ -613,17 +610,12 @@ impl RepoList {
         let raw_path_w = Span::raw(raw_path.as_str()).width();
         let width_usize = usize::from(width);
         let prefix_w = connector_w + marker_w;
-        let badge_w = Span::raw(NESTED_BADGE).width();
 
-        let (path_text, show_badge, branch, tail) = if width_usize == 0 {
-            (raw_path, true, branch_raw.map(str::to_string), all_tail)
+        let (path_text, branch, tail) = if width_usize == 0 {
+            (raw_path, branch_raw.map(str::to_string), all_tail)
         } else {
             let min_path = raw_path_w.min(6).min(width_usize.saturating_sub(prefix_w));
             let mut used = prefix_w + min_path;
-            let show_badge = used + badge_w <= width_usize;
-            if show_badge {
-                used += badge_w;
-            }
             let mut tail = Vec::with_capacity(all_tail.len());
             for (text, hint) in all_tail {
                 let seg_w = Span::raw(text.as_str()).width();
@@ -650,7 +642,7 @@ impl RepoList {
             });
             let path_budget = min_path + width_usize.saturating_sub(used);
             let path_text = ellipsize_to_width(&raw_path, path_budget);
-            (path_text, show_badge, branch, tail)
+            (path_text, branch, tail)
         };
 
         let tail_w: usize = tail
@@ -661,16 +653,6 @@ impl RepoList {
         let tail_reserved = if tail.is_empty() { 0 } else { 1 + tail_w };
 
         let mut x = prefix_w + Span::raw(path_text.as_str()).width();
-        if show_badge {
-            if usize::from(rel_col) >= x && usize::from(rel_col) < x + badge_w {
-                return Some(HoverHint {
-                    glyph: "[sub]".into(),
-                    color: theme.worktree_subtree_icon,
-                    description: "Git submodule".into(),
-                });
-            }
-            x += badge_w;
-        }
 
         if let Some(branch_text) = branch {
             let branch_w = Span::raw(branch_text.as_str()).width();
@@ -975,8 +957,8 @@ mod tests {
         }
 
         for (needle, expected) in [
+            ("\u{2514}", "Git submodule"),
             ("*", "Submodule commit differs from parent"),
-            ("[sub]", "Git submodule"),
             ("\u{2191}1", "1 commit ahead"),
         ] {
             let col = find_col(&buf, 3, needle);

@@ -63,7 +63,7 @@ impl RepoList {
             x += connector_w;
         }
         let budget = (layout.name_col as usize).saturating_sub(if nested {
-            NESTED_CONNECTOR.chars().count() + NESTED_BADGE.chars().count()
+            NESTED_CONNECTOR.chars().count()
         } else {
             0
         });
@@ -75,13 +75,6 @@ impl RepoList {
             t.repo_name
         };
         spans.push(Span::styled(name, Style::default().fg(name_color)));
-        if nested {
-            spans.push(Span::styled(
-                NESTED_BADGE,
-                Style::default().fg(t.worktree_subtree_icon),
-            ));
-            x += NESTED_BADGE.chars().count() as u16;
-        }
 
         // Status tail: this row's own indicators, packed tight — attention
         // cells (the same segments `indicator_columns` hit-tests), then the

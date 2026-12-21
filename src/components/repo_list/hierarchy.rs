@@ -2,9 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use super::layout::{RowLayout, is_default_branch};
-use super::{
-    DisplayRow, NESTED_BADGE, NESTED_CONNECTOR, RepoEntry, RepoList, RowId, middle_ellipsize,
-};
+use super::{DisplayRow, NESTED_CONNECTOR, RepoEntry, RepoList, RowId, middle_ellipsize};
 use crate::git::status::{SubmoduleHead, SubmoduleInfo};
 use ratatui::{
     style::{Modifier, Style},
@@ -489,26 +487,19 @@ impl RepoList {
         let raw_path_w = Span::raw(raw_path.as_str()).width();
         let width = usize::from(width);
         let prefix_w = Span::raw(connector.as_str()).width() + Span::raw(marker).width();
-        let badge_w = Span::raw(NESTED_BADGE).width();
 
-        let (path_text, show_badge, branch, tail) = if width == 0 {
+        let (path_text, branch, tail) = if width == 0 {
             (
                 raw_path,
-                true,
                 branch_raw.map(|(text, color)| (text.to_string(), color)),
                 all_tail,
             )
         } else {
             // Reserve a meaningful path budget first so narrow panels keep
-            // child rows distinguishable, then admit optional badge, atomic
-            // tail indicators (never half-clipped numbers), and branch.
+            // child rows distinguishable, then admit atomic tail indicators
+            // (never half-clipped numbers) and branch.
             let min_path = raw_path_w.min(6).min(width.saturating_sub(prefix_w));
             let mut used = prefix_w + min_path;
-
-            let show_badge = used + badge_w <= width;
-            if show_badge {
-                used += badge_w;
-            }
 
             let mut tail = Vec::with_capacity(all_tail.len());
             for (text, color) in all_tail {
@@ -538,7 +529,7 @@ impl RepoList {
 
             let path_budget = min_path + width.saturating_sub(used);
             let path_text = ellipsize_to_width(&raw_path, path_budget);
-            (path_text, show_badge, branch, tail)
+            (path_text, branch, tail)
         };
 
         let tail_w: usize = tail
@@ -557,13 +548,6 @@ impl RepoList {
                 Style::default().fg(self.theme.file_list.submodule_path),
             ),
         ];
-        if show_badge {
-            spans.push(Span::styled(
-                NESTED_BADGE,
-                Style::default().fg(theme.worktree_subtree_icon),
-            ));
-            x += badge_w;
-        }
 
         if let Some((branch_text, branch_color)) = branch {
             let branch_w = Span::raw(branch_text.as_str()).width();

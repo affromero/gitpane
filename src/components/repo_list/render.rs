@@ -54,18 +54,14 @@ pub(super) fn indicator_columns(
 pub(super) fn repo_attention_start(nested: bool, entry: &RepoEntry, layout: &RowLayout) -> u16 {
     let (nested, label) = row_label_with_nested(nested, entry);
     let decoration = if nested {
-        NESTED_CONNECTOR.chars().count() + NESTED_BADGE.chars().count()
+        NESTED_CONNECTOR.chars().count()
     } else {
         0
     };
     let name = middle_ellipsize(label, (layout.name_col as usize).saturating_sub(decoration));
     let connector = if nested { NESTED_CONNECTOR } else { "" };
-    let badge = if nested { NESTED_BADGE } else { "" };
     let mut x = 2 + decoration as u16 + name.chars().count() as u16;
-    let mut visible = 2
-        + Span::raw(connector).width()
-        + Span::raw(name.as_str()).width()
-        + Span::raw(badge).width();
+    let mut visible = 2 + Span::raw(connector).width() + Span::raw(name.as_str()).width();
     if let Some(status) = &entry.status
         && layout.branch_col > 0
     {

@@ -223,8 +223,7 @@ pub(super) fn row_layout_with_nested(
     submodule_counts: &std::collections::HashMap<PathBuf, usize>,
 ) -> RowLayout {
     let mut l = RowLayout::default();
-    let nested_dressing =
-        (super::NESTED_CONNECTOR.chars().count() + super::NESTED_BADGE.chars().count()) as u16;
+    let nested_dressing = super::NESTED_CONNECTOR.chars().count() as u16;
     let widest_name = repos
         .iter()
         .enumerate()

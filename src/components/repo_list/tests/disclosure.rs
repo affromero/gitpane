@@ -101,7 +101,10 @@ fn sorting_interleaves_pinned_and_status_children_and_keeps_selection() {
         let rows = text_rows(list);
         for start in [2, 6] {
             for (row, name) in rows[start..start + 3].iter().zip(names) {
-                assert!(row.contains(&format!("{name} [sub]")), "{row}");
+                assert!(
+                    row.contains('└') && row.contains(name) && !row.contains("[sub]"),
+                    "{row}"
+                );
             }
         }
     };
@@ -143,13 +146,13 @@ fn pinned_and_status_submodules_share_a_clickable_disclosure() {
     assert!(
         !rows
             .iter()
-            .any(|row| row.contains("child [sub]") || row.contains("other [sub]"))
+            .any(|row| row.contains('└') && (row.contains("child") || row.contains("other")))
     );
     list.handle_mouse_event(click).unwrap();
     assert!(
         text_rows(&mut list)
             .iter()
-            .any(|row| row.contains("child [sub]"))
+            .any(|row| row.contains('└') && row.contains("child"))
     );
 }
 
@@ -200,7 +203,7 @@ fn pinned_submodules_remain_collapsed_after_repo_reordering() {
     assert!(
         !text_rows(&mut list)
             .iter()
-            .any(|row| row.contains("child [sub]"))
+            .any(|row| row.contains('└') && row.contains("child"))
     );
     let selected = list.selected_row_id();
     list.repos.reverse();
@@ -211,13 +214,13 @@ fn pinned_submodules_remain_collapsed_after_repo_reordering() {
     assert!(
         !text_rows(&mut list)
             .iter()
-            .any(|row| row.contains("child [sub]"))
+            .any(|row| row.contains('└') && row.contains("child"))
     );
     press_m(&mut list);
     assert!(
         text_rows(&mut list)
             .iter()
-            .any(|row| row.contains("child [sub]"))
+            .any(|row| row.contains('└') && row.contains("child"))
     );
 }
 
@@ -243,7 +246,7 @@ fn clicking_another_repos_disclosure_preserves_the_selected_repo() {
     assert!(
         !text_rows(&mut list)
             .iter()
-            .any(|row| row.contains("child [sub]"))
+            .any(|row| row.contains('└') && row.contains("child"))
     );
 }
 
@@ -266,7 +269,7 @@ fn disclosure_click_accounts_for_a_missing_root_warning() {
     assert!(
         !text_rows(&mut list)
             .iter()
-            .any(|row| row.contains("child [sub]"))
+            .any(|row| row.contains('└') && row.contains("child"))
     );
 }
 
@@ -297,7 +300,7 @@ fn temporary_worktree_absence_preserves_state_but_repo_removal_clears_it() {
     assert!(
         text_rows(&mut list)
             .iter()
-            .any(|row| row.contains("child [sub]"))
+            .any(|row| row.contains('└') && row.contains("child"))
     );
     assert!(
         text_rows(&mut list)
@@ -308,7 +311,11 @@ fn temporary_worktree_absence_preserves_state_but_repo_removal_clears_it() {
 
 #[test]
 fn clipped_submodule_disclosure_does_not_turn_the_name_into_a_toggle() {
-    let mut list = make_list(&["/repo", "/repo/long-child", "/repo/long-child/grandchild"]);
+    let mut list = make_list(&[
+        "/repo",
+        "/repo/界-long-child",
+        "/repo/界-long-child/grandchild",
+    ]);
     list.repos[1].gitlink = true;
     list.repos[2].gitlink = true;
     list.repos[1].status = Some(empty_status("feature/long-branch"));
@@ -341,7 +348,7 @@ fn clipped_submodule_disclosure_does_not_turn_the_name_into_a_toggle() {
     assert!(
         text_rows(&mut list)
             .iter()
-            .any(|row| row.contains("grandchild [sub]"))
+            .any(|row| row.contains("└ grandchild"))
     );
 }
 
@@ -368,6 +375,6 @@ fn clicking_disclosure_after_wide_characters_uses_terminal_columns() {
     assert!(
         !text_rows(&mut list)
             .iter()
-            .any(|row| row.contains("child [sub]"))
+            .any(|row| row.contains('└') && row.contains("child"))
     );
 }
