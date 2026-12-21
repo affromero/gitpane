@@ -89,13 +89,16 @@ fn submodule_rows_render_branch_sync_counts_unborn_and_live_indicator() {
 
     let (rows, buffer) = draw_rows(&mut list, 80, 10);
     let find_y = |needle: &str| rows.iter().position(|r| r.contains(needle)).unwrap() as u16;
-    let alpha_y = find_y("alpha [sub]");
-    let beta_y = find_y("beta [sub]");
-    let delta_y = find_y("delta [sub]");
-    let epsilon_y = find_y("epsilon [sub]");
-    let gamma_y = find_y("gamma [sub]");
-    let wt_sub_y = find_y("nested/sub [sub]");
+    let alpha_y = find_y("alpha");
+    let beta_y = find_y("beta");
+    let delta_y = find_y("delta");
+    let epsilon_y = find_y("epsilon");
+    let gamma_y = find_y("gamma");
+    let wt_sub_y = find_y("nested/sub");
 
+    for y in [alpha_y, beta_y, delta_y, epsilon_y, gamma_y, wt_sub_y] {
+        assert!(!rows[y as usize].contains("[sub]"), "{}", rows[y as usize]);
+    }
     assert!(
         rows[alpha_y as usize].contains("main")
             && rows[alpha_y as usize].contains("↓4")
@@ -104,7 +107,7 @@ fn submodule_rows_render_branch_sync_counts_unborn_and_live_indicator() {
         rows[alpha_y as usize]
     );
     assert!(
-        rows[beta_y as usize].contains("* beta [sub]")
+        rows[beta_y as usize].contains("* beta")
             && rows[beta_y as usize].contains("feat")
             && rows[beta_y as usize].contains("↑2")
             && rows[beta_y as usize].contains("↓1"),
@@ -247,7 +250,7 @@ fn narrow_panels_keep_submodule_path_visible_and_never_clip_sync_counts() {
         }
     }
 
-    // At 44 columns, both repo submodules fit path, badge, branch, and full sync counts.
+    // At 44 columns, both repo submodules fit path, branch, and full sync counts.
     let (rows, _) = draw_rows(&mut list, 44, 8);
     let ascii_row = rows
         .iter()
@@ -255,7 +258,7 @@ fn narrow_panels_keep_submodule_path_visible_and_never_clip_sync_counts() {
         .expect("↓16 clipped");
     assert!(
         ascii_row.contains("sony-pi-camera")
-            && ascii_row.contains("[sub]")
+            && !ascii_row.contains("[sub]")
             && ascii_row.contains("main"),
         "{ascii_row}"
     );
@@ -264,7 +267,7 @@ fn narrow_panels_keep_submodule_path_visible_and_never_clip_sync_counts() {
         .find(|r| r.contains("↑1 ↓2"))
         .expect("wide row sync clipped");
     assert!(
-        wide_row.contains('模') && wide_row.contains("[sub]") && wide_row.contains("feature"),
+        wide_row.contains('模') && !wide_row.contains("[sub]") && wide_row.contains("feature"),
         "{wide_row}"
     );
 }
@@ -283,9 +286,9 @@ fn combining_marks_are_measured_by_display_width_at_exact_boundary() {
     ));
     list.update_status(0, status);
 
-    // Inner width 22 = prefix(6) + path(5) + badge(6) + " main"(5): exact 5-cell
+    // Inner width 16 = prefix(6) + path(5) + " main"(5): exact 5-cell
     // path budget must keep both the decomposed word and branch intact without ellipsis.
-    let (rows, _) = draw_rows(&mut list, 24, 5);
+    let (rows, _) = draw_rows(&mut list, 18, 5);
     let exact_row = &rows[2];
     assert!(
         exact_row.contains("e\u{0301}cole")

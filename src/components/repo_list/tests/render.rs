@@ -64,7 +64,11 @@ fn submodule_worktree_is_indented_and_uses_the_worktree_palette() {
             .find(|&x| buffer[(x, y)].symbol() == character)
             .unwrap()
     };
-    assert!(row(2).contains("dep [sub]"), "{}", row(2));
+    assert!(
+        row(2).contains("└ dep") && !row(2).contains("[sub]"),
+        "{}",
+        row(2)
+    );
     assert!(
         row(3).contains("dep-branch")
             && row(3).contains("* ")
@@ -703,9 +707,9 @@ fn focus_mode_keeps_selected_repos_subrows_bright() {
 fn pinned_submodule_labels_as_nested_basename() {
     let tmp = tempfile::tempdir().unwrap();
     let parent = tmp.path().join("parent");
-    let sub = parent.join("modules").join("dep");
+    let sub = parent.join("modules").join("module");
     std::fs::create_dir_all(&sub).unwrap();
-    std::fs::write(sub.join(".git"), "gitdir: ../../.git/modules/dep\n").unwrap();
+    std::fs::write(sub.join(".git"), "gitdir: ../../.git/modules/module\n").unwrap();
     let list = make_list(&[&parent.display().to_string(), &sub.display().to_string()]);
 
     let (nested, label) = row_label(&list.repos, &list.repos[1]);
@@ -713,15 +717,15 @@ fn pinned_submodule_labels_as_nested_basename() {
         nested,
         "gitlink under a listed parent must nest without status"
     );
-    assert_eq!(label, "dep");
+    assert_eq!(label, "module");
     let (parent_nested, parent_label) = row_label(&list.repos, &list.repos[0]);
     assert!(!parent_nested);
     assert_eq!(parent_label, "parent");
 
-    // The name column budgets connector + basename + badge for the nested
-    // row: "\u{2514} " + "dep" + " [sub]" (11) outweighs "parent" (6).
+    // The name column budgets connector + basename for the nested
+    // row: "\u{2514} " + "module" (8) outweighs "parent" (6).
     let layout = row_layout(&list.repos, &[], 60, &hierarchy::child_counts(&list.repos));
-    assert_eq!(layout.name_col, 11);
+    assert_eq!(layout.name_col, 8);
 }
 
 /// A plain repo that merely lives inside another listed repo (real `.git`
@@ -823,9 +827,9 @@ fn renders_submodules_beneath_their_own_checkout() {
         .unwrap();
     let buffer = terminal.backend().buffer();
     let line = |y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>();
-    assert!(line(2).contains("main-child [sub]"));
+    assert!(line(2).contains("main-child") && !line(2).contains("[sub]"));
     assert!(line(3).contains("feature"));
-    assert!(line(4).contains("* worktree-child [sub]"));
+    assert!(line(4).contains("* worktree-child") && !line(4).contains("[sub]"));
     let main = line(2).chars().position(|ch| ch == '└').unwrap();
     let linked = line(3).chars().position(|ch| ch == '⎇').unwrap();
     let linked_child = line(4).chars().position(|ch| ch == '└').unwrap();
