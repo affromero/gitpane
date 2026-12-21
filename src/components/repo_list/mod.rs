@@ -190,9 +190,6 @@ pub(crate) struct RepoList {
 /// to the basename rather than rendering a nameless row.
 /// Connector drawn before a nested submodule's name in the repo list.
 pub(crate) const NESTED_CONNECTOR: &str = "\u{2514} ";
-/// Badge drawn after a nested submodule's name, echoing the Changes pane's
-/// `[sub: ...]` tag so the row reads as a submodule, not a worktree.
-pub(crate) const NESTED_BADGE: &str = " [sub]";
 
 /// The listed entry `entry` belongs under: `entry` is a gitlink checkout (a
 /// submodule or linked worktree, per its cached `.git`-pointer probe) whose
