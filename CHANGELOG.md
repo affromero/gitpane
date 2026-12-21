@@ -2,6 +2,25 @@
 
 All notable changes to gitpane are documented here.
 
+## [0.24.0] - 2026-12-21
+
+### Added
+- Bring live Activity and Tasks to the VS Code Explorer (`activity_snapshot`, `activity_goto`, live agent progress/tail expansion, task filtering, and `Start`/`Resume` worktree actions). ([#397](https://github.com/affromero/gitpane/pull/397), closes [#394](https://github.com/affromero/gitpane/issues/394))
+- Split the TUI `Activity & Tasks` panel into independently scrollable stacked Activity and Tasks panes with horizontal card delimiters and enriched task detail (wrapped full title, authorship, timestamps, linked worktree, and empty-description fallback). ([#378](https://github.com/affromero/gitpane/pull/378), [#373](https://github.com/affromero/gitpane/pull/373), [#385](https://github.com/affromero/gitpane/pull/385), closes [#377](https://github.com/affromero/gitpane/issues/377), [#371](https://github.com/affromero/gitpane/issues/371), [#383](https://github.com/affromero/gitpane/issues/383))
+- Add horizontal scrolling across TUI Changes, Activity, Tasks, and GitHub issues/PRs panels (`h`/`l`, `Left`/`Right`, trackpad `ScrollLeft`/`ScrollRight`, `Shift+Scroll`, and clickable bottom-border `‹`/`›` arrows), and across all VS Code Explorer panels (Changes, Repositories, Activity, Tasks, Commit Graph, and Commit Files) without outer webview overflow. ([#385](https://github.com/affromero/gitpane/pull/385), [#396](https://github.com/affromero/gitpane/pull/396), [#399](https://github.com/affromero/gitpane/pull/399), closes [#383](https://github.com/affromero/gitpane/issues/383), [#395](https://github.com/affromero/gitpane/issues/395), [#398](https://github.com/affromero/gitpane/issues/398))
+- Stream live Rex focus and directory events (`rex events`) for instant focus/cd updates, auto-follow the focused Rex pane's repository, worktree, and live activity, and scroll Activity strictly within its viewport. ([#368](https://github.com/affromero/gitpane/pull/368), [#366](https://github.com/affromero/gitpane/pull/366), closes [#367](https://github.com/affromero/gitpane/issues/367), [#365](https://github.com/affromero/gitpane/issues/365))
+- Enable opt-out OSC 7501 emission by default and add Leaf/RexStage preview and stage right-click actions for changed files. ([#362](https://github.com/affromero/gitpane/pull/362), closes [#361](https://github.com/affromero/gitpane/issues/361))
+- Append the short Git commit hash to local development build versions (`0.24.0+<sha>`) and accept local commit metadata suffixes in the VS Code backend version check. ([#364](https://github.com/affromero/gitpane/pull/364), closes [#363](https://github.com/affromero/gitpane/issues/363))
+
+### Fixed
+- Stabilize the TUI Activity & Tasks split layout on cache hits and empty task stores, and auto-refresh local Beads/Markdown tasks when `.beads/last-touched` or `TASKS.md` changes. ([#389](https://github.com/affromero/gitpane/pull/389), closes [#388](https://github.com/affromero/gitpane/issues/388))
+- Keep live Rex panes visible when a sibling session closes and preserve thin panel borders during horizontal dashboard refreshes. ([#384](https://github.com/affromero/gitpane/pull/384), closes [#381](https://github.com/affromero/gitpane/issues/381), [#382](https://github.com/affromero/gitpane/issues/382))
+- Ignore collapsed untracked directories containing only ignored files and empty subdirectories instead of reporting false dirty entries. ([#387](https://github.com/affromero/gitpane/pull/387), closes [#386](https://github.com/affromero/gitpane/issues/386))
+- Remove the redundant `[sub]` badge from purple submodule rows in the repository list (reclaiming 6 columns and showing `Git submodule` on tree-connector hover), deduplicate dirty-submodule glyphs on worktree rows, and use blue for stash badges. ([#393](https://github.com/affromero/gitpane/pull/393), [#374](https://github.com/affromero/gitpane/pull/374), closes [#391](https://github.com/affromero/gitpane/issues/391), [#372](https://github.com/affromero/gitpane/issues/372))
+
+### Documentation
+- Break `README.md` into focused guides under `docs/`, refresh standalone, Rex, and split Activity/Tasks demo GIFs, and clarify optional PR review preferences. ([#370](https://github.com/affromero/gitpane/pull/370), [#376](https://github.com/affromero/gitpane/pull/376), [#379](https://github.com/affromero/gitpane/pull/379), [#380](https://github.com/affromero/gitpane/pull/380), [#392](https://github.com/affromero/gitpane/pull/392), closes [#369](https://github.com/affromero/gitpane/issues/369), [#375](https://github.com/affromero/gitpane/issues/375), [#390](https://github.com/affromero/gitpane/issues/390))
+
 ## [0.23.0] - 2026-12-18
 
 ### Added
