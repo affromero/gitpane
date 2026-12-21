@@ -458,6 +458,7 @@ impl App {
                 lines.push(Line::from(""));
                 lines.push(section("Changes"));
                 lines.push(Line::from(vec![key("j / k"), desc("Move up / down")]));
+                lines.push(Line::from(vec![key("h / l"), desc("Scroll left / right")]));
                 lines.push(Line::from(vec![key("Enter"), desc("Open diff view")]));
                 lines.push(Line::from(vec![key("Esc / h"), desc("Close diff view")]));
                 lines.push(Line::from(vec![key("c"), desc("Commit")]));
@@ -501,6 +502,7 @@ impl App {
                 lines.push(Line::from(""));
                 lines.push(section("Tasks"));
                 lines.push(Line::from(vec![key("j / k"), desc("Move / scroll")]));
+                lines.push(Line::from(vec![key("h / l"), desc("Scroll left / right")]));
                 lines.push(Line::from(vec![key("Enter"), desc("Toggle task detail")]));
                 lines.push(Line::from(vec![
                     key("w"),

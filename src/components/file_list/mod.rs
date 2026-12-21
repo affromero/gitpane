@@ -1,8 +1,8 @@
 use color_eyre::Result;
-use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::{Constraint, Direction, Layout, Position, Rect},
     widgets::ListState,
 };
 use std::sync::Arc;
@@ -79,6 +79,10 @@ pub(crate) struct FileList {
     /// Path strings mirroring `files`, kept in sync so the filter can rebuild
     /// without re-allocating every keypress.
     path_strings: Vec<String>,
+    h_scroll: u16,
+    max_h_scroll: u16,
+    left_arrow: Option<Rect>,
+    right_arrow: Option<Rect>,
 }
 
 impl FileList {
@@ -108,6 +112,10 @@ impl FileList {
             filter: ListFilter::default(),
             searching: false,
             path_strings: Vec::new(),
+            h_scroll: 0,
+            max_h_scroll: 0,
+            left_arrow: None,
+            right_arrow: None,
         }
     }
 
@@ -130,6 +138,7 @@ impl FileList {
         if !is_same_source {
             self.searching = false;
             self.filter.clear();
+            self.clear_h_scroll();
         }
 
         self.files = files;
@@ -189,6 +198,7 @@ impl FileList {
         self.path_strings.clear();
         self.filter.clear();
         self.searching = false;
+        self.clear_h_scroll();
         self.state.select(None);
         self.content_state = ContentState::Loading;
         self.reset_diff();
@@ -258,6 +268,7 @@ impl FileList {
         self.path_strings.clear();
         self.filter.clear();
         self.searching = false;
+        self.clear_h_scroll();
         self.state.select(None);
         self.content_state = ContentState::Error(message);
         self.reset_diff();
@@ -606,10 +617,12 @@ impl FileList {
     /// before arming a panel-border drag: the indicator runs alongside the panel
     /// seam, and losing the grab to the seam would resize panels instead of
     /// scrolling the diff.
-    pub(crate) fn is_on_scroll_indicator(&mut self, pos: ratatui::layout::Position) -> bool {
-        self.diff_scroll_layout()
-            .and_then(|layout| scroll_pane::scrub_offset(layout, pos))
-            .is_some()
+    pub(crate) fn is_on_scroll_indicator(&mut self, pos: Position) -> bool {
+        self.hit_test_h_arrow(pos).is_some()
+            || self
+                .diff_scroll_layout()
+                .and_then(|layout| scroll_pane::scrub_offset(layout, pos))
+                .is_some()
     }
 
     /// The rendered text pane under the pointer, excluding borders and its bar.
@@ -711,6 +724,14 @@ impl Component for FileList {
                 self.select_prev();
                 Ok(None)
             }
+            KeyCode::Char('h') | KeyCode::Left => {
+                let changed = self.scroll_left(render::H_SCROLL_STEP);
+                Ok(changed.then_some(Action::Render))
+            }
+            KeyCode::Char('l') | KeyCode::Right => {
+                let changed = self.scroll_right(render::H_SCROLL_STEP);
+                Ok(changed.then_some(Action::Render))
+            }
             KeyCode::Enter => Ok(self.try_show_diff()),
             KeyCode::Esc if self.is_stash() => Ok(Some(Action::ExitStashView)),
             _ => Ok(None),
@@ -720,8 +741,18 @@ impl Component for FileList {
     fn handle_mouse_event(&mut self, mouse: MouseEvent) -> Result<Option<Action>> {
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                let pos = ratatui::layout::Position::new(mouse.column, mouse.row);
+                let pos = Position::new(mouse.column, mouse.row);
                 self.dragging_scrollbar = None;
+
+                if let Some(arrow) = self.hit_test_h_arrow(pos) {
+                    let changed = match arrow {
+                        render::HScrollArrow::Left => self.scroll_left(render::H_SCROLL_ARROW_STEP),
+                        render::HScrollArrow::Right => {
+                            self.scroll_right(render::H_SCROLL_ARROW_STEP)
+                        }
+                    };
+                    return Ok(changed.then_some(Action::Render));
+                }
 
                 // The diff's scroll indicator belongs to the diff pane, not to its
                 // rows: clicking it jumps there, and the grab scrubs until release.
@@ -815,29 +846,49 @@ impl Component for FileList {
                 self.dragging_scrollbar = None;
                 Ok(None)
             }
+            MouseEventKind::ScrollLeft => {
+                let pos = Position::new(mouse.column, mouse.row);
+                if self.viewing_diff() && self.diff_area.contains(pos) {
+                    return Ok(None);
+                }
+                let changed = self.scroll_left(render::H_SCROLL_STEP);
+                Ok(changed.then_some(Action::Render))
+            }
+            MouseEventKind::ScrollRight => {
+                let pos = Position::new(mouse.column, mouse.row);
+                if self.viewing_diff() && self.diff_area.contains(pos) {
+                    return Ok(None);
+                }
+                let changed = self.scroll_right(render::H_SCROLL_STEP);
+                Ok(changed.then_some(Action::Render))
+            }
             MouseEventKind::ScrollUp => {
-                if self.viewing_diff() {
-                    let pos = ratatui::layout::Position::new(mouse.column, mouse.row);
-                    if self.diff_area.contains(pos) {
-                        let next = self.diff_scroll.saturating_sub(1);
-                        self.diff_scroll = self.clamp_diff_scroll(next);
-                    } else {
-                        self.select_prev();
+                let pos = Position::new(mouse.column, mouse.row);
+                if self.viewing_diff() && self.diff_area.contains(pos) {
+                    if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+                        return Ok(None);
                     }
+                    let next = self.diff_scroll.saturating_sub(1);
+                    self.diff_scroll = self.clamp_diff_scroll(next);
+                } else if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+                    let changed = self.scroll_left(render::H_SCROLL_STEP);
+                    return Ok(changed.then_some(Action::Render));
                 } else {
                     self.select_prev();
                 }
                 Ok(None)
             }
             MouseEventKind::ScrollDown => {
-                if self.viewing_diff() {
-                    let pos = ratatui::layout::Position::new(mouse.column, mouse.row);
-                    if self.diff_area.contains(pos) {
-                        let next = self.diff_scroll.saturating_add(1);
-                        self.diff_scroll = self.clamp_diff_scroll(next);
-                    } else {
-                        self.select_next();
+                let pos = Position::new(mouse.column, mouse.row);
+                if self.viewing_diff() && self.diff_area.contains(pos) {
+                    if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+                        return Ok(None);
                     }
+                    let next = self.diff_scroll.saturating_add(1);
+                    self.diff_scroll = self.clamp_diff_scroll(next);
+                } else if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+                    let changed = self.scroll_right(render::H_SCROLL_STEP);
+                    return Ok(changed.then_some(Action::Render));
                 } else {
                     self.select_next();
                 }
@@ -879,3 +930,5 @@ impl Component for FileList {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_hscroll;

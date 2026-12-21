@@ -128,6 +128,14 @@ fn keyboard_navigation_filter_and_detail_lifecycle() {
             priority: Some(2),
             issue_type: Some("task".into()),
             assignee: Some("andres".into()),
+            created_by: None,
+            owner: None,
+            created_at: String::new(),
+            started_at: String::new(),
+            updated_at: String::new(),
+            closed_at: String::new(),
+            external_ref: None,
+            parent: None,
             labels: vec!["tui".into()],
             description: "Connect parser to rows.".into(),
             design: String::new(),
@@ -154,12 +162,13 @@ fn keyboard_navigation_filter_and_detail_lifecycle() {
         .draw(|frame| panel.draw(frame, frame.area()).unwrap())
         .unwrap();
     let rendered = buffer_text(&terminal);
+    assert!(rendered.contains("Wire parser into UI"), "{rendered}");
     assert!(rendered.contains("Depends on"), "{rendered}");
     assert!(rendered.contains("Connect parser to rows."), "{rendered}");
-    assert!(rendered.contains("9/11"), "{rendered}");
+    assert!(rendered.contains("9/14"), "{rendered}");
 
     // Scrolling down inside the detail pane reveals the comment section.
-    for _ in 0..3 {
+    for _ in 0..5 {
         panel
             .handle_key_event(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE))
             .unwrap();

@@ -1,9 +1,17 @@
 use std::collections::HashSet;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::tasks::{TaskComment, TaskDetail, TaskItem, TaskReadiness, TaskRelation};
+
+fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 #[derive(Deserialize)]
 struct RawListDependency {
@@ -74,9 +82,9 @@ struct RawComment {
 #[derive(Deserialize)]
 struct RawDetail {
     id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     status: String,
     #[serde(default)]
     priority: Option<i32>,
@@ -85,22 +93,38 @@ struct RawDetail {
     #[serde(default)]
     assignee: Option<String>,
     #[serde(default)]
+    created_by: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    created_at: String,
+    #[serde(default, deserialize_with = "null_default")]
+    started_at: String,
+    #[serde(default, deserialize_with = "null_default")]
+    updated_at: String,
+    #[serde(default, deserialize_with = "null_default")]
+    closed_at: String,
+    #[serde(default)]
+    external_ref: Option<String>,
+    #[serde(default)]
+    parent: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
     labels: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     design: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     acceptance_criteria: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     notes: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     close_reason: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     dependencies: Vec<RawRelation>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     dependents: Vec<RawRelation>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     comments: Vec<RawComment>,
 }
 
@@ -243,6 +267,14 @@ pub(super) fn parse_detail(bytes: &[u8]) -> Result<TaskDetail, String> {
         priority: raw.priority,
         issue_type: non_empty(raw.issue_type),
         assignee: non_empty(raw.assignee),
+        created_by: non_empty(raw.created_by),
+        owner: non_empty(raw.owner),
+        created_at: short_date(&raw.created_at),
+        started_at: short_date(&raw.started_at),
+        updated_at: short_date(&raw.updated_at),
+        closed_at: short_date(&raw.closed_at),
+        external_ref: non_empty(raw.external_ref),
+        parent: non_empty(raw.parent),
         labels: raw.labels,
         description: raw.description,
         design: raw.design,

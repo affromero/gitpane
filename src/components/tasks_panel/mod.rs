@@ -3,14 +3,16 @@ mod detail;
 mod render;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_scroll_detail;
 
 use color_eyre::Result;
-use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Position, Rect},
 };
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::action::{Action, TasksAction};
@@ -31,20 +33,41 @@ enum PanelStatus {
     Error(String),
 }
 
+const H_SCROLL_STEP: u16 = 4;
+const H_SCROLL_ARROW_STEP: u16 = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HScrollArrow {
+    Left,
+    Right,
+}
+
 #[derive(Default)]
 struct ListViewport {
     area: Rect,
     scroll: usize,
     max_scroll: usize,
+    h_scroll: u16,
+    max_h_scroll: u16,
+    left_arrow: Option<Rect>,
+    right_arrow: Option<Rect>,
     manual_viewport: bool,
     visible_row_owners: Vec<Option<PanelEntry>>,
 }
 
 impl ListViewport {
     fn reset(&mut self) {
-        self.area = Rect::default();
+        self.clear_scroll_state(Rect::default());
+    }
+
+    fn clear_scroll_state(&mut self, area: Rect) {
+        self.area = area;
         self.scroll = 0;
         self.max_scroll = 0;
+        self.h_scroll = 0;
+        self.max_h_scroll = 0;
+        self.left_arrow = None;
+        self.right_arrow = None;
         self.manual_viewport = false;
         self.visible_row_owners.clear();
     }
@@ -69,6 +92,36 @@ impl ListViewport {
         } else {
             false
         }
+    }
+
+    fn scroll_left(&mut self, cols: u16) -> bool {
+        let next = self.h_scroll.saturating_sub(cols);
+        if next != self.h_scroll {
+            self.h_scroll = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn scroll_right(&mut self, cols: u16) -> bool {
+        let next = self.h_scroll.saturating_add(cols).min(self.max_h_scroll);
+        if next != self.h_scroll {
+            self.h_scroll = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn hit_test_h_arrow(&self, pos: Position) -> Option<HScrollArrow> {
+        if self.left_arrow.is_some_and(|rect| rect.contains(pos)) {
+            return Some(HScrollArrow::Left);
+        }
+        if self.right_arrow.is_some_and(|rect| rect.contains(pos)) {
+            return Some(HScrollArrow::Right);
+        }
+        None
     }
 
     fn hit_test(&self, pos: Position) -> Option<PanelEntry> {
@@ -100,7 +153,7 @@ pub(crate) struct TasksPanel {
     repo_name: String,
     repo_id: Option<RepoId>,
     filter_label: String,
-    linked_task_ids: HashSet<String>,
+    linked_worktrees: HashMap<String, String>,
     show_github_switch_hint: bool,
     status: PanelStatus,
     pub focused: bool,
@@ -133,7 +186,7 @@ impl TasksPanel {
             repo_name: String::new(),
             repo_id: None,
             filter_label: "active".to_owned(),
-            linked_task_ids: HashSet::new(),
+            linked_worktrees: HashMap::new(),
             show_github_switch_hint: false,
             status: PanelStatus::NoStore,
             focused: false,
@@ -162,8 +215,30 @@ impl TasksPanel {
         self.show_github_switch_hint = show;
     }
 
-    pub(crate) fn set_linked_task_ids(&mut self, ids: HashSet<String>) {
-        self.linked_task_ids = ids;
+    pub(crate) fn set_linked_worktrees(&mut self, worktrees: HashMap<String, String>) {
+        let prev_branch = self.detail.as_ref().and_then(|d| {
+            self.linked_worktrees
+                .get(&d.id.to_ascii_lowercase())
+                .cloned()
+        });
+        self.linked_worktrees = worktrees;
+        if let Some(detail) = self.detail.as_ref() {
+            let next_branch = self
+                .linked_worktrees
+                .get(&detail.id.to_ascii_lowercase())
+                .map(String::as_str);
+            if prev_branch.as_deref() != next_branch {
+                self.detail_text = Some(format_detail(detail, next_branch));
+                self.detail_rows = None;
+                self.detail_generation = self.detail_generation.wrapping_add(1);
+            }
+        }
+    }
+
+    fn linked_branch_for(&self, id: &str) -> Option<&str> {
+        self.linked_worktrees
+            .get(&id.to_ascii_lowercase())
+            .map(String::as_str)
     }
 
     pub(crate) fn set_live_activities(
@@ -237,6 +312,7 @@ impl TasksPanel {
         self.filter_label = filter_label.to_owned();
         if repo_changed {
             self.activities.clear();
+            self.linked_worktrees.clear();
             self.last_focused_activity_handle = None;
             self.activity_view.reset();
         }
@@ -409,7 +485,8 @@ impl TasksPanel {
         self.activity_detail_handle = None;
         match result {
             Ok(detail) => {
-                self.detail_text = Some(format_detail(&detail));
+                let linked_branch = self.linked_branch_for(&detail.id);
+                self.detail_text = Some(format_detail(&detail, linked_branch));
                 self.detail_rows = None;
                 self.detail = Some(detail);
                 self.detail_error = None;
@@ -440,7 +517,12 @@ impl TasksPanel {
         None
     }
 
-    pub(crate) fn is_on_scroll_indicator(&mut self, position: Position) -> bool {
+    fn is_on_h_scroll_arrow(&self, position: Position) -> bool {
+        self.activity_view.hit_test_h_arrow(position).is_some()
+            || self.tasks_view.hit_test_h_arrow(position).is_some()
+    }
+
+    fn is_on_detail_scrollbar(&mut self, position: Position) -> bool {
         if !self.has_detail() || !self.detail_area.contains(position) {
             return false;
         }
@@ -453,6 +535,35 @@ impl TasksPanel {
         };
         let layout = scroll_pane::pane_scroll_layout(inner, rows, self.detail_scroll);
         layout.bar.is_some_and(|bar| bar.contains(position))
+    }
+
+    pub(crate) fn is_on_scroll_indicator(&mut self, position: Position) -> bool {
+        self.is_on_h_scroll_arrow(position) || self.is_on_detail_scrollbar(position)
+    }
+
+    fn active_list_viewport_mut(&mut self) -> &mut ListViewport {
+        if self.tasks_view.area.width > 0
+            && matches!(self.selected_entry, Some(PanelEntry::Task(_)))
+        {
+            &mut self.tasks_view
+        } else {
+            &mut self.activity_view
+        }
+    }
+
+    fn horizontal_scroll_at(&mut self, pos: Position, right: bool, cols: u16) -> bool {
+        let view = if self.activity_view.area.contains(pos) {
+            &mut self.activity_view
+        } else if self.tasks_view.area.contains(pos) {
+            &mut self.tasks_view
+        } else {
+            return false;
+        };
+        if right {
+            view.scroll_right(cols)
+        } else {
+            view.scroll_left(cols)
+        }
     }
 
     fn request_selected_detail(&mut self) -> Option<Action> {
@@ -596,6 +707,14 @@ impl Component for TasksPanel {
                 }
                 Ok(Some(Action::Render))
             }
+            KeyCode::Char('h') | KeyCode::Left => {
+                let changed = self.active_list_viewport_mut().scroll_left(H_SCROLL_STEP);
+                Ok(changed.then_some(Action::Render))
+            }
+            KeyCode::Char('l') | KeyCode::Right => {
+                let changed = self.active_list_viewport_mut().scroll_right(H_SCROLL_STEP);
+                Ok(changed.then_some(Action::Render))
+            }
             KeyCode::Enter => Ok(self.request_selected_detail()),
             KeyCode::Esc | KeyCode::Char('q') if self.has_detail() => {
                 self.close_detail();
@@ -625,7 +744,21 @@ impl Component for TasksPanel {
         let pos = Position::new(mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if self.has_detail() && self.is_on_scroll_indicator(pos) {
+                if let Some(arrow) = self.activity_view.hit_test_h_arrow(pos) {
+                    let changed = match arrow {
+                        HScrollArrow::Left => self.activity_view.scroll_left(H_SCROLL_ARROW_STEP),
+                        HScrollArrow::Right => self.activity_view.scroll_right(H_SCROLL_ARROW_STEP),
+                    };
+                    return Ok(changed.then_some(Action::Render));
+                }
+                if let Some(arrow) = self.tasks_view.hit_test_h_arrow(pos) {
+                    let changed = match arrow {
+                        HScrollArrow::Left => self.tasks_view.scroll_left(H_SCROLL_ARROW_STEP),
+                        HScrollArrow::Right => self.tasks_view.scroll_right(H_SCROLL_ARROW_STEP),
+                    };
+                    return Ok(changed.then_some(Action::Render));
+                }
+                if self.has_detail() && self.is_on_detail_scrollbar(pos) {
                     self.dragging_detail_bar = true;
                     if self.scrub_detail_bar(mouse.row) {
                         return Ok(Some(Action::Render));
@@ -635,17 +768,23 @@ impl Component for TasksPanel {
                 if let Some(entry) = self.activity_view.hit_test(pos) {
                     self.activity_view.manual_viewport = false;
                     if self.selected_entry == Some(entry) {
-                        return Ok(self.request_selected_detail());
+                        return Ok(self.request_selected_detail().or(Some(Action::Render)));
                     }
                     self.selected_entry = Some(entry);
+                    if self.has_detail() {
+                        return Ok(self.request_selected_detail().or(Some(Action::Render)));
+                    }
                     return Ok(Some(Action::Render));
                 }
                 if let Some(entry) = self.tasks_view.hit_test(pos) {
                     self.tasks_view.manual_viewport = false;
                     if self.selected_entry == Some(entry) {
-                        return Ok(self.request_selected_detail());
+                        return Ok(self.request_selected_detail().or(Some(Action::Render)));
                     }
                     self.selected_entry = Some(entry);
+                    if self.has_detail() {
+                        return Ok(self.request_selected_detail().or(Some(Action::Render)));
+                    }
                     return Ok(Some(Action::Render));
                 }
                 Ok(None)
@@ -660,9 +799,23 @@ impl Component for TasksPanel {
                 self.dragging_detail_bar = false;
                 Ok(None)
             }
+            MouseEventKind::ScrollLeft => {
+                let changed = self.horizontal_scroll_at(pos, false, H_SCROLL_STEP);
+                Ok(changed.then_some(Action::Render))
+            }
+            MouseEventKind::ScrollRight => {
+                let changed = self.horizontal_scroll_at(pos, true, H_SCROLL_STEP);
+                Ok(changed.then_some(Action::Render))
+            }
             MouseEventKind::ScrollUp => {
                 if self.has_detail() && self.detail_area.contains(pos) {
+                    if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+                        return Ok(None);
+                    }
                     self.detail_scroll = self.detail_scroll.saturating_sub(3);
+                } else if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+                    let changed = self.horizontal_scroll_at(pos, false, H_SCROLL_STEP);
+                    return Ok(changed.then_some(Action::Render));
                 } else if self.activity_view.area.contains(pos) {
                     self.activity_view.scroll_up();
                 } else if self.tasks_view.area.contains(pos) {
@@ -672,7 +825,13 @@ impl Component for TasksPanel {
             }
             MouseEventKind::ScrollDown => {
                 if self.has_detail() && self.detail_area.contains(pos) {
+                    if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+                        return Ok(None);
+                    }
                     self.detail_scroll = self.detail_scroll.saturating_add(3);
+                } else if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+                    let changed = self.horizontal_scroll_at(pos, true, H_SCROLL_STEP);
+                    return Ok(changed.then_some(Action::Render));
                 } else if self.activity_view.area.contains(pos) {
                     self.activity_view.scroll_down();
                 } else if self.tasks_view.area.contains(pos) {

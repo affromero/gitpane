@@ -15,7 +15,8 @@ use crate::tasks::{
 
 const LIST_LIMIT: &str = "100";
 const LIST_FIELDS: &str = "number,title,state,assignees,labels,updatedAt,comments";
-const DETAIL_FIELDS: &str = "number,title,state,body,assignees,labels,updatedAt,comments";
+const DETAIL_FIELDS: &str =
+    "number,title,state,body,author,assignees,labels,createdAt,updatedAt,closedAt,url,comments";
 
 /// Built-in GitHub Issues (`gh`) task provider.
 #[derive(Clone, Debug)]
@@ -211,11 +212,19 @@ struct RawIssue {
     #[serde(default)]
     body: String,
     #[serde(default)]
+    author: Option<RawLogin>,
+    #[serde(default)]
     assignees: Vec<RawLogin>,
     #[serde(default)]
     labels: Vec<RawLabel>,
+    #[serde(default, rename = "createdAt")]
+    created_at: Option<String>,
     #[serde(default, rename = "updatedAt")]
     updated_at: String,
+    #[serde(default, rename = "closedAt")]
+    closed_at: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
     #[serde(default)]
     comments: Vec<RawComment>,
 }
@@ -246,6 +255,14 @@ fn parse_issue_detail(bytes: &[u8]) -> Result<TaskDetail, String> {
             created_at: short_date(&c.created_at),
         })
         .collect();
+    let created_by = raw.author.map(|a| a.login).filter(|s| !s.trim().is_empty());
+    let created_at = raw
+        .created_at
+        .as_deref()
+        .map(short_date)
+        .unwrap_or_default();
+    let closed_at = raw.closed_at.as_deref().map(short_date).unwrap_or_default();
+    let external_ref = raw.url.filter(|s| !s.trim().is_empty());
     Ok(TaskDetail {
         id: item.id,
         title: item.title,
@@ -254,6 +271,14 @@ fn parse_issue_detail(bytes: &[u8]) -> Result<TaskDetail, String> {
         priority: item.priority,
         issue_type: item.issue_type,
         assignee: item.assignee,
+        created_by,
+        owner: None,
+        created_at,
+        started_at: String::new(),
+        updated_at: item.updated_at,
+        closed_at,
+        external_ref,
+        parent: None,
         labels,
         description: raw.body,
         design: String::new(),
@@ -448,7 +473,7 @@ case "$2" in
     exit 0
     ;;
   view)
-    printf '{"number":7,"title":"Ship task bed","state":"OPEN","body":"Full issue body","assignees":[{"login":"me"}],"labels":[{"name":"P1"}],"updatedAt":"2026-12-17T00:00:00Z","comments":[]}'
+    printf '{"number":7,"title":"Ship task bed","state":"OPEN","body":"Full issue body","author":{"login":"octocat"},"assignees":[{"login":"me"}],"labels":[{"name":"P1"}],"createdAt":"2026-12-15T00:00:00Z","updatedAt":"2026-12-17T00:00:00Z","closedAt":null,"url":"https://github.com/affromero/gitpane/issues/7","comments":[]}'
     ;;
   *)
     echo "unexpected args: $@" >&2
@@ -470,6 +495,14 @@ esac
 
         let detail = provider.detail(&repo_dir, "#7").unwrap();
         assert_eq!(detail.description, "Full issue body");
+        assert_eq!(detail.created_by.as_deref(), Some("octocat"));
+        assert_eq!(detail.created_at, "2026-12-15");
+        assert_eq!(detail.updated_at, "2026-12-17");
+        assert_eq!(detail.closed_at, "");
+        assert_eq!(
+            detail.external_ref.as_deref(),
+            Some("https://github.com/affromero/gitpane/issues/7")
+        );
 
         let claimed = provider.claim(&repo_dir, "#7").unwrap();
         assert_eq!(claimed.id, "#7");

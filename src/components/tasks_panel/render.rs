@@ -56,7 +56,10 @@ impl TasksPanel {
         };
         spans.push(Span::styled(item.title.clone(), title_style));
 
-        if self.linked_task_ids.contains(&item.id.to_ascii_lowercase()) {
+        if self
+            .linked_worktrees
+            .contains_key(&item.id.to_ascii_lowercase())
+        {
             spans.push(Span::styled(
                 " \u{2387}",
                 Style::default().fg(r.worktree_count),
@@ -171,25 +174,32 @@ impl TasksPanel {
         let card_divider_style = Style::default()
             .fg(f.border_unfocused)
             .add_modifier(Modifier::DIM);
+        let cards: Vec<Vec<RenderedRow>> = self
+            .activities
+            .iter()
+            .enumerate()
+            .map(|(idx, act)| render_activity_rows(idx, act, max_width, compact_now, &self.theme))
+            .collect();
+        let divider_width = cards
+            .iter()
+            .flatten()
+            .map(|row| row.line.width())
+            .max()
+            .unwrap_or(0)
+            .max(max_width);
         let mut rows: Vec<RenderedRow> = Vec::new();
-        for (idx, act) in self.activities.iter().enumerate() {
+        for (idx, card_rows) in cards.into_iter().enumerate() {
             if idx > 0 {
                 rows.push(RenderedRow {
                     line: Line::from(Span::styled(
-                        "\u{2500}".repeat(max_width),
+                        "\u{2500}".repeat(divider_width),
                         card_divider_style,
                     )),
                     owner: None,
                     is_header: false,
                 });
             }
-            rows.extend(render_activity_rows(
-                idx,
-                act,
-                max_width,
-                compact_now,
-                &self.theme,
-            ));
+            rows.extend(card_rows);
         }
         rows
     }
@@ -245,6 +255,7 @@ impl TasksPanel {
             dim_other_activities: self.activities.len() > 1
                 && matches!(self.selected_entry, Some(PanelEntry::Activity(_))),
             selection_bg: self.theme.file_list.selection_bg,
+            arrow_fg: self.theme.file_list.border_focused,
         };
         render_rows_into_viewport(frame, area, block, &rows, style, &mut self.activity_view);
     }
@@ -265,11 +276,7 @@ impl TasksPanel {
             .border_style(Style::default().fg(border_color));
 
         if self.items.is_empty() {
-            self.tasks_view.area = area;
-            self.tasks_view.scroll = 0;
-            self.tasks_view.max_scroll = 0;
-            self.tasks_view.manual_viewport = false;
-            self.tasks_view.visible_row_owners.clear();
+            self.tasks_view.clear_scroll_state(area);
             let msg = match &self.status {
                 PanelStatus::Loading => "Loading\u{2026}",
                 PanelStatus::NoStore => "No task store (.beads/ or TASKS.md)",
@@ -288,6 +295,7 @@ impl TasksPanel {
             selected_entry: self.selected_entry,
             dim_other_activities: false,
             selection_bg: self.theme.file_list.selection_bg,
+            arrow_fg: self.theme.file_list.border_focused,
         };
         render_rows_into_viewport(frame, area, block, &rows, style, &mut self.tasks_view);
     }
@@ -305,11 +313,7 @@ impl TasksPanel {
             .border_style(Style::default().fg(border_color));
 
         if self.activities.is_empty() && self.items.is_empty() {
-            self.activity_view.area = area;
-            self.activity_view.scroll = 0;
-            self.activity_view.max_scroll = 0;
-            self.activity_view.manual_viewport = false;
-            self.activity_view.visible_row_owners.clear();
+            self.activity_view.clear_scroll_state(area);
             let msg = match &self.status {
                 PanelStatus::Loading => "Loading\u{2026}",
                 PanelStatus::NoStore => "No live sessions or task store (.beads/ or TASKS.md)",
@@ -326,8 +330,16 @@ impl TasksPanel {
         let inner = block.inner(area);
         let max_width = usize::from(inner.width);
         let mut rows = self.build_activity_rows(max_width, inner.height);
-        if !self.activities.is_empty() && !self.items.is_empty() {
-            let sep_len = max_width.saturating_sub(10).min(24);
+        let task_rows = self.build_task_rows();
+        if !self.activities.is_empty() && !task_rows.is_empty() {
+            let content_width = rows
+                .iter()
+                .chain(task_rows.iter())
+                .map(|row| row.line.width())
+                .max()
+                .unwrap_or(0)
+                .max(max_width);
+            let sep_len = content_width.saturating_sub(9);
             rows.push(RenderedRow {
                 line: Line::from(Span::styled(
                     format!("\u{2500}\u{2500} Tasks {}", "\u{2500}".repeat(sep_len)),
@@ -337,13 +349,14 @@ impl TasksPanel {
                 is_header: false,
             });
         }
-        rows.extend(self.build_task_rows());
+        rows.extend(task_rows);
 
         let style = ViewportStyle {
             selected_entry: self.selected_entry,
             dim_other_activities: self.activities.len() > 1
                 && matches!(self.selected_entry, Some(PanelEntry::Activity(_))),
             selection_bg: self.theme.file_list.selection_bg,
+            arrow_fg: self.theme.file_list.border_focused,
         };
         render_rows_into_viewport(frame, area, block, &rows, style, &mut self.activity_view);
     }
@@ -353,24 +366,25 @@ struct ViewportStyle {
     selected_entry: Option<PanelEntry>,
     dim_other_activities: bool,
     selection_bg: ratatui::style::Color,
+    arrow_fg: ratatui::style::Color,
 }
 
 fn render_rows_into_viewport(
     frame: &mut Frame,
     area: Rect,
-    block: Block<'_>,
+    mut block: Block<'_>,
     rows: &[RenderedRow],
     style: ViewportStyle,
     view: &mut ListViewport,
 ) {
     view.area = area;
     view.visible_row_owners.clear();
+    view.left_arrow = None;
+    view.right_arrow = None;
     let inner = block.inner(area);
     let height = usize::from(inner.height);
     if height == 0 {
-        view.max_scroll = 0;
-        view.scroll = 0;
-        view.manual_viewport = false;
+        view.clear_scroll_state(area);
         frame.render_widget(block, area);
         return;
     }
@@ -401,6 +415,47 @@ fn render_rows_into_viewport(
         view.manual_viewport = false;
     }
 
+    let max_line_width = rows.iter().map(|row| row.line.width()).max().unwrap_or(0);
+    let max_h_scroll = max_line_width
+        .saturating_sub(usize::from(inner.width))
+        .min(usize::from(u16::MAX)) as u16;
+    view.max_h_scroll = max_h_scroll;
+    view.h_scroll = view.h_scroll.min(max_h_scroll);
+
+    if max_h_scroll > 0 && area.height >= 2 {
+        let bottom_y = area.y + area.height - 1;
+        let show_left = view.h_scroll > 0;
+        let show_right = view.h_scroll < max_h_scroll;
+        let inner_w = area.width.saturating_sub(2);
+        let arrow_style = Style::default()
+            .fg(style.arrow_fg)
+            .add_modifier(Modifier::BOLD);
+        // Keep arrows strictly inside `area.x + 1 .. area.right() - 1` so the
+        // outer panel seam renderer never overwrites them and left/right arrows
+        // never overlap on narrow columns.
+        if show_left && show_right {
+            if inner_w >= 6 {
+                block = block
+                    .title_bottom(
+                        Line::from(Span::styled(" \u{2039} ", arrow_style)).left_aligned(),
+                    )
+                    .title_bottom(
+                        Line::from(Span::styled(" \u{203a} ", arrow_style)).right_aligned(),
+                    );
+                view.left_arrow = Some(Rect::new(area.x + 1, bottom_y, 3, 1));
+                view.right_arrow = Some(Rect::new(area.right() - 4, bottom_y, 3, 1));
+            }
+        } else if show_left && inner_w >= 3 {
+            block = block
+                .title_bottom(Line::from(Span::styled(" \u{2039} ", arrow_style)).left_aligned());
+            view.left_arrow = Some(Rect::new(area.x + 1, bottom_y, 3, 1));
+        } else if show_right && inner_w >= 3 {
+            block = block
+                .title_bottom(Line::from(Span::styled(" \u{203a} ", arrow_style)).right_aligned());
+            view.right_arrow = Some(Rect::new(area.right() - 4, bottom_y, 3, 1));
+        }
+    }
+
     let end = (view.scroll + height).min(rows.len());
     let highlight_style = Style::default()
         .bg(style.selection_bg)
@@ -408,11 +463,13 @@ fn render_rows_into_viewport(
     let dim_style = Style::default().add_modifier(Modifier::DIM);
 
     let mut visible_lines: Vec<Line<'static>> = Vec::with_capacity(end - view.scroll);
-    for row in &rows[view.scroll..end] {
+    let mut selected_visual_row: Option<usize> = None;
+    for (visual_idx, row) in rows[view.scroll..end].iter().enumerate() {
         view.visible_row_owners.push(row.owner);
         let mut line = row.line.clone();
         if row.is_header && row.owner.is_some() && row.owner == style.selected_entry {
             line = line.patch_style(highlight_style);
+            selected_visual_row = Some(visual_idx);
         } else if style.dim_other_activities
             && matches!(row.owner, Some(PanelEntry::Activity(_)))
             && row.owner != style.selected_entry
@@ -422,6 +479,18 @@ fn render_rows_into_viewport(
         visible_lines.push(line);
     }
 
-    let paragraph = Paragraph::new(visible_lines).block(block);
+    let paragraph = Paragraph::new(visible_lines)
+        .block(block)
+        .scroll((0, view.h_scroll));
     frame.render_widget(paragraph, area);
+
+    // Keep the selected row highlight spanning the inner width even when a
+    // shorter row is scrolled horizontally past its own text.
+    if let Some(visual_idx) = selected_visual_row {
+        let y = inner.y + visual_idx as u16;
+        let buf = frame.buffer_mut();
+        for x in inner.x..inner.right() {
+            buf[(x, y)].set_bg(style.selection_bg);
+        }
+    }
 }
