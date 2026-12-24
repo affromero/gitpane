@@ -200,7 +200,7 @@ jobs:
           cat artifacts/SHA256SUMS
 
       - name: Upload release assets
-        uses: softprops/action-gh-release@v3.0.5
+        uses: softprops/action-gh-release@v3.0.6
         with:
           files: artifacts/*
           body_path: release-notes.md
