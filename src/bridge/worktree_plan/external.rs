@@ -174,6 +174,114 @@ pub(in crate::bridge) fn list(
     Ok(result)
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::bridge) struct Selection {
+    repo: PathBuf,
+    path: PathBuf,
+    expected_repo_identity: String,
+    expected_worktree_identity: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    chain: Vec<Value>,
+}
+
+impl Selection {
+    pub(in crate::bridge) fn new(
+        repo: PathBuf,
+        path: PathBuf,
+        expected_repo_identity: String,
+        expected_worktree_identity: String,
+    ) -> Self {
+        Self {
+            repo,
+            path,
+            expected_repo_identity,
+            expected_worktree_identity,
+            chain: Vec::new(),
+        }
+    }
+}
+
+pub(in crate::bridge) fn read_scope(
+    workspace: &Scope,
+    selection: &Selection,
+    requested_repo: &Path,
+) -> Result<Scope, BridgeError> {
+    let value = validate(workspace, selection.clone())?;
+    let path = value["path"]
+        .as_str()
+        .ok_or_else(|| BridgeError::new("repository_error", "Invalid validated worktree path."))?;
+    let canonical = Path::new(path).canonicalize().map_err(|_| {
+        BridgeError::new("stale_target", "Worktree changed. Refresh and try again.")
+    })?;
+    let temporary = Scope::new(vec![canonical.clone()])?;
+    let target = if selection.chain.is_empty() {
+        canonical
+    } else {
+        let request =
+            serde_json::from_value(json!({ "root": canonical, "chain": selection.chain }))
+                .map_err(|error| BridgeError::new("invalid_request", error.to_string()))?;
+        let proof = super::super::submodule::pin::validate(&temporary, request)?;
+        proof["repos"]
+            .as_array()
+            .and_then(|repos| repos.last())
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .ok_or_else(|| BridgeError::new("repository_error", "Invalid submodule proof."))?
+    };
+    if requested_repo.canonicalize().ok().as_ref() != Some(&target) {
+        return Err(BridgeError::new(
+            "outside_workspace",
+            "Request does not identify the selected worktree.",
+        ));
+    }
+    Ok(temporary)
+}
+
+pub(in crate::bridge) fn validate(scope: &Scope, input: Selection) -> Result<Value, BridgeError> {
+    let (repo, repository) = scope.repository_open(&input.repo)?;
+    let identity = RepositoryIdentity::read_opened(&repo, &repository)?;
+    let stale = || BridgeError::new("stale_target", "Worktree changed. Refresh and try again.");
+    if identity.fingerprint()? != input.expected_repo_identity || !input.path.is_absolute() {
+        return Err(stale());
+    }
+    if !has_registration(repository.gix(), &input.path)? {
+        return Err(stale());
+    }
+    let target = input.path.canonicalize().map_err(|_| stale())?;
+    if scope.allows_canonical(&target) {
+        return Err(stale());
+    }
+    let worktree_identity = DirectoryIdentity::read(&target)?;
+    if worktree_identity.fingerprint()? != input.expected_worktree_identity {
+        return Err(stale());
+    }
+    let target_repo = crate::git::RepoHandle::open(&target).map_err(|_| stale())?;
+    if target_repo
+        .workdir()
+        .and_then(|path: &Path| path.canonicalize().ok())
+        .as_ref()
+        != Some(&target)
+    {
+        return Err(stale());
+    }
+    let target_identity = RepositoryIdentity::read_opened(&target, &target_repo)?;
+    let (rechecked_repo_path, rechecked_repo) = scope.repository_open(&input.repo)?;
+    if !identity.same_common(&target_identity)
+        || rechecked_repo_path != repo
+        || RepositoryIdentity::read_opened(&repo, &rechecked_repo)? != identity
+        || !has_registration(rechecked_repo.gix(), &input.path)?
+        || input.path.canonicalize().ok().as_ref() != Some(&target)
+        || DirectoryIdentity::read(&target)? != worktree_identity
+        || RepositoryIdentity::read(&target)? != target_identity
+    {
+        return Err(stale());
+    }
+    Ok(
+        json!({ "path": crate::repo_id::boundary_path(&target).to_str().ok_or_else(|| BridgeError::new("repository_error", "Worktree path is not valid UTF-8"))? }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Selection, head_label, list, validate};
@@ -327,112 +435,4 @@ mod tests {
             "stale_target"
         );
     }
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::bridge) struct Selection {
-    repo: PathBuf,
-    path: PathBuf,
-    expected_repo_identity: String,
-    expected_worktree_identity: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    chain: Vec<Value>,
-}
-
-impl Selection {
-    pub(in crate::bridge) fn new(
-        repo: PathBuf,
-        path: PathBuf,
-        expected_repo_identity: String,
-        expected_worktree_identity: String,
-    ) -> Self {
-        Self {
-            repo,
-            path,
-            expected_repo_identity,
-            expected_worktree_identity,
-            chain: Vec::new(),
-        }
-    }
-}
-
-pub(in crate::bridge) fn read_scope(
-    workspace: &Scope,
-    selection: &Selection,
-    requested_repo: &Path,
-) -> Result<Scope, BridgeError> {
-    let value = validate(workspace, selection.clone())?;
-    let path = value["path"]
-        .as_str()
-        .ok_or_else(|| BridgeError::new("repository_error", "Invalid validated worktree path."))?;
-    let canonical = Path::new(path).canonicalize().map_err(|_| {
-        BridgeError::new("stale_target", "Worktree changed. Refresh and try again.")
-    })?;
-    let temporary = Scope::new(vec![canonical.clone()])?;
-    let target = if selection.chain.is_empty() {
-        canonical
-    } else {
-        let request =
-            serde_json::from_value(json!({ "root": canonical, "chain": selection.chain }))
-                .map_err(|error| BridgeError::new("invalid_request", error.to_string()))?;
-        let proof = super::super::submodule::pin::validate(&temporary, request)?;
-        proof["repos"]
-            .as_array()
-            .and_then(|repos| repos.last())
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-            .ok_or_else(|| BridgeError::new("repository_error", "Invalid submodule proof."))?
-    };
-    if requested_repo.canonicalize().ok().as_ref() != Some(&target) {
-        return Err(BridgeError::new(
-            "outside_workspace",
-            "Request does not identify the selected worktree.",
-        ));
-    }
-    Ok(temporary)
-}
-
-pub(in crate::bridge) fn validate(scope: &Scope, input: Selection) -> Result<Value, BridgeError> {
-    let (repo, repository) = scope.repository_open(&input.repo)?;
-    let identity = RepositoryIdentity::read_opened(&repo, &repository)?;
-    let stale = || BridgeError::new("stale_target", "Worktree changed. Refresh and try again.");
-    if identity.fingerprint()? != input.expected_repo_identity || !input.path.is_absolute() {
-        return Err(stale());
-    }
-    if !has_registration(repository.gix(), &input.path)? {
-        return Err(stale());
-    }
-    let target = input.path.canonicalize().map_err(|_| stale())?;
-    if scope.allows_canonical(&target) {
-        return Err(stale());
-    }
-    let worktree_identity = DirectoryIdentity::read(&target)?;
-    if worktree_identity.fingerprint()? != input.expected_worktree_identity {
-        return Err(stale());
-    }
-    let target_repo = crate::git::RepoHandle::open(&target).map_err(|_| stale())?;
-    if target_repo
-        .workdir()
-        .and_then(|path: &Path| path.canonicalize().ok())
-        .as_ref()
-        != Some(&target)
-    {
-        return Err(stale());
-    }
-    let target_identity = RepositoryIdentity::read_opened(&target, &target_repo)?;
-    let (rechecked_repo_path, rechecked_repo) = scope.repository_open(&input.repo)?;
-    if !identity.same_common(&target_identity)
-        || rechecked_repo_path != repo
-        || RepositoryIdentity::read_opened(&repo, &rechecked_repo)? != identity
-        || !has_registration(rechecked_repo.gix(), &input.path)?
-        || input.path.canonicalize().ok().as_ref() != Some(&target)
-        || DirectoryIdentity::read(&target)? != worktree_identity
-        || RepositoryIdentity::read(&target)? != target_identity
-    {
-        return Err(stale());
-    }
-    Ok(
-        json!({ "path": crate::repo_id::boundary_path(&target).to_str().ok_or_else(|| BridgeError::new("repository_error", "Worktree path is not valid UTF-8"))? }),
-    )
 }
