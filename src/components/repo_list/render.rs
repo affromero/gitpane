@@ -53,29 +53,6 @@ pub(super) fn indicator_columns(
     out
 }
 
-pub(super) fn repo_attention_start(nested: bool, entry: &RepoEntry, layout: &RowLayout) -> u16 {
-    let (nested, label) = row_label_with_nested(nested, entry);
-    let decoration = if nested {
-        NESTED_CONNECTOR.chars().count()
-    } else {
-        0
-    };
-    let name = middle_ellipsize(label, (layout.name_col as usize).saturating_sub(decoration));
-    let connector = if nested { NESTED_CONNECTOR } else { "" };
-    let mut x = 2 + decoration as u16 + name.chars().count() as u16;
-    let mut visible = 2 + Span::raw(connector).width() + Span::raw(name.as_str()).width();
-    if let Some(status) = &entry.status
-        && layout.branch_col > 0
-    {
-        let padding = layout.branch_x().saturating_sub(x);
-        let branch = middle_ellipsize(&status.branch, layout.branch_col as usize);
-        x += padding + branch.chars().count() as u16;
-        visible += padding as usize + Span::raw(branch.as_str()).width();
-    }
-    visible += layout.attention_x().saturating_sub(x).max(1) as usize;
-    visible.min(u16::MAX as usize) as u16
-}
-
 impl Component for RepoList {
     fn register_action_handler(&mut self, tx: UnboundedSender<Action>) -> Result<()> {
         self.action_tx = Some(tx);
@@ -153,7 +130,7 @@ impl Component for RepoList {
                                     .unwrap_or_default();
                                 let preceding = packed_width(&cells);
                                 let start = base_x
-                                    + repo_attention_start(self.is_repo_nested(*i), entry, &layout)
+                                    + layout.attention_x()
                                     + preceding
                                     + u16::from(!cells.is_empty());
                                 (count > 0

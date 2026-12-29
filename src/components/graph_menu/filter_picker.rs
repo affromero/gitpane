@@ -12,7 +12,7 @@ use ratatui::{
 };
 
 use crate::action::Action;
-use crate::components::{ListFilter, fit_wide_text};
+use crate::components::ListFilter;
 use crate::git::graph::GraphFilters;
 use crate::i18n::t;
 use crate::theme::Theme;
@@ -436,7 +436,7 @@ impl GraphFilterPicker {
             };
             let longest = (0..visible_n)
                 .filter_map(|i| self.filter.visible_at(i))
-                .map(|i| crate::text_width::width(&choices[i]))
+                .map(|i| crate::text_width::cells(&choices[i]))
                 .max()
                 .unwrap_or(0);
             let mut items: Vec<ListItem<'_>> = vec![
@@ -547,7 +547,9 @@ impl GraphFilterPicker {
         let height = height.min(area.height.saturating_sub(4)).max(5);
         // Width follows the longest visible choice so long branch/author names
         // aren't truncated by a fixed width, clamped to the terminal.
-        let width = fit_wide_text(52u16.max(longest as u16 + 12), &title, 2)
+        let width = 52u16
+            .max(longest.saturating_add(12))
+            .max(crate::text_width::cells(&title).saturating_add(2))
             .min(area.width.saturating_sub(4));
         let [vertical] = Layout::vertical([Constraint::Length(height)])
             .flex(Flex::Center)
@@ -587,6 +589,25 @@ mod tests {
 
     fn picker() -> GraphFilterPicker {
         GraphFilterPicker::new(Arc::new(Theme::default()))
+    }
+
+    #[test]
+    fn branch_picker_shows_the_end_of_wide_names_when_there_is_room() {
+        let mut picker = picker();
+        let branch = format!("{}X", "分支".repeat(13));
+        picker.show(GraphFilters::default(), vec![branch], Vec::new(), false);
+        picker.handle_key_event(KeyCode::Enter.into()).unwrap();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 12)).unwrap();
+        terminal.draw(|f| picker.draw(f, f.area())).unwrap();
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .any(|c| c.symbol() == "X")
+        );
     }
 
     #[test]

@@ -676,7 +676,7 @@ impl Component for GitGraph {
                 self.graph_list_area.y + self.graph_list_area.height.saturating_sub(1),
                 self.graph_list_area
                     .width
-                    .min(crate::text_width::width(&overlay_text) as u16 + 2),
+                    .min(crate::text_width::cells(&overlay_text).saturating_add(2)),
                 1,
             );
             let overlay = Paragraph::new(overlay_text).style(

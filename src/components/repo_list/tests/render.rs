@@ -279,6 +279,11 @@ fn breadcrumbs_survive_a_symlinked_root() {
 
 #[test]
 fn middle_ellipsize_keeps_head_and_tail() {
+    assert_eq!(middle_ellipsize("模組/feature/分支", 7), "…/分支");
+    assert_eq!(middle_ellipsize("模組/feature/分支", 11), "模組/…/分支");
+    assert_eq!(middle_ellipsize("e\u{301}cole", 2), "e\u{301}…");
+    assert_eq!(middle_ellipsize("👩‍💻abcd", 3), "👩‍💻…");
+    assert_eq!(middle_ellipsize("🇹🇼abcd", 3), "🇹🇼…");
     assert_eq!(middle_ellipsize("hbre/camsys", 30), "hbre/camsys");
     let deep = "kernel-6.12/drivers/media/platform/horizon/camsys";
     assert_eq!(middle_ellipsize(deep, 20), "kernel-6.12/…/camsys");
@@ -507,10 +512,13 @@ fn default_branch_shown_dimmed_deviating_branch_colored() {
 fn stash_toggle_glyph_sits_where_the_hit_test_says() {
     use ratatui::{Terminal, backend::TestBackend};
 
-    let mut list = make_list(&["/r"]);
-    let mut status = empty_status("main");
+    let mut list = make_list(&["/界面", "/app"]);
+    let mut status = empty_status("分支");
     status.stashes.push(stash_entry(0));
     list.repos[0].status = Some(status);
+    let mut other = empty_status("main");
+    other.stashes.push(stash_entry(0));
+    list.repos[1].status = Some(other);
 
     let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
     terminal
@@ -520,17 +528,18 @@ fn stash_toggle_glyph_sits_where_the_hit_test_says() {
         .unwrap();
 
     let buf = terminal.backend().buffer();
-    let row: String = buf.content[40..80].iter().map(|c| c.symbol()).collect();
-    let drawn = row
-        .chars()
-        .position(|c| c == '\u{25b6}')
-        .expect("chevron drawn") as u16;
+    let drawn = |row| {
+        (0..40)
+            .find(|&x| buf[(x, row)].symbol() == "▶")
+            .expect("chevron drawn")
+    };
+    assert_eq!(drawn(1), drawn(2));
 
     // Same anchors the mouse handler uses: content starts one column in from
     // the border, inner width excludes both borders.
     let layout = row_layout(&list.repos, &[], 38, &hierarchy::child_counts(&list.repos));
     let cols = indicator_columns(&list.repos[0], 1, &layout);
-    assert_eq!(drawn, cols.stash.expect("stash range").0);
+    assert_eq!(drawn(1), cols.stash.expect("stash range").0);
 }
 
 /// The attention cell packs each row's own indicators against the shared

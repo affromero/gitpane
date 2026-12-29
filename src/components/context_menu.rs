@@ -424,12 +424,12 @@ impl ContextMenu {
             .rows
             .iter()
             .filter_map(|r| match r {
-                MenuRow::Item(i) => Some(crate::text_width::width(&i.label)),
+                MenuRow::Item(i) => Some(crate::text_width::cells(&i.label)),
                 MenuRow::Separator => None,
             })
             .max()
-            .unwrap_or(0) as u16;
-        (longest + 4).max(MENU_WIDTH) // +2 border, +2 list padding
+            .unwrap_or(0);
+        longest.saturating_add(4).max(MENU_WIDTH) // +2 border, +2 list padding
     }
 
     fn menu_rect(&self, terminal_area: Rect) -> Rect {
@@ -759,6 +759,29 @@ mod file_menu_tests {
         let labels = item_labels(&show_pinned(false, true, false, true, true));
         assert!(labels.contains(&"Remove from repositories".to_string()));
         assert!(!labels.iter().any(|l| l == "Add to repositories"));
+    }
+
+    #[test]
+    fn menu_fits_a_wide_label_near_the_right_edge() {
+        let mut menu = show(false, true, false, false);
+        menu.position = (75, 0);
+        menu.rows = vec![MenuRow::Item(MenuItem {
+            label: format!("{}X", "選項".repeat(9)),
+            action: MenuAction::Open,
+        })];
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 5)).unwrap();
+        terminal
+            .draw(|frame| menu.draw(frame, frame.area()).unwrap())
+            .unwrap();
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .any(|cell| cell.symbol() == "X")
+        );
     }
 
     #[test]

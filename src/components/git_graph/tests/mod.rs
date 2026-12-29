@@ -49,6 +49,24 @@ fn right_clicking_a_graph_row_opens_its_context_menu() {
 }
 
 #[test]
+fn search_highlight_stops_after_the_visible_text_and_padding() {
+    let theme = std::sync::Arc::new(crate::theme::Theme::default());
+    let mut graph = GitGraph::new(theme.clone());
+    graph.set_rows(vec![mock_row("abc1234", "修正", "Alice")]);
+    graph.search.visible = true;
+    graph.search.input = "修正".to_owned();
+    graph.update_search_matches();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 8)).unwrap();
+    terminal
+        .draw(|frame| graph.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    // " / 修正 1/1 " takes 12 cells, followed by two cells of padding.
+    assert_eq!(buffer[(13, 7)].bg, theme.graph.search_overlay_bg);
+    assert_ne!(buffer[(14, 7)].bg, theme.graph.search_overlay_bg);
+}
+
+#[test]
 fn test_search_matches_message() {
     let mut graph = GitGraph::new(std::sync::Arc::new(crate::theme::Theme::default()));
     graph.set_rows(vec![
