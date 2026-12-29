@@ -24,6 +24,18 @@ fn saved(dir: &Path) -> Config {
 
 fn git(dir: &Path, args: &[&str]) {
     let output = crate::git::process::git_command(dir)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
         .args(args)
         .output()
         .unwrap();
@@ -39,11 +51,9 @@ fn app_with_worktree(dir: &Path) -> (App, PathBuf) {
     let repo = dir.join("repo");
     std::fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
-    git(&repo, &["config", "user.name", "Test"]);
-    git(&repo, &["config", "user.email", "test@example.com"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
     git(&repo, &["worktree", "add", "-q", "-b", "side", "../linked"]);
-    let linked = dir.join("linked").canonicalize().unwrap();
+    let linked = dir.join("linked");
     std::fs::write(linked.join("payload"), vec![7_u8; 64 * 1024]).unwrap();
 
     let mut app = App::new(config(dir)).unwrap();
@@ -52,8 +62,13 @@ fn app_with_worktree(dir: &Path) -> (App, PathBuf) {
     let status =
         crate::git::status::query_status(&app.repo_list.repos[0].path, &app.config.submodules)
             .unwrap();
+    // The UI uses Git's path as the row key. Windows canonical paths can have
+    // an extended-length prefix that is absent from the registration.
+    assert_eq!(status.worktree_info.len(), 1);
+    let row = status.worktree_info[0].path.clone();
+    assert_eq!(row.canonicalize().unwrap(), linked.canonicalize().unwrap());
     app.repo_list.repos[0].status = Some(status);
-    (app, linked)
+    (app, row)
 }
 
 /// Feed back actions until the running measurement has reported.
