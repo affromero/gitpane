@@ -37,16 +37,10 @@ fn fixture(temp: &Path) -> (PathBuf, PathBuf, PathBuf) {
     git(&repo, &["add", "file"]);
     git(&repo, &["commit", "-q", "-m", "first"]);
     let linked = base.join("linked");
+    // Git for Windows rejects the extended-length path returned by canonicalize.
     git(
         &repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "topic",
-            linked.to_str().unwrap(),
-        ],
+        &["worktree", "add", "-q", "-b", "topic", "../../linked"],
     );
     (workspace, repo, linked)
 }

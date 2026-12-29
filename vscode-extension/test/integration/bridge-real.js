@@ -87,7 +87,12 @@ async function waitForFile(file) {
     const root = fs.realpathSync.native(workspace);
     const repoPath = fs.realpathSync.native(repo);
     const outsidePath = fs.realpathSync.native(outside);
-    assert.deepEqual(await client.initialize([root]), { version: 1, capabilities: { unique_changes_snapshots: true, deferred_graph_stats: true, activity_tasks: true } });
+    assert.deepEqual(await client.initialize([root]), {
+      version: 1,
+      capabilities: {
+        unique_changes_snapshots: true, deferred_graph_stats: true, activity_tasks: true, worktree_usage_worker: true
+      }
+    });
 
     if (process.platform !== 'win32') {
       const alias = path.join(temporary, 'workspace-alias');
@@ -117,6 +122,23 @@ async function waitForFile(file) {
     const outsideStatus = await client.status(repoPath, true, { includeExternalWorktrees: true });
     assert.deepEqual(outsideStatus.external_worktrees.map(item => fs.realpathSync.native(item.path)), [siblingPath]);
     const outsideWorktree = outsideStatus.external_worktrees[0];
+    assert.ok(['recorded', 'estimated', 'uncertain', 'unknown'].includes(outsideWorktree.created.state));
+    const usageWorker = new BridgeClient(executable, {
+      serviceArgs: ['serve', '--usage-worker'],
+      spawn: (program, args, options) => spawn(program, args, { ...options, env: gitEnv })
+    });
+    try {
+      const hello = await usageWorker.initialize([root]);
+      assert.ok(hello.limits.time_budget_ms > 0);
+      const usage = await usageWorker.request('worktree_usage', { repo: repoPath, worktree: outsideWorktree.path });
+      assert.equal(usage.state, 'measured');
+      assert.equal(usage.metric, process.platform === 'win32' ? 'file_length' : 'allocated');
+      assert.equal(usage.partial, false);
+      assert.ok(usage.working_bytes > 0 && usage.entries > 0);
+    } finally {
+      await usageWorker.shutdown();
+    }
+    console.log('PASS the packaged usage worker measures a registered external worktree');
     const validated = await client.validateExternalWorktree(repoPath, outsideWorktree.path, outsideStatus.repo_identity, outsideWorktree.identity);
     assert.equal(fs.realpathSync.native(validated.path), siblingPath);
     const savedSibling = `${sibling}-temporarily-missing`;
