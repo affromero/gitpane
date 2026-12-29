@@ -222,6 +222,7 @@ impl App {
     /// threads belong on its cards.
     pub(in crate::app) fn repo_status_changed_for_t3(&mut self, id: &RepoId) {
         if self.t3_visible() && self.tasks_target().is_some_and(|target| target.0 == *id) {
+            self.apply_t3_markers();
             self.refresh_live_activity(false);
         }
     }
@@ -237,7 +238,18 @@ impl App {
                 if self.t3_visible()
                     && self.tasks_target().is_some_and(|target| target.0 == *id) =>
             {
-                threads.iter().filter_map(T3Thread::marker).collect()
+                let scopes = self.selected_repo_activity_scopes(id);
+                threads
+                    .iter()
+                    .filter_map(|thread| {
+                        let mut marker = thread.marker()?;
+                        // A T3 project can span several repositories. Use the
+                        // same checkouts and path spelling as Activity cards.
+                        let scope = checkout_scope(&scopes, &marker.pane.cwd)?;
+                        marker.pane.cwd.clone_from(&scope.path);
+                        Some(marker)
+                    })
+                    .collect()
             }
             _ => Vec::new(),
         };
@@ -280,6 +292,10 @@ impl App {
             }],
         }
     }
+}
+
+fn checkout_scope<'a>(scopes: &'a [MatchScope], root: &std::path::Path) -> Option<&'a MatchScope> {
+    scopes.iter().find(|scope| scope.canonical == root)
 }
 
 fn card(
@@ -360,7 +376,7 @@ fn thread_cards(
             // Exact checkout match only. A thread in some other repository of
             // a multi-repository project does not belong on this panel.
             Placement::Checkout { root, .. } => {
-                if let Some(scope) = scopes.iter().find(|scope| scope.canonical == *root) {
+                if let Some(scope) = checkout_scope(scopes, root) {
                     let tag = thread.status.state.map_or("unknown", AgentState::as_str);
                     // Not `build_live_activity`: without a pane title it shows
                     // the status text as the goal.

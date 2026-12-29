@@ -113,6 +113,7 @@ fn cards(app: &App) -> Vec<(String, String, String)> {
 async fn threads_show_on_their_own_checkout_only() {
     let mut s = setup();
     let foreign = s.repo.join("vendor/nested");
+    let other = s.app.repo_list.repos[1].path.clone();
     refresh(
         &mut s.app,
         &s.repo,
@@ -121,6 +122,7 @@ async fn threads_show_on_their_own_checkout_only() {
             thread("i", Some(AgentState::Idle), at(&s.repo)),
             thread("u", None, at(&s.repo)),
             thread("f", Some(AgentState::Working), at(&foreign)),
+            thread("other", Some(AgentState::Blocked), at(&other)),
         ]),
     );
     let shown: Vec<_> = cards(&s.app)
@@ -137,6 +139,11 @@ async fn threads_show_on_their_own_checkout_only() {
     );
     // T3 threads are not multiplexer sessions: G and the menu must not see them.
     assert!(s.app.repo_list.live_panes().is_empty());
+    assert_eq!(
+        s.app.repo_list.t3_marker_count(),
+        2,
+        "exclude the nested checkout and unknown state"
+    );
 }
 
 #[tokio::test]
@@ -382,6 +389,7 @@ async fn threads_wait_for_the_worktree_list_instead_of_disappearing() {
     let answer = vec![thread("w", Some(AgentState::Working), at(&s.worktree))];
     refresh(&mut s.app, &s.repo, Ok(answer));
     assert_eq!(cards(&s.app)[0].0, "loading");
+    assert_eq!(s.app.repo_list.t3_marker_count(), 0);
     assert!(!panel_text(&mut s.app).contains(EMPTY));
 
     let id = RepoId(s.repo.clone());
@@ -390,10 +398,19 @@ async fn threads_wait_for_the_worktree_list_instead_of_disappearing() {
         .unwrap();
     let shown = cards(&s.app);
     assert_eq!((&*shown[0].0, &*shown[0].1), ("working", "feature"));
+    assert_eq!(s.app.repo_list.t3_marker_count(), 1);
     assert_eq!(
         s.app.tasks.panel.selected_activity().unwrap().handle,
         "t3:w"
     );
+    s.app
+        .handle_action_rest(Action::RepoStatusUpdated {
+            id: RepoId(s.repo.clone()),
+            status: empty_status("main", Vec::new()),
+        })
+        .unwrap();
+    assert!(cards(&s.app).is_empty());
+    assert_eq!(s.app.repo_list.t3_marker_count(), 0);
 }
 
 fn titled(id: &str, title: Option<&str>, placement: Placement) -> T3Thread {
@@ -417,9 +434,17 @@ async fn threads_in_one_worktree_keep_their_own_name_and_state() {
         &s.repo,
         Ok(vec![
             thread("11111111-aaaa", Some(AgentState::Working), place.clone()),
-            titled("22222222-bbbb", Some("Same"), place.clone()),
-            titled("33333333-cccc", Some("Same"), place.clone()),
-            titled("44444444-dddd", None, place),
+            titled(
+                "thread:project:demo:22222222-bbbb",
+                Some("Same"),
+                place.clone(),
+            ),
+            titled(
+                "thread:project:demo:33333333-cccc",
+                Some("Same"),
+                place.clone(),
+            ),
+            titled("thread:project:demo:44444444-dddd", None, place),
         ]),
     );
     let (_, activities, _) = s.app.matching_live_activities();

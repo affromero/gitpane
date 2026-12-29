@@ -45,7 +45,14 @@ pub(crate) struct ProgressStep {
 }
 
 fn short_id(id: &str) -> String {
-    id.chars().take(8).collect()
+    // T3 also uses thread:project:<project UUID>:<thread UUID>. The
+    // shared prefix cannot distinguish two cards with the same title.
+    id.rsplit(':')
+        .find(|part| !part.is_empty())
+        .unwrap_or(id)
+        .chars()
+        .take(8)
+        .collect()
 }
 
 /// Name and identity of the T3 Code thread behind a card.

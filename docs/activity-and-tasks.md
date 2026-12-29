@@ -28,16 +28,22 @@ Press `Enter` on an activity card to open the full vertical ASCII progress diagr
 
 ## T3 Code Threads
 
-Gitpane can show [T3 Code](https://github.com/pingdotgg/t3code) threads next to your terminal sessions. This works with any multiplexer or without one. To enable it, install the `t3` CLI, start T3 Code and add the following to your config.
+Gitpane can show [T3 Code](https://github.com/pingdotgg/t3code) threads in
+terminal Activity with or without a multiplexer. Install the `t3` CLI, start
+T3 Code and enable the integration in `config.toml`.
 
 ```toml
 [t3]
 enabled = true
-# Needed only for threads that run in the project folder instead of a worktree:
+# Add the main checkout for threads running in a project folder.
 project_roots = ["~/Code/demo-web"]
 ```
 
-Gitpane refreshes the **selected** repository only: when you select it, every `poll_secs`, and when you press `r`. Automatic refresh pauses while Gitpane is hidden or dozing, like all local polling, so the last state stays on screen until you return. It also needs `[ui] show_liveness` and, for the cards, `[tasks] enabled` (both on by default). Each thread gets an Activity card, and its repository or worktree row gets the usual status glyph.
+Gitpane queries the selected repository when you select it, every 30 seconds
+by default and when you press `r`. Automatic refresh pauses while Gitpane is
+hidden or dozing. Keep `[ui] show_liveness` on for row markers and
+`[tasks] enabled` on for cards. Both default to true. Press `T` to open the
+panel if it is closed.
 
 | T3 Code reports | Gitpane shows |
 |-----------------|---------------|
@@ -47,40 +53,54 @@ Gitpane refreshes the **selected** repository only: when you select it, every `p
 | `idle`, `completed`, `interrupted`, `cancelled`, `rolled_back` | `◉` idle with the last result on the card |
 | Any other status | Card tagged `unknown`, no row glyph |
 
-### Which thread a card is about
+### Identifying a thread
 
-The first line of a card keeps the source (`T3 Code` and the agent), the state, and the branch, like the cards of other sources. The second line shows the thread's name from the T3 sidebar and its project:
+Each card shows the provider, state, branch, thread title and project ID.
 
 ```text
-◐ T3 Code · claudeAgent [working] · fix/login-tests
-  Thread: 修正登入測試 · project #5e6f7a8b (name unknown)
+◐ T3 Code · codex [working] · feature/search
+  Thread: Improve search results · project #5e6f7a8b (name unknown)
   Now:  running
 ```
 
-- The name, state, and ids come from the same T3 record. The folder decides only which checkout a card belongs to, so several threads in one worktree keep their own names.
-- A renamed thread shows its new name after the next refresh.
-- Threads with the same name also show the start of their id, such as `Fix tests #1a2b3c4d`. A thread without a name shows `(name unknown)` and its id.
-- A name wider than the panel is shortened with `…`. Scroll right to see a project that does not fit. Press `Enter` for the whole name (up to 200 characters), the full thread and project ids, and the folder. `y` copies the name.
-- A card that covers several threads lists their names in the detail view.
-- **Project names are not available.** T3's read-only commands report a project's id but not its name, so Gitpane shows `name unknown` with the id. It does not guess from the folder: T3 projects can be renamed, and several can have the same name.
+- A rename appears at the next refresh. Threads with identical titles or
+  missing names show a short ID. For IDs with a shared project prefix,
+  Gitpane uses the thread-specific part.
+- Scroll right for more text. Press `Enter` to see the title (up to 200
+  characters), full IDs and folder. Press `y` to copy the title. A grouped
+  card lists the individual threads in its details.
+- The CLI provides a project ID. Gitpane shows `name unknown` for the project
+  because a folder can have a different name.
+- Gitpane omits settled threads, snoozed idle threads and stale copies of
+  threads moved to another machine.
 
-Settled threads, snoozed idle threads, and threads that moved to another machine are left out.
+### Matching threads to checkouts
 
-### How a thread is matched to a checkout
+For a thread in a linked worktree, Gitpane finds the Git checkout containing
+the folder T3 reports. Only the selected repository and its known worktrees
+can receive markers. If T3 lists a second repository in the same project,
+its threads stay off the current cards and rows.
 
-- **Worktree threads:** T3 reports the folder. Gitpane marks the Git checkout that contains it, and only that one.
-- **Project-folder threads:** T3 reports that the thread uses the project folder, but not where that folder is. Gitpane shows one card with the thread counts and leaves the rows unmarked. To place these threads, list the folder in `project_roots`. It must be the main checkout of the selected repository, not a linked worktree, and Gitpane checks with T3 that it belongs to the project while its parent folder does not. List only the project's own folder: T3 also matches folders that a project merely tracks, and Gitpane cannot tell those apart.
-- **Everything else:** a deleted folder, a failed lookup, or a thread beyond `max_lookups` is counted on a card with an unknown location. The next refresh starts with the threads that have waited longest.
+For a thread in the project folder, T3 omits the path. Gitpane groups these
+threads on a card and leaves rows unmarked until it can verify a folder.
+List the actual main checkout in `project_roots`. Gitpane requires T3 to
+match that folder to the project and its parent to a different project or
+none. T3 also matches tracked folders, so take care to list the project root.
 
-### No threads or unknown
+Gitpane looks up at most eight new or changed thread locations per refresh
+by default. It prioritizes waiting approvals and rotates through outstanding
+lookups. Deleted folders, failed lookups and locations beyond this limit
+appear on an unknown-location card. Selecting a different repository cancels
+pending lookups and clears the previous markers. Gitpane keeps lookup results
+for up to eight repositories in memory.
 
-The first answer for a repository takes several seconds, and longer on a busy machine, because Gitpane runs one `t3` command per thread. The Activity section shows the progress when the panel is open (`T`):
+### Loading and errors
 
-1. `Loading threads…` until T3 has listed the threads. This also covers waiting for the refresh of the previously selected repository.
-2. A `loading` card with the thread counts while Gitpane finds out where they run. They are not on any row yet. Threads whose location is already known show normally.
-3. The final cards. No T3 card now means T3 answered and has no current thread for this repository.
-
-Later refreshes keep the last answer on screen until the new one is complete. When Gitpane cannot tell, a T3 card tagged `unknown` gives the reason. An unknown result does not open the panel by itself, so press `T` if it is closed:
+The first answer can take several seconds. `Loading threads…` means the list
+is pending. A `loading` card shows counts while Gitpane checks locations.
+Later refreshes keep the previous answer visible. A successful query with
+no active threads leaves no T3 card. An `unknown` card explains a failed
+query and does not open the panel automatically.
 
 | Message | What to do |
 |---------|------------|
@@ -93,12 +113,16 @@ Later refreshes keep the last answer on screen until the new one is complete. Wh
 
 ### Privacy and limits
 
-- Gitpane runs only `t3 thread list` and `t3 thread show --messages 0`. It does not request messages, open T3's database or credentials, or keep error text. Thread names are kept in memory for display only, never saved or logged. T3 may derive a name from your first message, so a name can reveal what a thread is about.
-- The `t3` command signs in to the local T3 server for each call and removes that session afterwards. A call stopped by `timeout_secs` may leave its session until T3 expires it.
-- T3 threads have no pane, so `G` cannot jump to them and there is no live output.
-- Subagent threads and threads on other machines are not listed.
-- Selecting another repository stops pending lookups and clears the previous markers. Gitpane remembers lookup results for up to eight repositories during the session.
-- This integration is available in the terminal. The VS Code extension does not show T3 threads.
+Gitpane runs `t3 thread list` and `t3 thread show --messages 0`. It requests
+metadata only. Thread titles can contain words from the first message.
+Gitpane keeps them in memory for display and excludes them from logs. The CLI
+handles authentication. An interrupted CLI request may leave a session until
+the server expires it.
+
+A T3 card has no terminal pane to focus with `G` or to show live output.
+This integration is available in the terminal. See
+[configuration](configuration.md) for the command path, polling period,
+timeout and lookup limit.
 
 ## Agent Status Indicators and Attention Jump
 
