@@ -105,15 +105,9 @@ fn replaced_submodule_compares_index_pointer_with_verified_file() {
     let (_temp, root, _repo, scope) = fixture("sub");
     fs::remove_dir_all(root.join("sub")).unwrap();
     fs::write(root.join("sub"), b"first replacement\n").unwrap();
-    let status = crate::bridge::status::query(
-        &root,
-        &scope,
-        &SubmoduleConfig::default(),
-        false,
-        false,
-        &[],
-    )
-    .unwrap();
+    let status =
+        crate::bridge::status::query(&root, &scope, &SubmoduleConfig::default(), None, false, &[])
+            .unwrap();
     assert!(
         status["files"]
             .as_array()
@@ -151,15 +145,9 @@ fn deleted_nested_submodule_remains_comparable_when_ancestor_is_file() {
     let (_temp, root, _repo, scope) = fixture("dir/sub");
     fs::remove_dir_all(root.join("dir")).unwrap();
     fs::write(root.join("dir"), b"replacement").unwrap();
-    let status = crate::bridge::status::query(
-        &root,
-        &scope,
-        &SubmoduleConfig::default(),
-        false,
-        false,
-        &[],
-    )
-    .unwrap();
+    let status =
+        crate::bridge::status::query(&root, &scope, &SubmoduleConfig::default(), None, false, &[])
+            .unwrap();
     assert!(
         status["files"]
             .as_array()

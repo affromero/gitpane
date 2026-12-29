@@ -41,15 +41,26 @@ fn worktree_visibility_uses_the_effective_config_and_requires_initialization() {
         json!({"id":3,"method":"ui_config","params":{}}),
         json!({"id":4,"method":"ui_config","params":{"unexpected":true}}),
     ];
-    for (text, expected, keys, review, github_enabled, github_inbox) in [
-        ("", true, json!([]), false, true, "selected"),
+    let default_disk = json!({"auto_measure": true, "max_concurrent": 1, "invalid_key": null});
+    for (text, expected, keys, review, github_enabled, github_inbox, disk) in [
         (
-            "[ui]\nexpand_worktrees = false\n[github]\nenabled = false\ninbox = \"off\"\n",
+            "",
+            true,
+            json!([]),
+            false,
+            true,
+            "selected",
+            default_disk.clone(),
+        ),
+        (
+            "[ui]\nexpand_worktrees = false\n[github]\nenabled = false\ninbox = \"off\"\n[disk_usage]\nauto_measure = false\nmax_concurrent = 0\n",
             false,
             json!([]),
             false,
             false,
             "off",
+            json!({"auto_measure": false, "max_concurrent": 0,
+                "invalid_key": "disk_usage.max_concurrent"}),
         ),
         (
             "[github]\ninbox = \"local\"\n[review]\ncommand = 'viewer'\n[[keybindings]]\nkey = 'j'\ncommand = 'editor'\n[[keybindings]]\nkey = 'Ctrl+j'\ncommand = 'editor'\n[[keybindings]]\nkey = '🦀'\ncommand = 'editor'\n",
@@ -58,6 +69,7 @@ fn worktree_visibility_uses_the_effective_config_and_requires_initialization() {
             true,
             true,
             "local",
+            default_disk,
         ),
     ] {
         std::fs::write(&config, text).unwrap();
@@ -68,7 +80,8 @@ fn worktree_visibility_uses_the_effective_config_and_requires_initialization() {
             replies[2]["result"],
             json!({"expand_worktrees": expected,
             "launcher_keys": keys, "review_configured": review,
-            "github_enabled": github_enabled, "github_inbox": github_inbox})
+            "github_enabled": github_enabled, "github_inbox": github_inbox,
+            "disk_usage": disk})
         );
         assert_eq!(replies[3]["error"]["code"], "invalid_request");
     }

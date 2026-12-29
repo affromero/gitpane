@@ -15,6 +15,7 @@ impl App {
             || self.workflow.is_open()
             || self.fetch_diagnostics.is_some()
             || self.show_help
+            || self.repo_list.details.popup.is_some()
     }
 
     pub(in crate::app) fn text_selection_blocked(&self) -> bool {

@@ -197,6 +197,7 @@
       tail.appendChild(button);
     } else if (!worktree.available && !worktree.statusUnavailable) add(tail, 'behind', '!', 'Worktree repository unavailable');
     row.appendChild(tail);
+    if (worktree.details) row.appendChild(window.GitpaneWorktreeDetails.line(document, worktree.details));
     return row;
   }
 

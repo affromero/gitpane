@@ -306,6 +306,21 @@ pub(crate) enum Action {
     /// [`Action::RemoveRepo`] on accept.
     ConfirmRemoveRepo(RepoId),
     CycleSortOrder,
+    /// Show or hide worktree creation times and remember the choice.
+    ToggleWorktreeCreated,
+    /// Show or hide worktree disk usage and remember the choice.
+    ToggleWorktreeSize,
+    /// Open the details of a worktree, or of the selected row.
+    ShowWorktreeDetails(Option<std::path::PathBuf>),
+    /// Measure a worktree, or all worktrees of a repository, again.
+    MeasureWorktrees(std::path::PathBuf),
+    /// A measurement thread returned.
+    WorktreeMeasured {
+        generation: u64,
+        result: crate::worktree_details::usage::Measurement,
+    },
+    /// A measurement outlived its time budget without returning.
+    WorktreeMeasurementStalled(u64),
     RescanRepos,
     /// Idempotent rescan triggered by FS events. Compares the discovered set
     /// against the current set and only mutates state on a diff. Unlike

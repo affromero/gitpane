@@ -12,6 +12,8 @@ Each section resizes and collapses independently. Hide **Changes** to show chang
 
 The view follows VS Code's Git repository discovery across single- and multi-root workspaces, refreshes local status while visible, shows linked worktrees with task badges, and fetches remotes every 30 seconds on macOS and Linux (or on demand via **Gitpane: Fetch Workspace**).
 
+Linked worktree rows can also show their creation time and estimated disk usage. Both are off by default: switch them with **Gitpane: Worktree Details…**, and measure again with **Gitpane: Recalculate Worktree Disk Usage**. A size is not the space removing the worktree would free. See [Worktree creation time and disk usage](worktree-details.md).
+
 ## Install
 
 Install from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=affromero.gitpane-vscode) or via CLI:
@@ -34,6 +36,8 @@ Run **Gitpane: Open Settings**, click the cog icon in the Gitpane view, or searc
 |---------|---------|---------|
 | `gitpane.sortOrder` | `remember` | Remember toolbar sort per workspace, or pin workspace, alphabetical, reverse, or dirty order |
 | `gitpane.worktrees.defaultVisibility` | `native` | Inherit `expand_worktrees`, or start expanded or collapsed (per-repo choices take precedence) |
+| `gitpane.worktrees.showCreationTime` | `false` | Show when each linked worktree was created |
+| `gitpane.worktrees.showDiskUsage` | `false` | Show the estimated disk usage of each listed linked worktree |
 | `gitpane.refreshInterval` | `5` | Seconds between visible status, file, and graph refreshes (1 to 300) |
 | `gitpane.fetchInterval` | `30` | Seconds between automatic workspace fetches while visible on macOS/Linux (`0` disables) |
 | `gitpane.showSessionLiveness` | `true` | Show live multiplexer/agent indicators while visible |

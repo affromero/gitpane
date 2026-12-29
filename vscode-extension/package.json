@@ -38,17 +38,22 @@
       { "command": "gitpane.sort", "title": "Gitpane: Sort Repositories", "icon": "$(list-ordered)" },
       { "command": "gitpane.pickTheme", "title": "Gitpane: Choose Theme…", "icon": "$(color-mode)" },
       { "command": "gitpane.openChange", "title": "Gitpane: Open Change" },
-      { "command": "gitpane.openRemainingChange", "title": "Gitpane: Open Remaining Change", "icon": "$(diff)" }
+      { "command": "gitpane.openRemainingChange", "title": "Gitpane: Open Remaining Change", "icon": "$(diff)" },
+      { "command": "gitpane.worktreeDetails", "title": "Gitpane: Worktree Details…" },
+      { "command": "gitpane.recalculateDiskUsage", "title": "Gitpane: Recalculate Worktree Disk Usage" }
     ],
     "menus": {
       "editor/title": [{ "command": "gitpane.openRemainingChange", "when": "gitpane.canOpenRemainingChange", "group": "navigation" }],
       "commandPalette": [
         { "command": "gitpane.openRemainingChange", "when": "gitpane.canOpenRemainingChange" },
-        { "command": "gitpane.openInbox", "when": "!gitpane.inboxDisabled" }
+        { "command": "gitpane.openInbox", "when": "!gitpane.inboxDisabled" },
+        { "command": "gitpane.recalculateDiskUsage", "when": "config.gitpane.worktrees.showDiskUsage" }
       ],
       "view/title": [{ "command": "gitpane.openInbox", "when": "view == gitpane.repositories && !gitpane.inboxDisabled", "group": "navigation" },
         { "command": "gitpane.toggleActivityTasks", "when": "view == gitpane.repositories" },
         { "command": "gitpane.nextAttention", "when": "view == gitpane.repositories" },
+        { "command": "gitpane.worktreeDetails", "when": "view == gitpane.repositories" },
+        { "command": "gitpane.recalculateDiskUsage", "when": "view == gitpane.repositories && config.gitpane.worktrees.showDiskUsage" },
         { "command": "gitpane.sort", "when": "view == gitpane.repositories", "group": "navigation" },
         { "command": "gitpane.openSettings", "when": "view == gitpane.repositories", "group": "navigation" },
         { "command": "gitpane.pickTheme", "when": "view == gitpane.repositories", "group": "navigation" },
@@ -100,6 +105,20 @@
           "default": true,
           "scope": "window",
           "description": "Show registered worktrees outside the workspace and inspect their changes in the current window."
+        },
+        "gitpane.worktrees.showCreationTime": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "order": 21,
+          "description": "Show when each linked worktree was created under its row."
+        },
+        "gitpane.worktrees.showDiskUsage": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "order": 22,
+          "description": "Show each linked worktree's estimated disk usage under its row. Gitpane's [disk_usage] configuration controls automatic measurement, concurrency and scan limits."
         },
         "gitpane.submodules.autoDiscover": {
           "type": "boolean",

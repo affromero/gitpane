@@ -2,6 +2,11 @@
 
 All notable changes to gitpane are documented here.
 
+## [Unreleased]
+
+### Added
+- Show [worktree age and disk usage](docs/worktree-details.md) in the terminal and VS Code. Both are off by default. Press `i` in the terminal to review a worktree's local changes, linked task and active sessions.
+
 ## [0.24.0] - 2026-12-21
 
 ### Added

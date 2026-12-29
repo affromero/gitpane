@@ -1054,6 +1054,7 @@ dependencies = [
  "getrandom 0.4.4",
  "gix",
  "ignore",
+ "jiff",
  "libc",
  "notify",
  "notify-debouncer-full",

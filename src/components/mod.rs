@@ -205,6 +205,17 @@ pub(crate) fn list_viewport_window(
     list_area: Rect,
     state: &mut ratatui::widgets::ListState,
 ) -> (std::ops::Range<usize>, ratatui::widgets::ListState) {
+    list_viewport_window_by(total, |_| 1, list_area, state)
+}
+
+/// [`list_viewport_window`] for items of differing heights, following
+/// `List::render` with no scroll padding.
+pub(crate) fn list_viewport_window_by(
+    total: usize,
+    height_of: impl Fn(usize) -> usize,
+    list_area: Rect,
+    state: &mut ratatui::widgets::ListState,
+) -> (std::ops::Range<usize>, ratatui::widgets::ListState) {
     if list_area.is_empty() {
         return (0..0, ratatui::widgets::ListState::default());
     }
@@ -218,14 +229,28 @@ pub(crate) fn list_viewport_window(
     let max_height = usize::from(list_area.height);
     let offset = state.offset().min(total - 1);
     let mut first = offset;
-    let mut last = (offset + max_height).min(total);
+    let mut last = offset;
+    let mut height = 0;
+    while last < total && height + height_of(last) <= max_height {
+        height += height_of(last);
+        last += 1;
+    }
     let index_to_display = state.selected().unwrap_or(offset);
-    if index_to_display >= last {
-        last = index_to_display + 1;
-        first = last.saturating_sub(max_height);
-    } else if index_to_display < first {
-        first = index_to_display;
-        last = (first + max_height).min(total);
+    while index_to_display >= last {
+        height += height_of(last);
+        last += 1;
+        while height > max_height {
+            height = height.saturating_sub(height_of(first));
+            first += 1;
+        }
+    }
+    while index_to_display < first {
+        first -= 1;
+        height += height_of(first);
+        while height > max_height {
+            last -= 1;
+            height = height.saturating_sub(height_of(last));
+        }
     }
     *state.offset_mut() = first;
     let local_selected = state
@@ -302,6 +327,45 @@ mod list_filter_tests {
         f.rebuild(&items);
         assert_eq!(f.matches(), &[0, 1]);
         assert!(!f.is_active());
+    }
+
+    #[test]
+    fn windowing_by_height_matches_ratatui_for_multi_line_items() {
+        use ratatui::layout::Rect;
+        use ratatui::widgets::{List, ListItem, ListState, StatefulWidget};
+
+        let height_of = |index: usize| [1, 2, 3, 1, 1, 2][index % 6];
+        let item = |index: usize| ListItem::new(format!("row {index}\n").repeat(height_of(index)));
+        for total in [1usize, 3, 13] {
+            for height in [1u16, 2, 4, 7, 40] {
+                for selected in [None, Some(0), Some(2), Some(5), Some(12), Some(20)] {
+                    for offset in [0usize, 1, 4, 12, 30] {
+                        let area = Rect::new(0, 0, 10, height);
+                        let case =
+                            format!("total={total} height={height} sel={selected:?} off={offset}");
+                        let start = ListState::default()
+                            .with_offset(offset)
+                            .with_selected(selected);
+
+                        let mut expected = start;
+                        let mut full = ratatui::buffer::Buffer::empty(area);
+                        let items: Vec<ListItem> = (0..total).map(item).collect();
+                        StatefulWidget::render(List::new(items), area, &mut full, &mut expected);
+
+                        let mut actual = start;
+                        let (range, mut local) =
+                            super::list_viewport_window_by(total, height_of, area, &mut actual);
+                        let mut windowed = ratatui::buffer::Buffer::empty(area);
+                        let items: Vec<ListItem> = range.map(item).collect();
+                        StatefulWidget::render(List::new(items), area, &mut windowed, &mut local);
+
+                        assert_eq!(actual.offset(), expected.offset(), "{case}");
+                        assert_eq!(actual.selected(), expected.selected(), "{case}");
+                        assert_eq!(full, windowed, "{case}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

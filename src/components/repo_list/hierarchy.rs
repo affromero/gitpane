@@ -290,7 +290,17 @@ impl RepoList {
                 Style::default().fg(badge_color),
             ));
         }
-        let item = ListItem::new(Line::from(spans));
+        let mut lines = vec![Line::from(spans)];
+        let details = self.detail_lines(DisplayRow::Worktree(repo_idx, wt_idx), width);
+        lines.extend(details.into_iter().map(|line| {
+            Line::from(Span::styled(
+                line,
+                Style::default()
+                    .fg(t.worktree_subtree_branch)
+                    .add_modifier(Modifier::DIM),
+            ))
+        }));
+        let item = ListItem::new(lines);
         let item = if matched.is_some() {
             item.style(
                 Style::default()

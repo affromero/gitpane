@@ -90,6 +90,50 @@ tasks from the configured provider (Beads `.beads/`, Markdown `TASKS.md`, GitHub
 Issues, or custom JSON commands), inspect task details and dependency edges, or
 start or resume work in a bound worktree.
 
+### Worktree creation time and disk usage
+
+Each linked worktree row, inside or outside the workspace, can show a second
+line with its creation time and its estimated disk usage. Both are off by
+default. Choose **Gitpane: Worktree Details…** from the view's `…` menu or the
+Command Palette and tick either one, or both. The choice is saved where the
+setting already has a value, and otherwise in your user settings.
+
+| Row text | Meaning |
+|----------|---------|
+| `created <date>` | Git's record of adding the worktree. |
+| `created ≈<date>` | Estimate from Git's worktree files. A copy or restore can make it later. |
+| `created uncertain` | The two sources disagree. The tooltip lists both. |
+| `created unknown` | No source can be read. |
+| `disk 1.8 GiB` | Measured size of the files in the worktree, ignored files included. |
+| `disk 1.8 GiB partial` | Some of it was not counted. The tooltip says why. |
+| `disk waiting…`, `disk measuring…` | Queued or running. |
+| `disk not responding` | The file system did not answer within the time limit. |
+| `disk unavailable`, `disk not measured` | The scan failed, or none has run. |
+
+Where the backend cannot report allocated space (Windows), the row says `files`
+instead of `disk` and shows the sum of file sizes. Dates use your locale and
+time zone, and tooltips add the UTC offset.
+
+A size is an estimate, not the space that removing the worktree would free:
+clones, hard links, snapshots and shared Git data can make that much less.
+Shared Git data and link targets are not counted. The tooltip gives the private
+Git data size, files also linked from elsewhere, nested checkouts and the age of
+the measurement. Sizes are never added together.
+
+Each listed worktree is measured automatically once (not at all with
+`auto_measure = false`). Refreshing or reopening the view does not measure it
+again. Run **Gitpane: Recalculate
+Worktree Disk Usage** to measure the listed worktrees again; a failed
+recalculation keeps the previous value. Turning disk usage off, changing the
+backend or workspace folders, closing the window or removing a worktree cancels
+its scan. Hiding the view does not.
+
+Scan limits and concurrency come from `[disk_usage]` in Gitpane's
+`config.toml`, described in
+[Worktree creation time and disk usage](https://github.com/affromero/gitpane/blob/main/docs/worktree-details.md).
+An older backend shows `update backend` in place of a value, and a rejected
+limit shows `disk: invalid <key>`.
+
 ### Activity and Tasks
 
 The Explorer shows **Activity** for live panes and **Tasks** for active tasks.
@@ -397,6 +441,8 @@ also search Settings for `@ext:affromero.gitpane-vscode`.
 | `gitpane.sortOrder` | `remember` | Remember the toolbar sort per workspace. Explicit choices are `workspace` (changed repositories first, then path), `alphabetical`, `reverse` and `dirty`. |
 | `gitpane.worktrees.defaultVisibility` | `native` | Inherit `ui.expand_worktrees`, or use `expanded` or `collapsed`. Saved per-repository choices still take precedence. |
 | `gitpane.worktrees.showOutsideWorkspace` | `true` | Show registered outside worktrees and inspect their changes in the current window. |
+| `gitpane.worktrees.showCreationTime` | `false` | Show when each linked worktree was created, on a second line of its row. |
+| `gitpane.worktrees.showDiskUsage` | `false` | Measure and show the estimated disk usage of each listed linked worktree. |
 | `gitpane.submodules.autoDiscover` | `true` | Open initialized submodules inside the workspace automatically. Turning this off leaves already open repositories available. |
 | `gitpane.refreshInterval` | `5` | Poll visible repository status, expanded file lists and graphs every 1 to 300 seconds. This does not fetch remotes or change session polling. |
 | `gitpane.fetchInterval` | `30` | Poll remotes while Gitpane is visible on macOS or Linux. Use `0` to turn it off, or an interval in seconds up to 3600. |

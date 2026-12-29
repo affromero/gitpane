@@ -326,6 +326,8 @@ mod layout_width_tests {
         });
         status.worktree_info.push(WorktreeEntry {
             name: "wt".into(),
+            admin_dir: Default::default(),
+            creation: Default::default(),
             path: PathBuf::from("/tmp/wt"),
             branch: "feat".into(),
             is_dirty: false,

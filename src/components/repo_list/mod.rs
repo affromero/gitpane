@@ -12,6 +12,8 @@ use crate::tasks::binding::WorktreeTaskBadge;
 use crate::theme::Theme;
 
 mod attention;
+mod details;
+mod geometry;
 mod hierarchy;
 mod hover;
 mod item;
@@ -20,6 +22,7 @@ mod render;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use details::Details;
 pub(crate) use hover::HoverHint;
 use layout::*;
 
@@ -176,6 +179,8 @@ pub(crate) struct RepoList {
     /// Focus mode: dim every row except the selected one. Toggled with `f`.
     pub focus_mode: bool,
     theme: Arc<Theme>,
+    /// Creation time and disk usage shown under worktree rows.
+    pub details: Details,
 }
 
 /// The label shown for a repo in the list: its path relative to the first
@@ -328,6 +333,7 @@ impl RepoList {
             reverse_submodules: false,
             focus_mode: true,
             theme,
+            details: Details::default(),
         };
         list.rebuild_display_rows();
         list
@@ -441,7 +447,7 @@ impl RepoList {
             .render_area
             .y
             .saturating_add(1)
-            .saturating_add(idx.saturating_sub(self.state.offset()) as u16);
+            .saturating_add(u16::try_from(self.line_of_row(idx)).unwrap_or(u16::MAX));
         let col = self
             .render_area
             .x

@@ -62,6 +62,11 @@ show_liveness = true
 # repos with many worktrees make the list too tall; `w` still toggles either way.
 expand_worktrees = true
 
+# Lines under each worktree row with its creation date (`D`) and disk size
+# (`z`). See docs/worktree-details.md for what these values can be trusted for.
+show_worktree_created = false
+show_worktree_size = false
+
 # Repo list order on startup: "alphabetical", "reverse", or "dirty" (default:
 # "alphabetical"). Dirty first keeps dirty repos on top as their status
 # changes; `s` still cycles the order.
@@ -174,6 +179,21 @@ provider = "auto"
 # Automatically run [open] after creating a new worktree (default: false).
 # You can also trigger this once from the context menu ("New worktree & open…").
 # open_on_create = false
+# How creation dates are written (strftime), and in which time zone: "local"
+# follows the system, or name an IANA zone such as "Asia/Taipei".
+date_format = "%Y-%m-%d %H:%M"
+date_format_short = "%y-%m-%d %H:%M"
+time_zone = "local"
+# Seconds by which Git's log and worktree file times may differ and still be
+# treated as one creation.
+created_tolerance_secs = 60
+
+[disk_usage]
+auto_measure = true        # false: only measure when asked (`Z`)
+time_budget_ms = 300000    # a longer scan reports a partial result
+max_entries = 5000000      # likewise for very large trees
+max_concurrent = 1         # scans running at once
+response_grace_ms = 5000   # beyond the budget before "not responding"
 
 [herdr]
 # Legacy herdr CLI only; official herdr-app does not use this routing option.
