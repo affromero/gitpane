@@ -38,8 +38,9 @@ Git data, paths and user text retain their original values.
 
 1. Copy `src/i18n/locales/en.toml` to `<tag>.toml`, translate the values and
    add the tag, display name and aliases to `LOCALES` in `src/i18n/mod.rs`.
-2. Copy `vscode-extension/src/i18n/locales/en.json` to `<tag>.json`. Register
-   the tag in the `gitpane.language` setting in `package.json` and in `ALIASES`
+2. In `vscode-extension/src/i18n/locales/`, copy `en.json` to `<tag>.json`
+   and `views/en.json` to `views/<tag>.json`. Register the tag in the
+   `gitpane.language` setting in `package.json` and in `ALIASES`
    in `src/i18n/index.js`. Use an empty list for a tag without aliases.
 3. Translate `vscode-extension/package.nls.json` into a file with a lowercase
    locale name such as `package.nls.zh-tw.json` for VS Code menus.

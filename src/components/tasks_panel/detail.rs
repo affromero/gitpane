@@ -115,7 +115,7 @@ impl TasksPanel {
 }
 
 /// `TaskReadiness::label` is also a provider value, so the caption is separate.
-fn readiness_caption(readiness: TaskReadiness) -> &'static str {
+pub(in crate::components) fn readiness_caption(readiness: TaskReadiness) -> &'static str {
     match readiness {
         TaskReadiness::Ready => t!("tasks.readiness_ready"),
         TaskReadiness::InProgress => t!("tasks.readiness_in_progress"),

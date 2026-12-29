@@ -6,6 +6,7 @@ All notable changes to gitpane are documented here.
 
 ### Added
 - Choose Traditional Chinese (`zh-TW`) or follow the system language in the terminal and VS Code. English remains the default. See [interface languages](docs/translations.md).
+- Show [worktree age and disk usage](docs/worktree-details.md) in the terminal and VS Code. Both are off by default. Press `i` in the terminal to review a worktree's local changes, linked task and active sessions.
 
 ### Fixed
 - Keep wide search text and the cursor visible in Changes. Align menu labels, branch filters, repository columns and mouse targets with the cells they occupy. Preserve whole graphemes when shortening names.

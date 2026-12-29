@@ -2,6 +2,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
 use crate::git::graph::{BranchLabel, GraphRow, LaneSegment, lane_color};
+use crate::i18n::t;
 use crate::theme::GraphTheme;
 
 fn lane_color_from(theme: &GraphTheme, idx: usize) -> Color {
@@ -326,19 +327,19 @@ pub(crate) fn format_relative_time_at(epoch_secs: i64, now_secs: i64) -> String 
     let delta = (now_secs - epoch_secs).max(0) as u64;
 
     if delta < 60 {
-        format!("{}s ago", delta)
+        t!("relative.seconds", n = delta)
     } else if delta < 3600 {
-        format!("{}m ago", delta / 60)
+        t!("relative.minutes", n = delta / 60)
     } else if delta < 86400 {
-        format!("{}h ago", delta / 3600)
+        t!("relative.hours", n = delta / 3600)
     } else if delta < 604_800 {
-        format!("{}d ago", delta / 86400)
+        t!("relative.days", n = delta / 86400)
     } else if delta < 2_592_000 {
-        format!("{}w ago", delta / 604_800)
+        t!("relative.weeks", n = delta / 604_800)
     } else if delta < 31_536_000 {
-        format!("{}mo ago", delta / 2_592_000)
+        t!("relative.months", n = delta / 2_592_000)
     } else {
-        format!("{}y ago", delta / 31_536_000)
+        t!("relative.years", n = delta / 31_536_000)
     }
 }
 

@@ -19,7 +19,7 @@ use crate::components::graph_menu::context_menu::GraphContextMenu;
 use crate::components::graph_menu::filter_picker::GraphFilterPicker;
 use crate::components::path_input::PathInput;
 use crate::components::picker::Picker;
-use crate::components::repo_list::RepoList;
+use crate::components::repo_list::{Details, RepoList};
 use crate::components::status_bar::StatusBar;
 use crate::components::theme_picker::ThemePicker;
 use crate::config::BranchFilter;
@@ -432,6 +432,7 @@ impl App {
         // pre-sort first repo; at startup the user has selected nothing yet,
         // so land on the first *sorted* row instead.
         app.repo_list.collapsed_submodules = app.config.ui.collapsed_submodules.clone();
+        app.repo_list.details = Details::new(&app.config);
         app.sort_repos();
         app.repo_list.select_repo_row(0);
         Ok(app)
@@ -810,6 +811,7 @@ impl App {
                 pane.remember(&self.repo_list);
             }
             if dirty {
+                self.sync_worktree_usage();
                 self.handle_action(Action::Render, &mut tui)?;
             }
 

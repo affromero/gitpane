@@ -112,6 +112,7 @@ Also available on the [Visual Studio Marketplace](https://marketplace.visualstud
 |-------|--------|
 | [Keybindings & Navigation](docs/keybindings.md) | Global keys, per-panel controls, mouse/hover/text selection, stash preview, commit box, and custom `[[keybindings]]` |
 | [Activity, Agents & Tasks](docs/activity-and-tasks.md) | 5-pane Activity & Tasks panel, real-time Rex focus/`cd` follow, OSC 7501 status, attention jump (`A`), task providers, and worktree launchpad |
+| [Worktree Details](docs/worktree-details.md) | Creation dates, disk usage, limits and settings for linked worktrees |
 | [Configuration & Workflows](docs/configuration.md) | Config file lookup, `config.toml` reference, `[open]`, `[review]`, Leaf/RexStage actions, worktree creation, `[goto]`, and theming |
 | [Interface Languages](docs/translations.md) | Choosing English or Traditional Chinese, what stays in English, and adding a language |
 | [Multiplexers](docs/multiplexers.md) | Support matrix (`tmux`, `rex`, `orca`, `herdr-app`, `herdr-core`, `herdr`, `cmux`, `zellij`, `wezterm`, `kitty`), Rex events, visibility probing, and nested sessions |

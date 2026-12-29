@@ -38,17 +38,22 @@
       { "command": "gitpane.sort", "title": "%command.sort%", "icon": "$(list-ordered)" },
       { "command": "gitpane.pickTheme", "title": "%command.pickTheme%", "icon": "$(color-mode)" },
       { "command": "gitpane.openChange", "title": "%command.openChange%" },
-      { "command": "gitpane.openRemainingChange", "title": "%command.openRemainingChange%", "icon": "$(diff)" }
+      { "command": "gitpane.openRemainingChange", "title": "%command.openRemainingChange%", "icon": "$(diff)" },
+      { "command": "gitpane.worktreeDetails", "title": "%command.worktreeDetails%" },
+      { "command": "gitpane.recalculateDiskUsage", "title": "%command.recalculateDiskUsage%" }
     ],
     "menus": {
       "editor/title": [{ "command": "gitpane.openRemainingChange", "when": "gitpane.canOpenRemainingChange", "group": "navigation" }],
       "commandPalette": [
         { "command": "gitpane.openRemainingChange", "when": "gitpane.canOpenRemainingChange" },
-        { "command": "gitpane.openInbox", "when": "!gitpane.inboxDisabled" }
+        { "command": "gitpane.openInbox", "when": "!gitpane.inboxDisabled" },
+        { "command": "gitpane.recalculateDiskUsage", "when": "config.gitpane.worktrees.showDiskUsage" }
       ],
       "view/title": [{ "command": "gitpane.openInbox", "when": "view == gitpane.repositories && !gitpane.inboxDisabled", "group": "navigation" },
         { "command": "gitpane.toggleActivityTasks", "when": "view == gitpane.repositories" },
         { "command": "gitpane.nextAttention", "when": "view == gitpane.repositories" },
+        { "command": "gitpane.worktreeDetails", "when": "view == gitpane.repositories" },
+        { "command": "gitpane.recalculateDiskUsage", "when": "view == gitpane.repositories && config.gitpane.worktrees.showDiskUsage" },
         { "command": "gitpane.sort", "when": "view == gitpane.repositories", "group": "navigation" },
         { "command": "gitpane.openSettings", "when": "view == gitpane.repositories", "group": "navigation" },
         { "command": "gitpane.pickTheme", "when": "view == gitpane.repositories", "group": "navigation" },
@@ -110,6 +115,20 @@
           "default": true,
           "scope": "window",
           "description": "%setting.worktrees.showOutsideWorkspace.description%"
+        },
+        "gitpane.worktrees.showCreationTime": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "order": 21,
+          "description": "%setting.worktrees.showCreationTime.description%"
+        },
+        "gitpane.worktrees.showDiskUsage": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "order": 22,
+          "description": "%setting.worktrees.showDiskUsage.description%"
         },
         "gitpane.submodules.autoDiscover": {
           "type": "boolean",

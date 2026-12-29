@@ -264,6 +264,7 @@ impl App {
         } else if self.show_help {
             self.draw_help(frame, main_area);
         }
+        self.repo_list.draw_popup(frame, main_area);
 
         Ok(())
     }
@@ -440,6 +441,22 @@ impl App {
                 lines.push(Line::from(vec![
                     key("w"),
                     desc(t!("help.toggle_worktrees")),
+                ]));
+                lines.push(Line::from(vec![
+                    key("D"),
+                    desc(t!("help.show_worktree_date")),
+                ]));
+                lines.push(Line::from(vec![
+                    key("z"),
+                    desc(t!("help.show_worktree_size")),
+                ]));
+                lines.push(Line::from(vec![
+                    key("i"),
+                    desc(t!("help.worktree_details")),
+                ]));
+                lines.push(Line::from(vec![
+                    key("Z"),
+                    desc(t!("help.remeasure_worktree")),
                 ]));
                 lines.push(Line::from(vec![
                     key("m"),

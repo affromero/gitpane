@@ -118,6 +118,8 @@ async fn worktree_badges_and_closed_task_attention_triage() {
         worktree_info: vec![
             WorktreeEntry {
                 name: "wt-active".into(),
+                admin_dir: Default::default(),
+                creation: Default::default(),
                 path: wt_active_path.clone(),
                 branch: "custom-active-branch".into(),
                 ahead: 1,
@@ -133,6 +135,8 @@ async fn worktree_badges_and_closed_task_attention_triage() {
             },
             WorktreeEntry {
                 name: "wt-closed".into(),
+                admin_dir: Default::default(),
+                creation: Default::default(),
                 path: wt_closed_path.clone(),
                 branch: "bd-222-finished".into(),
                 ahead: 2,
@@ -643,6 +647,8 @@ async fn focused_pane_switches_selected_repo_worktree_and_activity_on_cd_and_pan
             is_dirty: false,
             worktree_info: vec![WorktreeEntry {
                 name: "beta-wt".into(),
+                admin_dir: Default::default(),
+                creation: Default::default(),
                 path: wt_b.clone(),
                 branch: "feat/grid".into(),
                 ahead: 0,

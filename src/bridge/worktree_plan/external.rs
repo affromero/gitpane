@@ -8,7 +8,9 @@ use super::super::{
     BridgeError,
     changes::{DirectoryIdentity, RepositoryIdentity},
     scope::Scope,
+    status::created_value,
 };
+use crate::worktree_details::created::CreationFacts;
 
 fn head_label(path: &Path) -> Option<String> {
     if !std::fs::symlink_metadata(path).ok()?.file_type().is_file() {
@@ -38,6 +40,8 @@ fn head_label(path: &Path) -> Option<String> {
 
 struct Registration {
     path: PathBuf,
+    /// Set for linked worktrees. The main checkout was never "added".
+    admin_dir: Option<PathBuf>,
     branch: Option<String>,
     prunable: bool,
 }
@@ -71,6 +75,7 @@ fn registrations(
         let wt_base = worktree.base().map_err(error)?;
         paths.push(Registration {
             path: wt_base.components().collect(),
+            admin_dir: Some(worktree.git_dir().to_path_buf()),
             branch,
             prunable,
         });
@@ -81,6 +86,7 @@ fn registrations(
     if let Some(path) = common.workdir() {
         paths.push(Registration {
             path: path.components().collect(),
+            admin_dir: None,
             branch: if include_head {
                 head_label(&repo.common_dir().join("HEAD"))
             } else {
@@ -121,10 +127,12 @@ fn has_registration(repo: &gix::Repository, target: &Path) -> Result<bool, Bridg
 pub(in crate::bridge) fn list(
     scope: &Scope,
     repo: &gix::Repository,
+    created_tolerance_secs: u64,
 ) -> Result<Vec<Value>, BridgeError> {
     let mut result = Vec::new();
     for Registration {
         path,
+        admin_dir,
         branch,
         prunable,
     } in registrations(repo, true)?
@@ -135,6 +143,16 @@ pub(in crate::bridge) fn list(
         let path_text = path.to_str().ok_or_else(|| {
             BridgeError::new("repository_error", "Worktree path is not valid UTF-8")
         })?;
+        // Entry level, so missing and unsummarized worktrees keep it too.
+        let created = admin_dir.map(|admin| {
+            created_value(&CreationFacts::read(&admin, &path), created_tolerance_secs)
+        });
+        let push = |result: &mut Vec<Value>, mut entry: Value| {
+            if let Some(created) = &created {
+                entry["created"] = created.clone();
+            }
+            result.push(entry);
+        };
         let canonical = match path.canonicalize() {
             Ok(canonical) => canonical,
             Err(error) => {
@@ -154,7 +172,7 @@ pub(in crate::bridge) fn list(
                 if prunable && missing {
                     entry["prunable"] = json!(true);
                 }
-                result.push(entry);
+                push(&mut result, entry);
                 continue;
             }
         };
@@ -163,9 +181,11 @@ pub(in crate::bridge) fn list(
         }
         match DirectoryIdentity::read(&canonical).and_then(|identity| identity.fingerprint()) {
             Ok(identity) => {
-                result.push(json!({ "path": path_text, "identity": identity, "branch": branch }))
+                let entry = json!({ "path": path_text, "identity": identity, "branch": branch });
+                push(&mut result, entry);
             }
-            Err(error) => result.push(
+            Err(error) => push(
+                &mut result,
                 json!({ "path": path_text, "identity": null, "branch": branch,
                 "status_error": format!("Worktree is unavailable: {}", error.message) }),
             ),
@@ -329,7 +349,7 @@ mod tests {
         let sibling = sibling.canonicalize().unwrap();
         let scope = Scope::new(vec![main.clone()]).unwrap();
         let gix_repo = crate::git::open_gix(&main).unwrap();
-        let listed = list(&scope, &gix_repo).unwrap();
+        let listed = list(&scope, &gix_repo, 60).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["branch"], "topic");
         let registered = Path::new(listed[0]["path"].as_str().unwrap());
@@ -368,7 +388,7 @@ mod tests {
         );
         let linked_scope = Scope::new(vec![sibling.clone()]).unwrap();
         let linked = crate::git::open_gix(&sibling).unwrap();
-        let listed_main = list(&linked_scope, &linked).unwrap();
+        let listed_main = list(&linked_scope, &linked, 60).unwrap();
         assert_eq!(
             listed_main[0]["branch"],
             repo.head_branch().unwrap().as_str()
@@ -381,7 +401,7 @@ mod tests {
         );
         let saved = temp.path().join("saved-sibling");
         std::fs::rename(&sibling, &saved).unwrap();
-        let unavailable = list(&scope, &gix_repo).unwrap();
+        let unavailable = list(&scope, &gix_repo, 60).unwrap();
         assert_eq!(unavailable.len(), 1);
         assert!(unavailable[0]["identity"].is_null());
         assert_eq!(unavailable[0]["prunable"], true);
@@ -394,7 +414,7 @@ mod tests {
         // Locked missing worktrees remain unavailable but must not be marked prunable.
         let lock_file = repo.common_dir().join("worktrees/sibling/locked");
         std::fs::write(&lock_file, "keep\n").unwrap();
-        let locked = list(&scope, &gix_repo).unwrap();
+        let locked = list(&scope, &gix_repo, 60).unwrap();
         assert_eq!(locked.len(), 1);
         assert!(locked[0]["identity"].is_null());
         assert!(locked[0].get("prunable").is_none());
@@ -403,7 +423,7 @@ mod tests {
         {
             // A dangling symlink at the worktree path must not be marked prunable.
             std::os::unix::fs::symlink(temp.path().join("missing-target"), &sibling).unwrap();
-            let dangling = list(&scope, &gix_repo).unwrap();
+            let dangling = list(&scope, &gix_repo, 60).unwrap();
             assert_eq!(dangling.len(), 1);
             assert!(dangling[0]["identity"].is_null());
             assert!(dangling[0].get("prunable").is_none());

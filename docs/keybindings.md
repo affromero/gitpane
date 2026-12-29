@@ -43,6 +43,9 @@ Back to [README](../README.md).
 | `k` / `↑` | Previous row |
 | `c` | Open commit box for the selected repo or worktree |
 | `w` / `m` / `S` | Expand or collapse worktrees, submodules, or stashes |
+| `D` / `z` | Show or hide worktree [creation dates or disk sizes](worktree-details.md) |
+| `i` | Worktree details popup (any key closes it) |
+| `Z` | Measure worktree disk usage again |
 
 ## Changes Panel
 
@@ -165,4 +168,4 @@ command = "lazygit"
 placement = "inline"             # suspend gitpane and run in the current terminal
 ```
 
-`command` and `placement` follow the same rules as [`[open]`](configuration.md#opening-a-repo-or-worktree), with `{path}` substitution only. Built-in global keys (`o v G A r R t g p P q y a d s = T`, plus `Tab`, `Esc`, `?`, `Menu`, `F6`, `F7`) always take precedence. Panel keys (`j`, `k`, `Enter`, `w`, `m`, `S`) and `L` (language) can be shadowed by a custom binding. Run `gitpane diagnostic` to inspect loaded bindings.
+`command` and `placement` follow the same rules as [`[open]`](configuration.md#opening-a-repo-or-worktree), with `{path}` substitution only. Built-in global keys (`o v G A r R t g p P q y a d s = T`, plus `Tab`, `Esc`, `?`, `Menu`, `F6`, `F7`) always take precedence. Panel keys (`j`, `k`, `Enter`, `w`, `m`, `S`, `D`, `z`, `i`, `Z`) and `L` (language) can be shadowed by a custom binding. Run `gitpane diagnostic` to inspect loaded bindings.

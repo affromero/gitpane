@@ -13,7 +13,14 @@ const ROOT = path.join(__dirname, '..');
 const SRC = path.join(ROOT, 'src');
 const LOCALES = path.join(SRC, 'i18n', 'locales');
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
-const english = readJson(path.join(LOCALES, 'en.json'));
+function readCatalog(tag) {
+  const host = readJson(path.join(LOCALES, `${tag}.json`));
+  const view = readJson(path.join(LOCALES, 'views', `${tag}.json`));
+  assert.ok(Object.keys(host).every(key => !key.startsWith('view.')), tag);
+  assert.ok(Object.keys(view).every(key => key.startsWith('view.')), tag);
+  return { ...host, ...view };
+}
+const english = readCatalog('en');
 const placeholders = message => [...new Set(message.match(/\{\w+\}/g) || [])].sort();
 const pluralBase = key => key.replace(/\.(one|other)$/, '');
 
@@ -39,7 +46,7 @@ function calls(file) {
 
 test('every catalog matches the English keys and placeholders without blanks', () => {
   for (const language of i18n.languages) {
-    const messages = readJson(path.join(LOCALES, `${language}.json`));
+    const messages = readCatalog(language);
     for (const key of Object.keys(english).filter(name => !name.endsWith('.one'))) {
       assert.ok(Object.hasOwn(messages, key), `${language} missing ${key}`);
     }
@@ -56,8 +63,10 @@ test('every catalog matches the English keys and placeholders without blanks', (
 
 test('the language setting offers every catalog and auto', () => {
   const setting = manifest.contributes.configuration.properties['gitpane.language'];
-  const resources = fs.readdirSync(LOCALES).filter(name => name.endsWith('.json')).sort();
-  assert.deepEqual(resources, i18n.languages.map(tag => `${tag}.json`).sort());
+  for (const directory of [LOCALES, path.join(LOCALES, 'views')]) {
+    const resources = fs.readdirSync(directory).filter(name => name.endsWith('.json')).sort();
+    assert.deepEqual(resources, i18n.languages.map(tag => `${tag}.json`).sort());
+  }
   assert.deepEqual([...setting.enum].sort(), [...i18n.languages, i18n.AUTO].sort());
   assert.equal(setting.default, i18n.FALLBACK);
   assert.equal(setting.enumDescriptions.length, setting.enum.length);

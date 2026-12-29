@@ -26,6 +26,7 @@ const { LinkDocuments } = require('./link-documents');
 const { ThemeController } = require('./theme');
 const { ThemePicker } = require('./theme-picker');
 const { WorktreeDisplay } = require('./worktree-display');
+const { WorktreeDetails } = require('./worktree-details');
 const { WorkspaceFetch } = require('./workspace-fetch');
 const { SubmodulePins } = require('./submodule-pins');
 const { HiddenRepositories } = require('./hidden-repositories');
@@ -231,6 +232,7 @@ class GitpaneViewProvider {
     this.worktrees = worktrees;
     this.repositories = repositoriesById;
     this.stashView.prune();
+    const detailFields = this.worktreeDetails?.annotate(repositories);
     const reveals = [];
     for (const [id, entry] of this.worktreeReveals) {
       const current = entry.current();
@@ -240,7 +242,7 @@ class GitpaneViewProvider {
       }
     }
     return {
-      type: 'snapshot', repositories, fontSize: this.fontSize || 0, statusAlignment: this.statusAlignment || 'left',
+      type: 'snapshot', repositories, ...detailFields, fontSize: this.fontSize || 0, statusAlignment: this.statusAlignment || 'left',
       errors: [...children.filter(node => node.type === 'error').map(node => node.message), ...new Set(externalErrors), ...(this.theme?.error ? [this.theme.error] : []),
         ...(this.worktreeDisplay?.error ? [this.worktreeDisplay.error] : []), ...(this.worktreeRevealError ? [this.worktreeRevealError] : []),
         ...(this.showOutsideWorktrees && children.some(node => node.type === 'repo' &&
@@ -868,6 +870,7 @@ async function activate(context) {
       return !!selected && !!await provider.waitForCurrentChange(selected);
     },
     resolveWorktree: id => provider.resolveWorktree(id),
+    holdWorktree: target => provider.worktreeDetails?.hold(target),
     reviewBranch: openRepoPanel(review),
     openGithub: openRepoPanel(github),
     openTasks: openRepoPanel(tasks),
@@ -901,6 +904,7 @@ async function activate(context) {
       if (refreshed.includes(sidebarGraph.repoKey)) await sidebarGraph.pollRevision();
     },
     refresh: () => provider.refresh() });
+  context.subscriptions.push(new WorktreeDetails(vscode, provider, backend, worktreeDisplay, output));
   const settings = new ViewSettings(vscode, context, tree, provider, [graph, sidebarGraph, comparisons], prInbox);
   context.subscriptions.push(settings, backend, theme, worktreeDisplay, themePicker, tree, provider, links, graph, comparisons, workspaceViews, review, github, tasks, prInbox, sessions, terminals, launchers, submodules, pins, hidden, workspaceRepositories, mutations,
     vscode.window.registerWebviewViewProvider('gitpane.repositories', provider),

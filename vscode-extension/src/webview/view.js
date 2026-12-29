@@ -35,6 +35,7 @@ let selected = typeof saved.selected === 'string' ? saved.selected : undefined;
 let snapshot = { repositories: [], errors: [], loading: true };
 let lastSnapshotRender;
 let lastSavedState;
+let reportedWorktrees;
 let changesOwner;
 let hostSelectedOwner;
 let visible = [];
@@ -460,6 +461,7 @@ function render() {
       if (wtLive) worktreeDetails.push(wtLive.aria);
       else if (worktree.live) worktreeDetails.push(t('view.state.live_session'));
       if (!worktree.available && !worktree.external) worktreeDetails.push(t('view.state.repository_unavailable'));
+      if (worktree.details) worktreeDetails.push(...window.GitpaneWorktreeDetails.describe(worktree.details).map(part => part.text));
       const worktreeLabel = worktreeDetails.filter(Boolean).join(t('view.list_separator'));
       const worktreeGroups = worktree.available && Array.isArray(worktree.groups) ? worktree.groups : [];
       const worktreeExpanded = !snapshot.separateChanges && expanded.has(worktreeKey);
@@ -470,6 +472,9 @@ function render() {
         worktreeGroups.length > 0 || worktreeHasPage || !!worktree.submodules?.length,
         worktreeExpanded || (!!worktree.submodules?.length && submodulesExpanded(worktree)), key);
       worktreeItem.item.classList.add('worktree-item');
+      // The reasons behind a value are tooltips; this reaches them without a pointer.
+      if (worktree.details) worktreeItem.item.setAttribute('aria-description',
+        window.GitpaneWorktreeDetails.describe(worktree.details).map(part => part.title).join('\n'));
       worktreeItem.item.style.setProperty('--owner-depth', depth + 1);
       worktreeItem.worktreeId = worktree.id;
       worktreeItem.owner = worktree;
@@ -499,6 +504,7 @@ function render() {
   for (const id of pendingPages.keys()) if (!owners.has(id)) pendingPages.delete(id);
   for (const id of pendingStashFiles.keys()) if (!stashIds.has(id)) pendingStashFiles.delete(id);
   for (const id of transientWorktreeVisibility.keys()) if (!owners.has(id)) transientWorktreeVisibility.delete(id);
+  if (!changesMode) reportShownWorktrees();
   syncSearch();
   if (!changesMode && snapshot.selectedOwnerId !== hostSelectedOwner) {
     const owner = ownerById.get(snapshot.selectedOwnerId);
@@ -522,6 +528,19 @@ function render() {
     else visibleByKey.get(selected)?.item.focus();
   }
   save();
+}
+
+// Disk usage is only measured for worktree rows that are actually listed.
+function reportShownWorktrees() {
+  if (!snapshot.reportShownWorktrees) {
+    reportedWorktrees = undefined;
+    return;
+  }
+  const ids = visible.filter(item => item.worktreeId).map(item => item.worktreeId);
+  const key = JSON.stringify(ids);
+  if (key === reportedWorktrees) return;
+  reportedWorktrees = key;
+  vscode.postMessage({ type: 'shownWorktrees', ids });
 }
 
 function rootRepositoryItem(item) {

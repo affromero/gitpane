@@ -152,6 +152,12 @@ body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) #repositories >
 .repo-row .submodule-name { color: var(--submodule); }
 .repo-row .name, .worktree-row .name { margin-inline-start: clamp(0px, calc(var(--owner-depth, 0) * 2ch), 100% - 2ch); }
 .external-worktree-row .name { grid-column: 2 / 4; }
+.worktree-row { row-gap: 0; }
+/* Under the columns it spans, without widening any of them. */
+.worktree-details { grid-column: 2 / -1; contain: inline-size; display: flex; flex-wrap: wrap; column-gap: 2ch; min-width: 0;
+  margin-inline-start: clamp(0px, calc(var(--owner-depth, 0) * 2ch), 100% - 2ch); color: var(--muted); font-size: .92em; }
+.worktree-details > span { min-width: 0; overflow-wrap: anywhere; }
+.treeitem:focus > .row .worktree-details { color: inherit; }
 .dirty { color: var(--gitpane-repo-list-dirty-marker, var(--dirty)); }
 .count { color: var(--gitpane-repo-list-file-count, var(--dirty)); }
 .modified { color: var(--gitpane-file-list-status-modified, var(--dirty)); }
@@ -244,10 +250,11 @@ body.vscode-high-contrast-light .treeitem[aria-selected="true"] > .row button { 
   body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) #repositories > .repository-item[data-focus-dimmed="true"] { opacity: 1; }
   .treeitem[aria-selected="true"] > .row span,
   .treeitem[aria-selected="true"] > .row button,
-  .treeitem:focus > .row .submodule-action { color: inherit; }
+  .treeitem:focus > .row .submodule-action,
+  .treeitem > .row .worktree-details span { color: inherit; }
   .dirty, .count, .branch, .ahead, .behind, .worktree, .modified,
   .added, .deleted, .renamed, .untracked, .conflicted, .stash, .dirty-submodule, .unpushed-submodule, .live, .live-working, .live-blocked, .live-done, .live-error, .task-badge, .pin,
   .graph-action, .menu-action, .worktree-action, .repo-row .submodule-action,
-  .worktree-row .submodule-action, .worktree-row > .name { color: CanvasText; }
+  .worktree-row .submodule-action, .worktree-row > .name, .worktree-details { color: CanvasText; }
   .treeitem:focus > .row { outline: 1px solid Highlight; }
 }

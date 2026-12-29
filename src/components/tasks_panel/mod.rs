@@ -1,5 +1,6 @@
 mod activity;
 mod detail;
+pub(super) use detail::readiness_caption;
 mod render;
 #[cfg(test)]
 mod tests;

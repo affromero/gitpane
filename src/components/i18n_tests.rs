@@ -22,7 +22,7 @@ use crate::theme::Theme;
 
 /// Rendered rows. The cell covered by a wide character is dropped, and every
 /// row is checked to still occupy exactly `width` cells.
-fn screen(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> String {
+pub(super) fn screen(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(draw).unwrap();
     let buffer = terminal.backend().buffer();

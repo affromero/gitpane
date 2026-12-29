@@ -31,6 +31,10 @@ impl App {
             self.action_tx.send(Action::Quit)?;
             return Ok(());
         }
+        // The worktree details popup is drawn over everything; any key closes it.
+        if self.repo_list.details.popup.take().is_some() {
+            return Ok(());
+        }
         if self.fetch_diagnostics.is_some() {
             self.fetch_diagnostics_key(key.code)?;
             return Ok(());
@@ -478,6 +482,14 @@ impl App {
         Ok(())
     }
     pub(super) fn handle_mouse_event(&mut self, mouse: crossterm::event::MouseEvent) -> Result<()> {
+        if self.repo_list.details.popup.is_some() {
+            if matches!(mouse.kind, crossterm::event::MouseEventKind::Down(_)) {
+                self.cancel_mouse_gestures();
+                self.repo_list.details.popup = None;
+                self.action_tx.send(Action::Render)?;
+            }
+            return Ok(());
+        }
         if self.workflow.is_open() || self.fetch_diagnostics.is_some() {
             return Ok(());
         }

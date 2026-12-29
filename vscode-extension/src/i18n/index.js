@@ -1,7 +1,7 @@
 'use strict';
 
-// Extension-host translations. Text lives in locales/<tag>.json. To add a
-// language, add that file, its tag to ALIASES and the `gitpane.language` setting in
+// Extension and webview messages live in locales/ and locales/views/.
+// To add a language, add both catalogs, its tag to ALIASES and the `gitpane.language` setting in
 // package.json (plus package.nls.<tag>.json for VS Code's own menus).
 const fs = require('node:fs');
 const path = require('node:path');
@@ -22,7 +22,9 @@ let messagesTag;
 
 function catalog(language) {
   if (!catalogs.has(language)) {
-    catalogs.set(language, JSON.parse(fs.readFileSync(path.join(LOCALES, `${language}.json`), 'utf8')));
+    const file = `${language}.json`;
+    const read = (...parts) => JSON.parse(fs.readFileSync(path.join(LOCALES, ...parts), 'utf8'));
+    catalogs.set(language, { ...read(file), ...read('views', file) });
   }
   return catalogs.get(language);
 }

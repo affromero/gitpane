@@ -62,7 +62,7 @@ pub(in crate::bridge) fn collect(
                 Ok(())
             };
             proof()?;
-            let summary = status::query(&child, scope, config, false, true, &[])?;
+            let summary = status::query(&child, scope, config, None, true, &[])?;
             let children = walk(scope, root, &child, config, &next, remaining)?;
             proof()?;
             result.push(json!({ "path": item["path"], "repo": item["repo"],

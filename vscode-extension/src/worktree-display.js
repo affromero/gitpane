@@ -13,6 +13,7 @@ class WorktreeDisplay {
     this.reviewConfigured = false;
     this.githubEnabled = true;
     this.githubInbox = 'selected';
+    this.diskUsage = undefined;
     this.error = undefined;
     this.disposed = false;
     this.subscription = backend.onDidChange(state => {
@@ -26,6 +27,7 @@ class WorktreeDisplay {
       this.reviewConfigured = false;
       this.githubEnabled = true;
       this.githubInbox = 'selected';
+      this.diskUsage = undefined;
       this.error = undefined;
       this.notify();
     });
@@ -54,8 +56,14 @@ class WorktreeDisplay {
           (config.review_configured !== undefined && typeof config.review_configured !== 'boolean') ||
           (config.github_enabled !== undefined && typeof config.github_enabled !== 'boolean') ||
           (config.github_inbox !== undefined && !['off', 'selected', 'local', 'global'].includes(config.github_inbox))) throw new Error('Gitpane returned invalid launcher settings.');
+      const disk = config.disk_usage;
+      if (disk !== undefined && (typeof disk?.auto_measure !== 'boolean' || !Number.isSafeInteger(disk.max_concurrent) ||
+          disk.max_concurrent < 0 || !(disk.invalid_key === null || typeof disk.invalid_key === 'string'))) {
+        throw new Error('Gitpane returned invalid disk usage settings.');
+      }
       if (this.disposed || this.backend.generation !== generation || this.epoch !== epoch) return;
       this.value = config.expand_worktrees;
+      this.diskUsage = disk;
       this.launcherKeys = config.launcher_keys || [];
       this.reviewConfigured = config.review_configured === true;
       this.githubEnabled = config.github_enabled !== false;
@@ -68,6 +76,7 @@ class WorktreeDisplay {
       this.reviewConfigured = false;
       this.githubEnabled = true;
       this.githubInbox = 'selected';
+      this.diskUsage = undefined;
       if (this.backend.state?.status === 'error') {
         this.error = undefined;
         this.generation = undefined;

@@ -63,6 +63,8 @@ expand_worktrees = true       # Show linked worktrees on startup (`w` toggles)
 sort = "alphabetical"         # "alphabetical", "reverse", or "dirty" (`s` cycles)
 show_liveness = true          # Show live multiplexer/agent indicators and Activity auto-follow
 language = "en"               # "en", "zh-TW", or "auto" (terminal locale); `L` switches
+show_worktree_created = false # Creation date under worktree rows (`D` toggles)
+show_worktree_size = false    # Disk size under worktree rows (`z` toggles)
 
 [graph]
 branches = "all"              # "all", "local", "remote", or "none"
@@ -175,7 +177,13 @@ When `leaf` or `rexstage` is on `PATH`, Gitpane adds optional context-menu actio
 [worktree]
 dir = "~/worktrees"   # create new worktrees at <dir>/<repo>-<branch>
 open_on_create = true # automatically launch [open] on creation
+date_format = "%Y-%m-%d %H:%M"       # creation dates
+date_format_short = "%y-%m-%d %H:%M" # creation dates in narrow lists
+time_zone = "local"                  # or an IANA name such as "Asia/Taipei"
+created_tolerance_secs = 60          # how far log and file times may differ
 ```
+
+- **Created date and disk size:** off by default, switched with `D` and `z`. Sources, limits and the `[disk_usage]` settings are in [worktree-details.md](worktree-details.md).
 
 ### Worktree lag against default or custom base branch
 

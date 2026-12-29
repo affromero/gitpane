@@ -40,6 +40,8 @@ pub(super) fn stash_entry(index: usize) -> StashEntry {
 pub(super) fn worktree_entry(name: &str) -> WorktreeEntry {
     WorktreeEntry {
         name: name.to_string(),
+        admin_dir: Default::default(),
+        creation: Default::default(),
         path: PathBuf::from(format!("/wt/{name}")),
         branch: name.to_string(),
         ahead: 0,
@@ -69,6 +71,7 @@ pub(super) fn make_list_with_expand(paths: &[&str], expand_worktrees: bool) -> R
     )
 }
 
+mod details;
 mod disclosure;
 mod i18n;
 mod render;

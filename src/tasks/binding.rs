@@ -207,6 +207,8 @@ mod tests {
     fn wt(branch: &str, bound_task_id: Option<&str>) -> WorktreeEntry {
         WorktreeEntry {
             name: branch.into(),
+            admin_dir: Default::default(),
+            creation: Default::default(),
             path: PathBuf::from(format!("/tmp/{branch}")),
             branch: branch.into(),
             ahead: 0,
