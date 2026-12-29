@@ -1,6 +1,7 @@
 mod extra;
 
 use super::*;
+use crate::i18n::t;
 
 #[derive(Clone, Copy)]
 enum StatusPollMode {
@@ -13,10 +14,8 @@ enum StatusPollMode {
 impl App {
     pub(super) fn handle_action(&mut self, action: Action, tui: &mut Tui) -> Result<()> {
         if self.file_list.is_stash() && action.is_workspace_file_action() {
-            self.action_tx.send(Action::Error(
-                "Stash preview is read-only; return to the working tree to change files"
-                    .to_string(),
-            ))?;
+            self.action_tx
+                .send(Action::Error(t!("app.stash_readonly").to_string()))?;
             return Ok(());
         }
         match action {
@@ -27,10 +26,8 @@ impl App {
                 } else {
                     self.should_quit = true;
                     if MUTATING_GIT_OPS.load(Ordering::SeqCst) > 0 {
-                        self.action_tx.send(Action::Error(
-                            "waiting for a git operation to finish; press q again to quit now"
-                                .to_string(),
-                        ))?;
+                        self.action_tx
+                            .send(Action::Error(t!("app.quit_waiting").to_string()))?;
                     }
                 }
             }
@@ -194,8 +191,9 @@ impl App {
                 // repo's own graph.
                 self.context_menu.hide();
                 if self.repo_list.selected_submodule_uninitialized() {
-                    self.action_tx
-                        .send(Action::Error("Submodule is not initialized".to_string()))?;
+                    self.action_tx.send(Action::Error(
+                        t!("app.submodule_not_initialized").to_string(),
+                    ))?;
                     return Ok(());
                 }
                 // A submodule/worktree context owns the graph: refresh from its
@@ -268,7 +266,7 @@ impl App {
                 // git error.
                 if branch.starts_with('-') {
                     self.action_tx
-                        .send(Action::Error("branch name cannot start with '-'".into()))?;
+                        .send(Action::Error(t!("app.branch_dash").into()))?;
                 } else {
                     let new_path =
                         crate::config::worktree_path(&self.config.worktree, repo, branch);
@@ -368,6 +366,7 @@ impl App {
                         self.run_launch_plan(plan, p.dir, p.label, tui)?;
                     }
                     Some(PendingPick::GotoSession) => self.goto_session(value),
+                    Some(PendingPick::Language) => self.commit_language(value)?,
                     None => {}
                 }
             }
@@ -436,9 +435,10 @@ impl App {
                 self.tasks.last_followed_pane = None;
                 self.refresh_live_activity(false);
                 if self.liveness_error.is_none() {
-                    let _ = self.action_tx.send(Action::Error(format!(
-                        "{} liveness failed: {error}",
-                        self.mux.display_name()
+                    let _ = self.action_tx.send(Action::Error(t!(
+                        "app.liveness_failed",
+                        backend = self.mux.display_name(),
+                        error = error
                     )));
                 }
                 self.liveness_error = Some(error);
@@ -539,7 +539,7 @@ impl App {
                         let _ = tx.send(Action::StatusQueryDone(repo_id));
                         match mode {
                             StatusPollMode::ManualFetch => {
-                                let _ = tx.send(Action::Error(format!("Failed to query: {e}")));
+                                let _ = tx.send(Action::Error(t!("app.query_failed", error = e)));
                             }
                             StatusPollMode::BackgroundFetch => {
                                 tracing::debug!("Fetch poll failed for {}: {}", path.display(), e);
@@ -561,7 +561,8 @@ impl App {
                                     );
                                     let _ = tx.send(Action::DiscoverNewRepos);
                                 } else {
-                                    let _ = tx.send(Action::Error(format!("Failed to query: {e}")));
+                                    let _ =
+                                        tx.send(Action::Error(t!("app.query_failed", error = e)));
                                 }
                             }
                         }
@@ -590,9 +591,9 @@ impl App {
             .and_then(|sm| sm.state.clone())
             == Some(crate::git::status::SubmoduleState::Uninitialized);
         if uninitialized {
-            self.action_tx.send(Action::Error(format!(
-                "Submodule {} is not initialized",
-                sub_path.display()
+            self.action_tx.send(Action::Error(t!(
+                "app.submodule_not_initialized_named",
+                path = sub_path.display()
             )))?;
             return Ok(());
         }
@@ -613,7 +614,7 @@ impl App {
                 Ok(clipboard) => self.clipboard = Some(clipboard),
                 Err(error) => {
                     self.error_message =
-                        Some((format!("clipboard failed: {error}"), Instant::now()));
+                        Some((t!("app.clipboard_failed", error = error), Instant::now()));
                     return;
                 }
             }
@@ -621,13 +622,14 @@ impl App {
         let clipboard = self.clipboard.as_mut().expect("just initialized above");
         match clipboard.set_text(text) {
             Ok(()) => {
-                self.success_message = Some(("Copied to clipboard".to_string(), Instant::now()));
+                self.success_message = Some((t!("app.copied").to_string(), Instant::now()));
             }
             Err(error) => {
                 // The connection may be stale (e.g. compositor restarted);
                 // drop it so the next copy retries from scratch.
                 self.clipboard = None;
-                self.error_message = Some((format!("clipboard failed: {error}"), Instant::now()));
+                self.error_message =
+                    Some((t!("app.clipboard_failed", error = error), Instant::now()));
             }
         }
     }

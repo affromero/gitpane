@@ -1,6 +1,7 @@
 'use strict';
 
 const { relativeFile } = require('./change-pager');
+const { t } = require('./i18n');
 
 const OID = /^[a-f0-9]{40,64}$/;
 const IDENTITY = /^[a-f0-9]{64}$/;
@@ -78,7 +79,7 @@ function createStashSource(backend) {
 
 function unsupportedStashSource() {
   const fail = () => {
-    const error = new Error('The configured Gitpane backend does not support stash previews. Update the backend and try again.');
+    const error = new Error(t('stash.previews_unsupported'));
     error.code = 'unsupported_backend';
     return Promise.reject(error);
   };

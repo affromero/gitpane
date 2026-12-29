@@ -1,6 +1,7 @@
 'use strict';
 
 const { BridgeError } = require('./bridge-client');
+const { t } = require('./i18n');
 
 async function openChangesSession(manager, repo) {
   const snapshot = await manager.mutationSnapshot();
@@ -9,8 +10,8 @@ async function openChangesSession(manager, repo) {
   const anchor = external ? await manager.realpath(external.selection.repo) : repoPath;
   const valid = () => manager.isCurrentMutation(snapshot, anchor) &&
     (!external || (manager.externalSelections.get(repo) === external && external.guard()));
-  if (!valid()) throw new BridgeError('workspace_changed', 'Workspace changed before checking the file.');
-  if (manager.verifyClients.size >= 4) throw new BridgeError('busy', 'Too many file checks are running. Try again.');
+  if (!valid()) throw new BridgeError('workspace_changed', t('change.check_workspace_changed_before'));
+  if (manager.verifyClients.size >= 4) throw new BridgeError('busy', t('change.check_busy'));
   let failure;
   const client = manager.createClient(snapshot.executable, {
     onStderr: chunk => manager.output?.append(chunk),
@@ -31,20 +32,20 @@ async function openChangesSession(manager, repo) {
     return !closed && valid() && resolved === repoPath && currentAnchor === anchor;
   };
   const run = async operation => {
-    if (!await current()) throw new BridgeError('workspace_changed', 'Workspace changed before checking the file.');
+    if (!await current()) throw new BridgeError('workspace_changed', t('change.check_workspace_changed_before'));
     if (failure) throw failure;
     let result;
     try { result = await operation(); }
     catch (error) {
-      if (manager.disposed || closed || !valid()) throw new BridgeError('workspace_changed', 'Workspace changed while checking the file.');
+      if (manager.disposed || closed || !valid()) throw new BridgeError('workspace_changed', t('change.check_workspace_changed_while'));
       throw error;
     }
-    if (!await current()) throw new BridgeError('workspace_changed', 'Workspace changed while checking the file.');
+    if (!await current()) throw new BridgeError('workspace_changed', t('change.check_workspace_changed_while'));
     return result;
   };
   try {
     await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
-    if (!await current()) throw new BridgeError('workspace_changed', 'Workspace changed before checking the file.');
+    if (!await current()) throw new BridgeError('workspace_changed', t('change.check_workspace_changed_before'));
     if (failure) throw failure;
     const externalRead = (method, params) => client.request('external_worktree_read',
       { selection: external.selection, method, params: { repo, ...params } });
@@ -57,7 +58,7 @@ async function openChangesSession(manager, repo) {
     };
   } catch (error) {
     close();
-    if (manager.disposed || !valid()) throw new BridgeError('workspace_changed', 'Workspace changed before checking the file.');
+    if (manager.disposed || !valid()) throw new BridgeError('workspace_changed', t('change.check_workspace_changed_before'));
     throw error;
   }
 }

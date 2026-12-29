@@ -1,5 +1,7 @@
 'use strict';
 
+const { t } = require('./i18n');
+
 const AGENT_STATES = new Set(['blocked', 'error', 'working', 'done', 'idle']);
 
 function sameLiveMap(first, second) {
@@ -42,7 +44,11 @@ class SessionLiveness {
     this.signature = undefined;
     this.live = new Map();
     this.status = new Map();
-    this.error = undefined;
+    this.failure = undefined;
+  }
+
+  get error() {
+    return this.failure === undefined ? undefined : t('live.sessions_error', { error: this.failure });
   }
 
   setVisible(visible) {
@@ -55,7 +61,7 @@ class SessionLiveness {
       this.backend.cancelSessionLiveness();
       this.live.clear();
       this.status.clear();
-      this.error = undefined;
+      this.failure = undefined;
       this.signature = undefined;
       this.lastProbe = undefined;
       return;
@@ -72,7 +78,7 @@ class SessionLiveness {
     this.epoch++;
     this.live.clear();
     this.status.clear();
-    this.error = undefined;
+    this.failure = undefined;
     if (this.pending) this.backend.cancelSessionLiveness();
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = undefined;
@@ -85,7 +91,7 @@ class SessionLiveness {
     this.backend.cancelSessionLiveness();
     this.live.clear();
     this.status.clear();
-    this.error = undefined;
+    this.failure = undefined;
     this.lastProbe = undefined;
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = undefined;
@@ -113,16 +119,16 @@ class SessionLiveness {
     const generation = this.backend.generation;
     this.lastProbe = signature;
     if (!targets.length) {
-      const changed = this.live.size > 0 || this.status.size > 0 || this.error !== undefined;
+      const changed = this.live.size > 0 || this.status.size > 0 || this.failure !== undefined;
       this.live.clear();
       this.status.clear();
-      this.error = undefined;
+      this.failure = undefined;
       if (changed) this.tree.changed();
       return;
     }
     const previousLive = this.live;
     const previousStatus = this.status;
-    const previousError = this.error;
+    const previousError = this.failure;
     try {
       const paths = targets.map(target => target.path);
       const result = await this.backend.sessionLiveness(paths);
@@ -148,7 +154,7 @@ class SessionLiveness {
         });
       }
       this.status = nextStatus;
-      this.error = undefined;
+      this.failure = undefined;
     } catch (error) {
       if (!this.visible || this.disposed || epoch !== this.epoch || generation !== this.backend.generation ||
           signature !== JSON.stringify(this.tree.sessionTargets())) {
@@ -157,9 +163,9 @@ class SessionLiveness {
       }
       this.live = new Map();
       this.status = new Map();
-      this.error = `Gitpane sessions: ${error?.message || String(error)}`;
+      this.failure = error?.message || String(error);
     }
-    if (this.error !== previousError || !sameLiveMap(previousLive, this.live) || !sameStatusMap(previousStatus, this.status)) {
+    if (this.failure !== previousError || !sameLiveMap(previousLive, this.live) || !sameStatusMap(previousStatus, this.status)) {
       this.tree.changed();
     }
   }

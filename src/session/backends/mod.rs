@@ -13,6 +13,7 @@ pub(crate) mod types;
 pub(crate) mod wezterm;
 pub(crate) mod zellij;
 
+use crate::i18n::t;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -80,6 +81,15 @@ pub(crate) const BACKEND_NAMES: &[&str] = &[
     "kitty",
 ];
 
+/// Caption for a `launcher::goto_placement` value.
+fn placement_caption(placement: &str) -> &str {
+    match placement {
+        "new tab" => t!("session.placement_new_tab"),
+        "new window" => t!("session.placement_new_window"),
+        other => other,
+    }
+}
+
 impl Multiplexer {
     /// Parse a backend name used by `[session] backend` and the VS Code bridge.
     pub(crate) fn from_name(name: &str) -> Option<Self> {
@@ -134,30 +144,51 @@ impl Multiplexer {
     /// Singular and plural nouns describing a live session target in menus.
     pub(crate) fn session_nouns(self) -> (&'static str, &'static str) {
         match self {
-            Self::Herdr => ("herdr tab", "herdr tabs"),
-            Self::HerdrCore | Self::HerdrApp => ("Herdr terminal", "Herdr terminals"),
-            Self::Rex => ("Rex block", "Rex blocks"),
-            Self::Orca => ("Orca terminal", "Orca terminals"),
-            Self::Cmux => ("cmux workspace", "cmux workspaces"),
-            Self::Zellij => ("Zellij tab", "Zellij tabs"),
-            Self::WezTerm => ("WezTerm pane", "WezTerm panes"),
-            Self::Kitty => ("Kitty window", "Kitty windows"),
-            Self::Tmux | Self::None => ("tmux", "tmux sessions"),
+            Self::Herdr => (t!("session.noun_herdr_tab"), t!("session.noun_herdr_tabs")),
+            Self::HerdrCore | Self::HerdrApp => (
+                t!("session.noun_herdr_terminal"),
+                t!("session.noun_herdr_terminals"),
+            ),
+            Self::Rex => (t!("session.noun_rex_block"), t!("session.noun_rex_blocks")),
+            Self::Orca => (
+                t!("session.noun_orca_terminal"),
+                t!("session.noun_orca_terminals"),
+            ),
+            Self::Cmux => (
+                t!("session.noun_cmux_workspace"),
+                t!("session.noun_cmux_workspaces"),
+            ),
+            Self::Zellij => (
+                t!("session.noun_zellij_tab"),
+                t!("session.noun_zellij_tabs"),
+            ),
+            Self::WezTerm => (
+                t!("session.noun_wezterm_pane"),
+                t!("session.noun_wezterm_panes"),
+            ),
+            Self::Kitty => (
+                t!("session.noun_kitty_window"),
+                t!("session.noun_kitty_windows"),
+            ),
+            Self::Tmux | Self::None => (t!("session.noun_tmux"), t!("session.noun_tmux_sessions")),
         }
     }
 
     /// Suffix shown on context menu goto entries (e.g. `" (focus terminal)"`).
     pub(crate) fn focus_suffix(self, goto_command: &str) -> String {
         match self {
-            Self::Herdr | Self::Zellij => " (focus tab)".to_string(),
-            Self::HerdrApp | Self::Orca => " (focus terminal)".to_string(),
-            Self::Rex => " (focus block)".to_string(),
-            Self::Cmux => " (focus workspace)".to_string(),
-            Self::WezTerm => " (focus pane)".to_string(),
-            Self::Kitty => " (focus window)".to_string(),
-            Self::HerdrCore => " (attach)".to_string(),
+            Self::Herdr | Self::Zellij => t!("session.focus_tab").to_string(),
+            Self::HerdrApp | Self::Orca => t!("session.focus_terminal").to_string(),
+            Self::Rex => t!("session.focus_block").to_string(),
+            Self::Cmux => t!("session.focus_workspace").to_string(),
+            Self::WezTerm => t!("session.focus_pane").to_string(),
+            Self::Kitty => t!("session.focus_window").to_string(),
+            Self::HerdrCore => t!("session.attach_suffix").to_string(),
             Self::Tmux | Self::None => match launcher::goto_placement(goto_command) {
-                Some(placement) => format!(" ({placement})"),
+                Some(placement) => t!(
+                    "session.placement_suffix",
+                    placement = placement_caption(placement)
+                ),
                 None => String::new(),
             },
         }
@@ -166,17 +197,20 @@ impl Multiplexer {
     /// Title for the `G` picker when multiple live sessions exist for a path.
     pub(crate) fn picker_title(self, goto_command: &str) -> String {
         match self {
-            Self::HerdrApp | Self::HerdrCore => "Open Herdr terminal".to_string(),
-            Self::Herdr => "Open herdr tab".to_string(),
-            Self::Rex => "Open Rex block".to_string(),
-            Self::Orca => "Open Orca terminal".to_string(),
-            Self::Cmux => "Open cmux workspace".to_string(),
-            Self::Zellij => "Open Zellij tab".to_string(),
-            Self::WezTerm => "Open WezTerm pane".to_string(),
-            Self::Kitty => "Open Kitty window".to_string(),
+            Self::HerdrApp | Self::HerdrCore => t!("session.title_herdr_terminal").to_string(),
+            Self::Herdr => t!("session.title_herdr_tab").to_string(),
+            Self::Rex => t!("session.title_rex_block").to_string(),
+            Self::Orca => t!("session.title_orca_terminal").to_string(),
+            Self::Cmux => t!("session.title_cmux_workspace").to_string(),
+            Self::Zellij => t!("session.title_zellij_tab").to_string(),
+            Self::WezTerm => t!("session.title_wezterm_pane").to_string(),
+            Self::Kitty => t!("session.title_kitty_window").to_string(),
             Self::Tmux | Self::None => match launcher::goto_placement(goto_command) {
-                Some(placement) => format!("Open session ({placement})"),
-                None => "Open session".to_string(),
+                Some(placement) => t!(
+                    "session.title_session_placement",
+                    placement = placement_caption(placement)
+                ),
+                None => t!("session.title_session").to_string(),
             },
         }
     }
@@ -184,15 +218,15 @@ impl Multiplexer {
     /// Message shown when pressing `G` on a repo/worktree with no live session.
     pub(crate) fn no_live_session_message(self) -> &'static str {
         match self {
-            Self::HerdrApp | Self::HerdrCore => "no live Herdr terminal here",
-            Self::Herdr => "no live herdr tab here",
-            Self::Rex => "no live Rex block here",
-            Self::Orca => "no live Orca terminal here",
-            Self::Cmux => "no live cmux workspace here",
-            Self::Zellij => "no live Zellij tab here",
-            Self::WezTerm => "no live WezTerm pane here",
-            Self::Kitty => "no live Kitty window here",
-            Self::Tmux | Self::None => "no live tmux session here",
+            Self::HerdrApp | Self::HerdrCore => t!("session.none_herdr_terminal"),
+            Self::Herdr => t!("session.none_herdr_tab"),
+            Self::Rex => t!("session.none_rex"),
+            Self::Orca => t!("session.none_orca"),
+            Self::Cmux => t!("session.none_cmux"),
+            Self::Zellij => t!("session.none_zellij"),
+            Self::WezTerm => t!("session.none_wezterm"),
+            Self::Kitty => t!("session.none_kitty"),
+            Self::Tmux | Self::None => t!("session.none_tmux"),
         }
     }
 

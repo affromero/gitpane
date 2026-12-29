@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const i18nClient = require('./i18n-client');
 const { spawnSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 
@@ -199,6 +200,8 @@ const scenario = String.raw`
     frame.contentWindow.acquireVsCodeApi = () => ({ postMessage() {}, getState: () => saved, setState() {} });
     for (const original of Array.from(document.scripts).slice(1, -1)) {
       const script = reopened.createElement('script');
+      script.type = original.type;
+      script.id = original.id;
       script.textContent = original.textContent;
       reopened.body.appendChild(script);
     }
@@ -223,7 +226,7 @@ try {
     const light = mode === 'light' || mode === 'high-contrast-light';
     const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>:root{${colors}--vscode-sideBar-background:${light ? '#fff' : '#1e1e1e'};--vscode-sideBar-foreground:${light ? '#222' : '#ddd'};--vscode-list-activeSelectionBackground:#315e8a;--vscode-list-activeSelectionForeground:#fff;--vscode-list-inactiveSelectionBackground:#394252;--vscode-list-inactiveSelectionForeground:#fff;--vscode-focusBorder:#fff;}${stylesheet}</style></head>
       <body class="${bodyClass}"><div id="messages"></div><button id="start-search"></button><div id="search-box" hidden><input id="file-search"><button id="search-prev"></button><button id="search-next"></button><div id="search-status"></div></div><div id="repositories" role="tree" style="width:210px"></div>
-      <script>window.acquireVsCodeApi=()=>({postMessage(){},getState(){return {}},setState(state){window.savedGitpaneState=state}});</script>${scripts.map(script => `<script>${script}</script>`).join('')}<script>${scenario.replace('EXPECT_FORCED', String(mode === 'forced')).replaceAll('MODE', JSON.stringify(mode))}</script></body></html>`;
+      <script>window.acquireVsCodeApi=()=>({postMessage(){},getState(){return {}},setState(state){window.savedGitpaneState=state}});</script>${i18nClient()}${scripts.map(script => `<script>${script}</script>`).join('')}<script>${scenario.replace('EXPECT_FORCED', String(mode === 'forced')).replaceAll('MODE', JSON.stringify(mode))}</script></body></html>`;
     const fixture = path.join(temporary, `${mode}.html`);
     fs.writeFileSync(fixture, html);
     const args = ['--headless', '--disable-gpu', '--disable-background-networking', '--no-first-run', '--disable-extensions',

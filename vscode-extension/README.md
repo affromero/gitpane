@@ -392,6 +392,7 @@ also search Settings for `@ext:affromero.gitpane-vscode`.
 
 | Setting | Default | Behavior |
 |---------|---------|----------|
+| `gitpane.language` | `en` | Interface language: `en`, `zh-TW`, or `auto` to follow VS Code's display language. Command names and settings always follow VS Code's display language. |
 | `gitpane.fontSize` | `0` | Text size in pixels across Gitpane's three panes. `0` follows the editor font size; choose 8 to 40 for a fixed size. |
 | `gitpane.statusAlignment` | `left` | Align repository and worktree status indicators and actions to the left or right of the Status column. |
 | `gitpane.sortOrder` | `remember` | Remember the toolbar sort per workspace. Explicit choices are `workspace` (changed repositories first, then path), `alphabetical`, `reverse` and `dirty`. |

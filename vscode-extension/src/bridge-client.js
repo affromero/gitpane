@@ -4,6 +4,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { UTF8_DECODER, isSha256Hex } = require('./shared');
+const { t } = require('./i18n');
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
@@ -41,20 +42,20 @@ class BridgeClient {
   }
 
   start() {
-    if (this.disposed) throw new BridgeError('disposed', 'Gitpane service has been disposed.');
+    if (this.disposed) throw new BridgeError('disposed', t('backend.service_disposed'));
     if (this.child) return;
     const child = this.spawn(this.executable, this.serviceArgs, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     this.child = child;
     this.lastChild = child;
     this.closed = new Promise(resolve => child.once('close', resolve));
     child.stdout.on('data', chunk => this.receive(child, chunk));
-    child.stdout.on('error', error => this.abort(child, new BridgeError('io_error', `Gitpane service output failed: ${error.message}`)));
-    child.stdin.on('error', error => this.abort(child, new BridgeError('io_error', `Gitpane service input failed: ${error.message}`)));
+    child.stdout.on('error', error => this.abort(child, new BridgeError('io_error', t('backend.output_failed', { error: error.message }))));
+    child.stdin.on('error', error => this.abort(child, new BridgeError('io_error', t('backend.input_failed', { error: error.message }))));
     child.stderr.on('data', chunk => this.onStderr(chunk.toString()));
-    child.stderr.on('error', error => this.abort(child, new BridgeError('io_error', `Gitpane service diagnostics failed: ${error.message}`)));
-    child.on('error', error => this.abort(child, new BridgeError('spawn_error', `Could not start Gitpane service: ${error.message}`)));
+    child.stderr.on('error', error => this.abort(child, new BridgeError('io_error', t('backend.diagnostics_failed', { error: error.message }))));
+    child.on('error', error => this.abort(child, new BridgeError('spawn_error', t('backend.start_failed', { error: error.message }))));
     child.on('close', (code, signal) => {
-      this.abort(child, new BridgeError('service_exited', `Gitpane service exited (code ${code}, signal ${signal}).`));
+      this.abort(child, new BridgeError('service_exited', t('backend.service_exit', { code, signal })));
     });
   }
 
@@ -77,12 +78,12 @@ class BridgeClient {
       ...(identities ? { workspace_root_identities: [...identities] } : {}),
       ...(sources ? { workspace_root_sources: [...sources] } : {}) }).catch(error => {
       if ((identities || sources) && error?.code === 'invalid_request' && /unknown field.*workspace_root_(?:identities|sources)/i.test(error.message)) {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support workspace identity checks. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_identity_checks'));
       }
       throw error;
     }).then(result => {
       if (!result || result.version !== 1) {
-        const error = new BridgeError('unsupported_version', 'Gitpane service returned an unsupported protocol version.');
+        const error = new BridgeError('unsupported_version', t('backend.unsupported_version'));
         this.abort(child, error);
         throw error;
       }
@@ -96,7 +97,7 @@ class BridgeClient {
     try { return await this.request('workspace_root_identities', {}); }
     catch (error) {
       if (error?.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support workspace identity checks. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_identity_checks'));
       }
       throw error;
     }
@@ -106,19 +107,19 @@ class BridgeClient {
     try { return await this.request('session_liveness', { repos, backend }); }
     catch (error) {
       if (error?.code === 'invalid_request' && (error.message === 'unknown bridge method' || /unknown field.*backend/i.test(error.message))) {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support session liveness. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_session_liveness'));
       }
       throw error;
     }
   }
 
   async request(method, params) {
-    if (this.disposed) throw new BridgeError('disposed', 'Gitpane service has been disposed.');
+    if (this.disposed) throw new BridgeError('disposed', t('backend.service_disposed'));
     const initialization = this.initialization;
     if (!initialization) throw new BridgeError('not_initialized', 'Gitpane service has not been initialized.');
     await initialization;
-    if (initialization !== this.initialization) throw new BridgeError('workspace_changed', 'Workspace changed before the request could start.');
-    if (!this.child) throw new BridgeError('service_exited', 'Gitpane service is not running.');
+    if (initialization !== this.initialization) throw new BridgeError('workspace_changed', t('backend.request_stale'));
+    if (!this.child) throw new BridgeError('service_exited', t('backend.service_not_running'));
     return this.call(method, params);
   }
 
@@ -130,10 +131,10 @@ class BridgeClient {
         ...(summary ? { summary_only: true, watched_paths: options.watchedPaths } : {}) });
     } catch (error) {
       if (summary && error.code === 'invalid_request' && /unknown field.*(?:summary_only|watched_paths)/i.test(error.message)) {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support compact status. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_compact_status'));
       }
       if (options?.includeExternalWorktrees && error.code === 'invalid_request' && /unknown field.*include_external_worktrees/i.test(error.message)) {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support outside worktrees. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_outside_worktrees'));
       }
       throw error;
     }
@@ -145,7 +146,7 @@ class BridgeClient {
     try { return await this.request('repo_blob_metadata', { repo, expected_repo_identity: identity, ref, path }); }
     catch (error) {
       if (error?.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support this diff. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_this_diff'));
       }
       throw error;
     }
@@ -155,7 +156,7 @@ class BridgeClient {
     try { return await this.request('repo_blob_metadata_batch', { repo, expected_repo_identity: identity, items }); }
     catch (error) {
       if (error?.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support live diffs. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_live_diffs'));
       }
       throw error;
     }
@@ -183,7 +184,7 @@ class BridgeClient {
     try { return await this.request('repo_fetch_preview', { repo }); }
     catch (error) {
       if (error?.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support workspace fetch. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_workspace_fetch'));
       }
       throw error;
     }
@@ -193,7 +194,7 @@ class BridgeClient {
     try { return await this.request('submodule_pin_validate', { root, chain }); }
     catch (error) {
       if (error?.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support submodule pins. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_submodule_pins'));
       }
       throw error;
     }
@@ -203,7 +204,7 @@ class BridgeClient {
     try { return await this.request('submodule_pin_discover', { repo, path, expected_parent_identity: identity }); }
     catch (error) {
       if (error?.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support submodule discovery. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_submodule_discovery'));
       }
       throw error;
     }
@@ -213,7 +214,7 @@ class BridgeClient {
     try { return await this.request('repo_identity_validate', { repo, expected_repo_identity: identity }); }
     catch (error) {
       if (error?.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support repository identity checks. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_repository_identity'));
       }
       throw error;
     }
@@ -223,7 +224,7 @@ class BridgeClient {
     try { return await this.request('submodule_pointer_compare', { repo, record, expected_repo_identity: identity }); }
     catch (error) {
       if (error?.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support submodule pointer diffs. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_pointer_diffs'));
       }
       throw error;
     }
@@ -233,7 +234,7 @@ class BridgeClient {
     try { return await this.request('submodule_pointer_validate_batch', { repo, expected_repo_identity: identity, snapshots }); }
     catch (error) {
       if (error?.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support efficient submodule pointer checks. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_pointer_checks'));
       }
       throw error;
     }
@@ -243,7 +244,7 @@ class BridgeClient {
     try { return await this.request('submodule_pointer_content', { repo, record, expected_repo_identity: identity, head_oid: headOid, sides, side }); }
     catch (error) {
       if (error?.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support submodule pointer diffs. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_pointer_diffs'));
       }
       throw error;
     }
@@ -255,7 +256,7 @@ class BridgeClient {
         commit_oid: commit, path: filePath, expected_oid: oid, expected_mode: mode });
     } catch (error) {
       if (error?.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support historical submodule file diffs. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_historical_diffs'));
       }
       throw error;
     }
@@ -265,7 +266,7 @@ class BridgeClient {
     try { return await this.request('stash_files', { repo, oid }); }
     catch (error) {
       if (error?.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support stash previews. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_stash_previews'));
       }
       throw error;
     }
@@ -276,7 +277,7 @@ class BridgeClient {
       return await this.request('stash_file_content', { repo, oid, expected_repo_identity: identity, source, path: filePath });
     } catch (error) {
       if (error?.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support stash previews. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_stash_previews'));
       }
       throw error;
     }
@@ -286,7 +287,7 @@ class BridgeClient {
     try { return await this.request('worktree_remove_preview', { repo, path }); }
     catch (error) {
       if (error?.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support safe worktree removal. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_worktree_removal'));
       }
       throw error;
     }
@@ -305,7 +306,7 @@ class BridgeClient {
       expected_worktree_identity: worktreeIdentity }); }
     catch (error) {
       if (error?.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support outside worktrees. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_outside_worktrees'));
       }
       throw error;
     }
@@ -321,7 +322,7 @@ class BridgeClient {
         ...(group === undefined ? {} : { group }), ...(originalPath === undefined ? {} : { original_path: originalPath }) });
     } catch (error) {
       if (summaryOnly && error.code === 'invalid_request' && /unknown field.*(?:summary_only|group|original_path)/i.test(error.message)) {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support selected submodule comparisons. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_selected_comparisons'));
       }
       throw error;
     }
@@ -331,7 +332,7 @@ class BridgeClient {
     try { return await this.request('submodule_chain_validate', { chain }); }
     catch (error) {
       if (error.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support nested submodule validation. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_nested_validation'));
       }
       throw error;
     }
@@ -346,7 +347,7 @@ class BridgeClient {
     try { return await this.request('graph_revision', { repo }); }
     catch (error) {
       if (error.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support graph refresh. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_graph_refresh'));
       }
       throw error;
     }
@@ -356,7 +357,7 @@ class BridgeClient {
     try { return await this.request('ui_config', {}); }
     catch (error) {
       if (error.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support worktree display settings. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_display_settings'));
       }
       throw error;
     }
@@ -366,7 +367,7 @@ class BridgeClient {
     try { return await this.request('theme', {}); }
     catch (error) {
       if (error.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support themes. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_themes'));
       }
       throw error;
     }
@@ -376,7 +377,7 @@ class BridgeClient {
     try { return await this.request(method, params); }
     catch (error) {
       if (error.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support the theme picker. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_theme_picker'));
       }
       throw error;
     }
@@ -403,25 +404,25 @@ class BridgeClient {
       ...(expectedBaseRef !== undefined ? { expected_base_ref: expectedBaseRef } : {}) }); }
     catch (error) {
       if (error.code === 'invalid_request' && error.message === 'unknown bridge method') {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support launcher placement choices. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_placement_choices'));
       }
       throw error;
     }
   }
 
   call(method, params) {
-    if (!this.child) return Promise.reject(new BridgeError('service_exited', 'Gitpane service is not running.'));
-    if (this.pending.size >= MAX_PENDING) return Promise.reject(new BridgeError('busy', 'Too many Gitpane service requests are pending.'));
+    if (!this.child) return Promise.reject(new BridgeError('service_exited', t('backend.service_not_running')));
+    if (this.pending.size >= MAX_PENDING) return Promise.reject(new BridgeError('busy', t('backend.too_many_pending')));
     if (!Number.isSafeInteger(this.nextId)) return Promise.reject(new BridgeError('protocol_error', 'Gitpane request IDs exhausted.'));
     const id = this.nextId++;
     const started = performance.now();
     const line = `${JSON.stringify({ id, method, params })}\n`;
-    if (Buffer.byteLength(line) > MAX_REQUEST_BYTES) return Promise.reject(new BridgeError('request_too_large', 'Gitpane request exceeds the size limit.'));
+    if (Buffer.byteLength(line) > MAX_REQUEST_BYTES) return Promise.reject(new BridgeError('request_too_large', t('backend.request_too_large')));
     return new Promise((resolve, reject) => {
       const timer = this.timeoutMs > 0 ? setTimeout(() => {
         const inner = method === 'external_worktree_read' && typeof params?.method === 'string' &&
           /^[a-z_]+$/.test(params.method) ? ` (${params.method})` : '';
-        const error = new BridgeError('timeout', `Gitpane service request timed out: ${method}${inner}. Retry to refresh.`);
+        const error = new BridgeError('timeout', t('backend.request_timeout', { method: `${method}${inner}` }));
         this.onStderr(`Gitpane request timeout: client=${this.diagnosticId} id=${id} method=${method}${inner} elapsed_ms=${Math.round(performance.now() - started)} pending=${this.pending.size} phase=unknown\n`);
         if (this.abortOnTimeout) {
           this.abort(this.child, error);
@@ -431,12 +432,12 @@ class BridgeClient {
         this.expired.add(id);
         reject(error);
         if (this.expired.size >= MAX_PENDING) {
-          this.abort(this.child, new BridgeError('timeout', 'Too many Gitpane service responses timed out.'));
+          this.abort(this.child, new BridgeError('timeout', t('backend.too_many_timeouts')));
         }
       }, this.timeoutMs) : undefined;
       this.pending.set(id, { resolve, reject, timer });
       try { this.child.stdin.write(line); }
-      catch (error) { this.abort(this.child, new BridgeError('io_error', `Could not send Gitpane request: ${error.message}`)); }
+      catch (error) { this.abort(this.child, new BridgeError('io_error', t('backend.send_failed', { error: error.message }))); }
     });
   }
 
@@ -450,7 +451,7 @@ class BridgeClient {
       const segment = data.subarray(start, end);
       this.lineBytes += segment.length;
       if (this.lineBytes > this.maxResponseBytes) {
-        this.abort(child, new BridgeError('response_too_large', 'Gitpane service response exceeds the size limit.'));
+        this.abort(child, new BridgeError('response_too_large', t('backend.response_too_large')));
         return;
       }
       this.parts.push(segment);
@@ -532,7 +533,7 @@ class BridgeClient {
     const child = this.child;
     this.child = undefined;
     this.initialization = undefined;
-    this.rejectPending(new BridgeError('disposed', 'Gitpane service has been disposed.'));
+    this.rejectPending(new BridgeError('disposed', t('backend.service_disposed')));
     this.stop(child, !options.immediate);
     const streams = child || this.lastChild;
     if (options.closeStreams && streams) {

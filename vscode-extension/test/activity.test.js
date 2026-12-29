@@ -25,8 +25,10 @@ function fixture(t, target = '') {
     generation:2, mutationSnapshot:async () => ({}), isCurrentMutation:() => true,
     gotoSession: async (path,backend,handle,current) => { if (current()) jumps.push({ path,backend,handle }); }
   };
+  let changed;
+  const configurationChanged = name => changed({ affectsConfiguration:key => key === name });
   const vscode = { window:{ state:{ focused:false } }, workspace:{
-    onDidChangeConfiguration:() => ({dispose() {}}),
+    onDidChangeConfiguration:listener => { changed = listener; return {dispose() {}}; },
     getConfiguration:() => ({get:(key, fallback) => key === 'rexFollowBlock' ? target : fallback})
   } };
   const tasks = new TasksProvider({}, backend, undefined, {vscode});
@@ -46,7 +48,7 @@ function fixture(t, target = '') {
   const controller = new ActivityController(vscode, views, backend, tasks, () => client);
   t.after(() => controller.dispose());
   controller.sync(owners.get('work'));
-  return {controller, views, client, messages, selected, jumps, vscode};
+  return {controller, views, client, messages, selected, jumps, vscode, configurationChanged};
 }
 
 test('linked checkouts read the parent store and jump to the pane on the linked checkout', async t => {
@@ -111,4 +113,20 @@ test('attention wraps, includes closed bindings and skips external worktrees', (
     ['external', {owner:{external:true,taskGlyph:'✓'}}], ['child',{owner:{taskGlyph:'✓'}}]]);
   assert.equal(nextAttention(rows,'demo'), 'child');
   assert.equal(nextAttention(rows,'child'), 'demo');
+});
+
+test('a language change resends the feed and keeps the filter and forced view', async t => {
+  const { controller, messages, configurationChanged } = fixture(t);
+  await controller.update(controller.run);
+  const run = controller.run;
+  Object.assign(run, { filter: 'all', forced: true });
+  run.version++;
+  await controller.update(run);
+  const sent = messages.length;
+  configurationChanged('gitpane.language');
+  assert.equal(controller.run, run);
+  await controller.update(run);
+  assert.equal(messages.length, sent + 1);
+  assert.equal(messages.at(-1).filter, 'all');
+  assert.equal(run.forced, true);
 });

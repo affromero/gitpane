@@ -293,6 +293,14 @@ fn detail_scroll_clamps_to_content_end_and_renders_cached_sections() {
     terminal.draw(|f| p.draw(f, f.area()).unwrap()).unwrap();
     let rendered = buffer_text(&terminal);
     assert!(rendered.contains("+added line"));
+
+    // Open details are rebuilt when the interface language changes.
+    crate::i18n::set_language("zh-TW");
+    p.relocalize();
+    crate::i18n::set_language("en");
+    let (translated, _) = p.detail_text.clone().unwrap();
+    assert_ne!(translated, text);
+    assert!(translated.contains("body line 11") && translated.contains("looks good"));
 }
 
 #[test]

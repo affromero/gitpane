@@ -3,6 +3,7 @@
 const { BridgeClient } = require('../bridge-client');
 const { FILTERS, GLYPHS } = require('../tasks-provider');
 const { isBackendId } = require('../session-backends');
+const { t } = require('../i18n');
 
 function nextAttention(owners, current) {
   const rows = [...owners];
@@ -33,7 +34,18 @@ class ActivityController {
         this.stop();
         views.publish();
       }
+      else if (event.affectsConfiguration('gitpane.language')) this.relocalize();
     });
+  }
+
+  // Resend the feed in the new language; the filter and forced view are kept.
+  relocalize() {
+    const run = this.run;
+    if (!run) return;
+    run.events?.dispose();
+    Object.assign(run, { events: undefined, eventError: '', retryAt: undefined, frame: undefined });
+    run.version++;
+    this.schedule(run);
   }
 
   stop() {
@@ -101,11 +113,11 @@ class ActivityController {
 
   async connect(run, key) {
     const snapshot = run.snapshot ||= await this.backend.mutationSnapshot();
-    if (!this.valid(run)) throw new Error('Workspace changed.');
+    if (!this.valid(run)) throw new Error(t('activity.workspace_changed'));
     const client = this.create(snapshot.executable);
     run[key] = client;
     const ready = await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
-    if (!ready?.capabilities?.activity_tasks) throw new Error('Update the Gitpane backend to use Activity and Tasks.');
+    if (!ready?.capabilities?.activity_tasks) throw new Error(t('activity.update_backend'));
     return client;
   }
 
@@ -116,7 +128,7 @@ class ActivityController {
       while (this.valid(run) && client === run.events) {
         const event = await client.call('activity_wait', { repo: run.repo.rootUri.fsPath, target: run.target });
         if (!this.valid(run) || client !== run.events) break;
-        run.eventError = event.connected === false ? 'Rex event stream disconnected.' : '';
+        run.eventError = event.connected === false ? t('activity.rex_disconnected') : '';
         if (event.changed) {
           run.eventVersion++;
           this.schedule(run);
@@ -272,7 +284,7 @@ class ActivityController {
   toggle() {
     const run = this.run;
     if (!run) return;
-    if (run.data?.enabled === false) return this.vscode.window.showInformationMessage('Tasks are disabled in Gitpane config.');
+    if (run.data?.enabled === false) return this.vscode.window.showInformationMessage(t('activity.tasks_disabled'));
     const shown = run.frame?.message;
     run.forced = !(shown?.showActivity || shown?.showTasks);
     run.version++;
@@ -289,7 +301,7 @@ class ActivityController {
   nextAttention() {
     const id = nextAttention(this.views.owners, this.views.selectedId);
     if (id) this.select(id);
-    else this.vscode.window.showInformationMessage('No other checkout needs attention.');
+    else this.vscode.window.showInformationMessage(t('activity.no_attention'));
   }
 
   async receive(message) {

@@ -28,6 +28,7 @@ Back to [README](../README.md).
 | `m` | Toggle submodules for the selected repository or worktree |
 | `S` | Toggle stash subtree for the selected repo |
 | `t` | Open the theme picker (live preview, `Enter` to persist) |
+| `L` | Choose the interface language (`Enter` to persist) |
 | `Menu` | Open the context menu for the selected row (right-click fallback for multiplexers such as herdr) |
 | `y` | Copy highlighted text, or the selected item when no text is highlighted |
 | `q` | Quit (closes an open diff first; waits for an in-flight pull/push, press again to force) |
@@ -164,4 +165,4 @@ command = "lazygit"
 placement = "inline"             # suspend gitpane and run in the current terminal
 ```
 
-`command` and `placement` follow the same rules as [`[open]`](configuration.md#opening-a-repo-or-worktree), with `{path}` substitution only. Built-in global keys (`o v G A r R t g p P q y a d s = T`, plus `Tab`, `Esc`, `?`, `Menu`, `F6`, `F7`) always take precedence. Panel keys (`j`, `k`, `Enter`, `w`, `m`, `S`) can be shadowed by a custom binding. Run `gitpane diagnostic` to inspect loaded bindings.
+`command` and `placement` follow the same rules as [`[open]`](configuration.md#opening-a-repo-or-worktree), with `{path}` substitution only. Built-in global keys (`o v G A r R t g p P q y a d s = T`, plus `Tab`, `Esc`, `?`, `Menu`, `F6`, `F7`) always take precedence. Panel keys (`j`, `k`, `Enter`, `w`, `m`, `S`) and `L` (language) can be shadowed by a custom binding. Run `gitpane diagnostic` to inspect loaded bindings.

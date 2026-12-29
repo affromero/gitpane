@@ -2,6 +2,12 @@
 
 All notable changes to gitpane are documented here.
 
+## [Unreleased]
+
+### Added
+- Add interface languages to the TUI and the VS Code extension, with English as the default and Traditional Chinese (`zh-TW`) as the first translation. Choose with `L`, `[ui] language`, `--lang`, or the `gitpane.language` setting. Missing text falls back to English.
+- Measure and truncate TUI text by terminal cells so East Asian text keeps menus, columns, and hover areas aligned.
+
 ## [0.24.0] - 2026-12-21
 
 ### Added

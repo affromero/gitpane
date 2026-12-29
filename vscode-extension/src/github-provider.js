@@ -2,10 +2,22 @@
 
 const fs = require('node:fs/promises');
 const { BridgeClient } = require('./bridge-client');
+const { t } = require('./i18n');
 
 function text(value) {
   return value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '');
 }
+
+const CHECK_LABELS = {
+  success: () => t('github.checks_success'),
+  failure: () => t('github.checks_failure'),
+  pending: () => t('github.checks_pending')
+};
+const STATE_LABELS = {
+  open: () => t('github.state_open'),
+  all: () => t('github.state_all'),
+  closed: () => t('github.state_closed')
+};
 
 function label(value) {
   return text(value).replace(/[\r\n\t]/g, ' ').replace(/\$\(/g, '＄(').slice(0, 400);
@@ -45,21 +57,21 @@ class GithubProvider {
   async request(repo, generation, method, params, guard) {
     const snapshot = await this.backend.mutationSnapshot();
     const repoPath = await this.realpath(repo.rootUri.fsPath);
-    if (!this.current(repo, generation, snapshot, repoPath, guard)) throw new Error('Repository or workspace changed; reopen GitHub view.');
+    if (!this.current(repo, generation, snapshot, repoPath, guard)) throw new Error(t('github.workspace_changed'));
     const client = this.createClient(snapshot.executable);
     this.clients.add(client);
     let dispatched = false;
     let timedOut = false;
     try {
       await client.initialize(snapshot.roots);
-      if (!this.current(repo, generation, snapshot, repoPath, guard)) throw new Error('Repository or workspace changed; reopen GitHub view.');
+      if (!this.current(repo, generation, snapshot, repoPath, guard)) throw new Error(t('github.workspace_changed'));
       // call() sends synchronously after the final scope check. The service is
       // dedicated to this request, so status polling cannot queue behind gh.
       const pending = client.call(method, { repo: repoPath, ...params });
       dispatched = true;
       const value = await pending;
       if (await this.realpath(repo.rootUri.fsPath) !== repoPath || !this.current(repo, generation, snapshot, repoPath, guard)) {
-        throw new Error('Repository or workspace changed; reopen GitHub view.');
+        throw new Error(t('github.workspace_changed'));
       }
       return { value, snapshot, repoPath };
     } catch (error) {
@@ -88,16 +100,17 @@ class GithubProvider {
         if (!item || !validNumber(item.number) || typeof item.title !== 'string' || typeof item.state !== 'string' ||
           typeof item.author !== 'string' || typeof item.updated_at !== 'string' || typeof item.draft !== 'boolean' ||
           ![null, 'success', 'failure', 'pending'].includes(item.checks)) throw new Error('Gitpane returned an invalid GitHub item.');
-        const details = [item.state, item.author && `by ${item.author}`, item.draft && 'draft', item.checks && `checks: ${item.checks}`].filter(Boolean);
+        const details = [item.state, item.author && t('github.by_author', { author: item.author }), item.draft && t('github.draft'),
+          item.checks && CHECK_LABELS[item.checks]()].filter(Boolean);
         choices.push({ action: 'item', kind, number: item.number,
           label: `${kind === 'pr' ? 'PR' : 'Issue'} #${item.number} ${label(item.title)}`,
           description: label(details.join(' · ')) });
       }
     }
-    for (const [name, error] of [['Issues', value.issues_error], ['Pull requests', value.prs_error]]) {
-      if (error) choices.push({ action: 'info', label: `${name} unavailable`, description: label(error) });
+    for (const [name, error] of [[t('github.issues_unavailable'), value.issues_error], [t('github.prs_unavailable'), value.prs_error]]) {
+      if (error) choices.push({ action: 'info', label: name, description: label(error) });
     }
-    if (!choices.length) choices.push({ action: 'info', label: 'No issues or pull requests' });
+    if (!choices.length) choices.push({ action: 'info', label: t('github.empty') });
     return choices;
   }
 
@@ -114,22 +127,23 @@ class GithubProvider {
     const result = await this.request(repo, generation, 'github_detail', { kind: item.kind, number: item.number }, guard);
     this.validateDetail(result.value, list, item);
     const detail = result.value;
-    const lines = [`${item.kind === 'pr' ? 'Pull request' : 'Issue'} #${item.number}: ${text(detail.title)}`,
-      `Author: ${text(detail.author)}`, '', text(detail.body), '', 'Comments'];
+    const lines = [item.kind === 'pr' ? t('github.pr_heading', { number: item.number, title: text(detail.title) }) :
+      t('github.issue_heading', { number: item.number, title: text(detail.title) }),
+      t('github.author', { author: text(detail.author) }), '', text(detail.body), '', t('github.comments')];
     for (const comment of detail.comments) lines.push('', `${text(comment.author)} · ${text(comment.created_at)}`, text(comment.body));
-    if (!detail.comments.length) lines.push('No comments.');
-    if (detail.diff_error) lines.push('', `Pull request diff unavailable: ${text(detail.diff_error)}`);
-    else if (detail.diff !== null) lines.push('', 'Pull request diff', text(detail.diff));
-    if (!this.current(repo, generation, result.snapshot, result.repoPath, guard)) throw new Error('Repository or workspace changed; reopen GitHub view.');
+    if (!detail.comments.length) lines.push(t('github.no_comments'));
+    if (detail.diff_error) lines.push('', t('github.diff_unavailable', { error: text(detail.diff_error) }));
+    else if (detail.diff !== null) lines.push('', t('github.diff_heading'), text(detail.diff));
+    if (!this.current(repo, generation, result.snapshot, result.repoPath, guard)) throw new Error(t('github.workspace_changed'));
     const document = await this.vscode.workspace.openTextDocument({ language: 'plaintext', content: lines.join('\n') });
     if (!this.current(repo, generation, result.snapshot, result.repoPath, guard)) return;
     await this.vscode.window.showTextDocument(document, { preview: false });
     if (!this.current(repo, generation, result.snapshot, result.repoPath, guard)) return;
-    const choices = [{ label: 'Open on GitHub', action: 'browser' }, { label: 'Back to GitHub list', action: 'back' }];
-    const selected = await this.vscode.window.showQuickPick(choices, { placeHolder: 'GitHub item actions' });
+    const choices = [{ label: t('github.open_on_github'), action: 'browser' }, { label: t('github.back'), action: 'back' }];
+    const selected = await this.vscode.window.showQuickPick(choices, { placeHolder: t('github.item_actions') });
     if (!selected || !choices.includes(selected) || selected.action !== 'browser') return;
     if (await this.realpath(repo.rootUri.fsPath) !== result.repoPath || !this.current(repo, generation, result.snapshot, result.repoPath, guard)) {
-      throw new Error('Repository or workspace changed; reopen GitHub view.');
+      throw new Error(t('github.workspace_changed'));
     }
     const type = item.kind === 'pr' ? 'pull' : 'issues';
     const url = `https://github.com/${list.owner}/${list.repo}/${type}/${item.number}`;
@@ -148,8 +162,8 @@ class GithubProvider {
         if (!data) data = await this.request(repo, generation, 'github_list', { state }, currentGuard);
         if (!this.current(repo, generation, data.snapshot, data.repoPath, currentGuard)) return;
         const choices = [
-          { label: 'Refresh', action: 'refresh' },
-          { label: `State: ${state}`, action: 'filter' },
+          { label: t('github.refresh'), action: 'refresh' },
+          { label: t('github.state_filter', { state: STATE_LABELS[state]() }), action: 'filter' },
           ...this.validateList(data.value)
         ];
         const selected = await this.vscode.window.showQuickPick(choices, {
@@ -158,8 +172,8 @@ class GithubProvider {
         if (!selected || !choices.includes(selected) || !this.current(repo, generation, data.snapshot, data.repoPath, currentGuard)) return;
         if (selected.action === 'refresh') data = undefined;
         else if (selected.action === 'filter') {
-          const filters = ['open', 'all', 'closed'].map(value => ({ label: value, value }));
-          const filter = await this.vscode.window.showQuickPick(filters, { placeHolder: 'GitHub item state' });
+          const filters = ['open', 'all', 'closed'].map(value => ({ label: STATE_LABELS[value](), value }));
+          const filter = await this.vscode.window.showQuickPick(filters, { placeHolder: t('github.state_placeholder') });
           if (!filter || !filters.includes(filter) || !this.current(repo, generation, data.snapshot, data.repoPath, currentGuard)) return;
           state = filter.value;
           data = undefined;
@@ -168,7 +182,7 @@ class GithubProvider {
         }
       }
     } catch (error) {
-      if (this.current(repo, generation, undefined, undefined, currentGuard)) await this.vscode.window.showErrorMessage(`Gitpane GitHub: ${error.message}`);
+      if (this.current(repo, generation, undefined, undefined, currentGuard)) await this.vscode.window.showErrorMessage(t('github.failed', { error: error.message }));
     }
   }
 

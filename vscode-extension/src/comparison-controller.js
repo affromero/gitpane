@@ -5,6 +5,7 @@ const { randomUUID } = require('node:crypto');
 const { createLiveGitSide } = require('./git-side-documents');
 const { openGitlinkDiff } = require('./gitlink-diff');
 const { ComparisonService } = require('./comparison-service');
+const { t } = require('./i18n');
 
 class ComparisonController {
   constructor({ vscode, model, backend, tree, links, repo, token, current, validate, context, actionGuard = () => () => true }) {
@@ -21,7 +22,7 @@ class ComparisonController {
     this.clearFiles();
     const generation = this.generation;
     const result = await this.model.compare();
-    if (generation !== this.generation || !this.current()) throw new Error('Comparison is no longer available.');
+    if (generation !== this.generation || !this.current()) throw new Error(t('compare.unavailable'));
     return result.files.map(file => {
       const id = randomUUID();
       this.files.set(id, file);
@@ -31,12 +32,12 @@ class ComparisonController {
 
   async open(id) {
     const file = this.files.get(id), result = this.model.result;
-    if (!file || !result || !this.current()) throw new Error('Comparison is no longer available.');
+    if (!file || !result || !this.current()) throw new Error(t('compare.unavailable'));
     const generation = this.generation;
     const active = this.actionGuard();
     const selected = () => active() && this.generation === generation && this.files.get(id) === file &&
       this.model.result === result && this.current();
-    if (!await this.validate() || !selected()) throw new Error('Repository is no longer available.');
+    if (!await this.validate() || !selected()) throw new Error(t('backend.repository_unavailable'));
     const root = this.repo.rootUri.fsPath;
     const uri = this.vscode.Uri.file(path.join(root, ...file.path.split('/')));
     const title = `${uri.fsPath} (${result.base_oid.slice(0, 8)} → ${result.to_oid.slice(0, 8)})`;
@@ -72,7 +73,7 @@ class ComparisonController {
       file.status === 'A' ? empty : side(file.status === 'R' ? file.old_path : file.path, result.base_oid),
       file.status === 'D' ? empty : side(file.path, result.to_oid)
     ]);
-    if (!selected() || !await this.validate() || !selected()) throw new Error('Comparison is no longer available.');
+    if (!selected() || !await this.validate() || !selected()) throw new Error(t('compare.unavailable'));
     await this.vscode.commands.executeCommand('vscode.diff', left, right, title);
   }
 

@@ -1,5 +1,6 @@
 use crate::components::scroll_pane::{self, BarColors, ScrollGauge, ScrollLayout};
 use crate::git::graph_render;
+use crate::i18n::t;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -63,32 +64,33 @@ impl GitGraph {
     pub(super) fn filter_summary(&self) -> Option<String> {
         let mut parts = Vec::new();
         if let Some(branches) = &self.graph_options.filters.branches {
-            parts.push(format!(
-                "branches {}/{}",
-                branches.len(),
-                self.filter_branches.len()
+            parts.push(t!(
+                "graph.summary_branches",
+                selected = branches.len(),
+                total = self.filter_branches.len()
             ));
         }
         if let Some(authors) = &self.graph_options.filters.authors {
-            parts.push(format!(
-                "authors {}/{}",
-                authors.len(),
-                self.filter_authors.len()
+            parts.push(t!(
+                "graph.summary_authors",
+                selected = authors.len(),
+                total = self.filter_authors.len()
             ));
         }
-        (!parts.is_empty()).then(|| format!(" [{}]", parts.join(", ")))
+        (!parts.is_empty()).then(|| format!(" [{}]", parts.join(t!("graph.summary_separator"))))
     }
 
     pub(super) fn draw_graph_list(&mut self, frame: &mut Frame, area: Rect) {
         let collapsed_count = self.collapsed_branches.len();
         let mut title = match (self.graph_options.first_parent, collapsed_count) {
-            (true, 0) => format!(" Git Graph — {} [1st-parent] ", self.repo_name),
-            (true, n) => format!(
-                " Git Graph — {} [1st-parent] ({n} collapsed) ",
-                self.repo_name
+            (true, 0) => t!("graph.title_first_parent", repo = self.repo_name),
+            (true, n) => t!(
+                "graph.title_first_parent_collapsed",
+                repo = self.repo_name,
+                count = n
             ),
-            (false, 0) => format!(" Git Graph — {} ", self.repo_name),
-            (false, n) => format!(" Git Graph — {} ({n} collapsed) ", self.repo_name),
+            (false, 0) => t!("graph.title", repo = self.repo_name),
+            (false, n) => t!("graph.title_collapsed", repo = self.repo_name, count = n),
         };
         if let Some(summary) = self.filter_summary() {
             title.push_str(&summary);
@@ -106,7 +108,7 @@ impl GitGraph {
             .border_style(Style::default().fg(border_color));
 
         if self.loading {
-            let paragraph = Paragraph::new("Loading graph...")
+            let paragraph = Paragraph::new(t!("graph.loading"))
                 .style(Style::default().fg(t.loading))
                 .block(block);
             frame.render_widget(paragraph, area);
@@ -122,7 +124,7 @@ impl GitGraph {
         }
 
         if self.display_rows().is_empty() {
-            let paragraph = Paragraph::new("No commits")
+            let paragraph = Paragraph::new(t!("graph.no_commits"))
                 .style(Style::default().fg(t.empty))
                 .block(block);
             frame.render_widget(paragraph, area);
@@ -207,7 +209,10 @@ impl GitGraph {
         area: Rect,
         theme: &crate::theme::GraphTheme,
     ) {
-        let title = format!(" Message — {} ", &detail.oid[..7.min(detail.oid.len())]);
+        let title = t!(
+            "graph.message_title",
+            hash = &detail.oid[..7.min(detail.oid.len())]
+        );
         detail.msg_area = area;
 
         let msg_block = Block::default()
@@ -246,11 +251,14 @@ impl GitGraph {
         area: Rect,
         theme: &crate::theme::GraphTheme,
     ) {
-        let mut title = format!(" Files: {} ", &detail.oid[..7.min(detail.oid.len())]);
+        let mut title = t!(
+            "graph.files_title",
+            hash = &detail.oid[..7.min(detail.oid.len())]
+        );
         if detail.file_searching || detail.file_filter.is_active() {
             title.push_str(&format!(" /{}▏ ", detail.file_filter.query()));
             if detail.file_filter.count() == 0 {
-                title.push_str(" No matches ");
+                title.push_str(t!("graph.files_no_matches"));
             }
         }
         detail.file_list_area = area;
@@ -261,7 +269,7 @@ impl GitGraph {
             .border_style(Style::default().fg(theme.commit_files_border));
 
         if detail.files.is_empty() {
-            let paragraph = Paragraph::new("No files changed")
+            let paragraph = Paragraph::new(t!("graph.no_files"))
                 .style(Style::default().fg(theme.commit_files_empty))
                 .block(files_block);
             frame.render_widget(paragraph, area);
@@ -337,9 +345,9 @@ impl GitGraph {
         theme: &crate::theme::GraphTheme,
     ) {
         let title = if detail.diff_focused {
-            " Commit Diff (Esc to leave) "
+            t!("graph.diff_title_leave")
         } else {
-            " Commit Diff (Enter to scroll) "
+            t!("graph.diff_title_scroll")
         };
         if !detail.ensure_diff_rows(area) {
             return;

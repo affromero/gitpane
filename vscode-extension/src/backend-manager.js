@@ -11,6 +11,7 @@ const { GitMetadataBatches } = require('./git-metadata-batches');
 const { visibleRepository } = require('./model');
 const { isBackendId, isSettingValue, settingErrorMessage } = require('./session-backends');
 const { UTF8_DECODER, isSha256Hex } = require('./shared');
+const { t } = require('./i18n');
 
 function normalizeWorkspacePath(value, platform = process.platform) {
   if (platform !== 'win32') return value;
@@ -105,7 +106,7 @@ class BackendManager {
   }
 
   reconfigure() {
-    if (this.disposed) return Promise.reject(new BridgeError('disposed', 'Gitpane backend has been disposed.'));
+    if (this.disposed) return Promise.reject(new BridgeError('disposed', t('backend.manager_disposed')));
     const generation = ++this.generation;
     this.externalSelections.clear();
     this.gitMetadataBatches.cancel();
@@ -172,7 +173,7 @@ class BackendManager {
       const previous = this.roots && this.rootSources ? { roots: this.roots, sources: this.rootSources } : undefined;
       const current = await this.workspaceRoots(generation);
       if (generation !== this.generation) continue;
-      if (!previous || !current) throw new BridgeError('invalid_workspace', 'Gitpane workspace scope is unavailable.');
+      if (!previous || !current) throw new BridgeError('invalid_workspace', t('backend.scope_unavailable'));
       if (sameWorkspaceScope(previous, current)) return;
       const nextGeneration = generation + 1;
       try { await this.reconfigure(); }
@@ -181,16 +182,16 @@ class BackendManager {
         throw error;
       }
     }
-    throw new BridgeError('disposed', 'Gitpane backend has been disposed.');
+    throw new BridgeError('disposed', t('backend.manager_disposed'));
   }
 
   async configure(generation) {
     const configured = this.vscode.workspace.getConfiguration('gitpane').get('backendPath', '');
     if (typeof configured !== 'string' || (configured && !path.isAbsolute(configured))) {
-      throw new BridgeError('invalid_backend_path', 'Gitpane backend path must be absolute.');
+      throw new BridgeError('invalid_backend_path', t('backend.path_not_absolute'));
     }
     const executable = configured || path.join(this.extensionPath, 'bin', process.platform === 'win32' ? 'gitpane.exe' : 'gitpane');
-    if (!path.isAbsolute(executable)) throw new BridgeError('invalid_backend_path', 'Gitpane backend path must be absolute.');
+    if (!path.isAbsolute(executable)) throw new BridgeError('invalid_backend_path', t('backend.path_not_absolute'));
     if (!this.client || executable !== this.executable) {
       this.client?.dispose();
       const callbacks = {
@@ -229,7 +230,7 @@ class BackendManager {
         for (let index = 0; index < roots.length; index++) {
           const token = result.roots[index].identity;
           if (known[index] !== undefined && known[index] !== token) {
-            throw new BridgeError('workspace_changed', 'Workspace folder identity changed. Remove and re-add it to the workspace.');
+            throw new BridgeError('workspace_changed', t('backend.folder_identity_changed'));
           }
           this.workspaceIdentities.get(sources[index]).token = token;
         }
@@ -243,16 +244,16 @@ class BackendManager {
         const current = await this.workspaceRoots(generation);
         if (generation !== this.generation || this.disposed) return;
         if (!current || sameWorkspaceScope(current, scope)) throw error;
-        if (attempt === 2) throw new BridgeError('workspace_changed', 'Workspace folders kept changing during initialization. Refresh and try again.');
+        if (attempt === 2) throw new BridgeError('workspace_changed', t('backend.folders_changing'));
       }
     }
-    throw new BridgeError('workspace_changed', 'Workspace folders kept changing during initialization. Refresh and try again.');
+    throw new BridgeError('workspace_changed', t('backend.folders_changing'));
   }
 
   async mutationSnapshot() {
     await this.syncWorkspaceRoots();
     if (!this.client || !this.executable || !this.roots || !this.rootSources || !this.rootIdentities) {
-      throw new BridgeError('invalid_workspace', 'Gitpane workspace scope is unavailable.');
+      throw new BridgeError('invalid_workspace', t('backend.scope_unavailable'));
     }
     return { executable: this.executable, roots: [...this.roots], rootSources: [...this.rootSources], rootIdentities: [...this.rootIdentities], generation: this.generation };
   }
@@ -263,7 +264,7 @@ class BackendManager {
     const sourceGitKey = git.key;
     if (literalObjects) git = { ...git, key: `${git.key}:literal`, env: { ...git.env, GIT_NO_REPLACE_OBJECTS: '1' } };
     const external = this.externalSelections.get(repo);
-    if (!this.isCurrentMutation(snapshot, external?.selection.repo || repo) || (external && !external.guard())) throw new BridgeError('workspace_changed', 'Gitpane workspace changed.');
+    if (!this.isCurrentMutation(snapshot, external?.selection.repo || repo) || (external && !external.guard())) throw new BridgeError('workspace_changed', t('backend.workspace_changed'));
     return { snapshot, git, sourceGitKey, repo, external };
   }
 
@@ -275,16 +276,16 @@ class BackendManager {
 
   async gitSideOperation(session, identity, operation, signal) {
     if (operation.kind === 'metadata' && Array.isArray(operation.items) && operation.items.length === 1) {
-      if (!this.gitSideCurrent(session)) throw new BridgeError('workspace_changed', 'Gitpane workspace or Git environment changed.');
+      if (!this.gitSideCurrent(session)) throw new BridgeError('workspace_changed', t('backend.git_environment_changed'));
       const result = await this.gitMetadataBatches.request(session, identity, operation.items[0], signal);
-      if (!this.gitSideCurrent(session)) throw new BridgeError('workspace_changed', 'Gitpane workspace or Git environment changed.');
+      if (!this.gitSideCurrent(session)) throw new BridgeError('workspace_changed', t('backend.git_environment_changed'));
       return result;
     }
     return await this.gitSideOperationNow(session, identity, operation, signal);
   }
 
   async gitSideOperationNow(session, identity, operation, signal) {
-    if (!this.gitSideCurrent(session)) throw new BridgeError('workspace_changed', 'Gitpane workspace or Git environment changed.');
+    if (!this.gitSideCurrent(session)) throw new BridgeError('workspace_changed', t('backend.git_environment_changed'));
     const { snapshot, git, repo } = session;
     const request = { version: 1, workspace_roots: snapshot.roots, workspace_root_identities: snapshot.rootIdentities,
       workspace_root_sources: snapshot.rootSources, repo, expected_repo_identity: identity,
@@ -294,15 +295,15 @@ class BackendManager {
     catch (error) {
       if (operation.kind === 'verified_content' && error?.code === 'invalid_request' &&
           /unknown variant.*verified_content/i.test(error.message)) {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support verified Git reads. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_verified_reads'));
       }
       if (operation.kind === 'verified_content' && operation.regular_only && error?.code === 'invalid_request' &&
           /unknown field.*regular_only/i.test(error.message)) {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend cannot safely restore this diff. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.cannot_restore_diff'));
       }
       throw error;
     }
-    if (!this.gitSideCurrent(session)) throw new BridgeError('workspace_changed', 'Gitpane workspace or Git environment changed.');
+    if (!this.gitSideCurrent(session)) throw new BridgeError('workspace_changed', t('backend.git_environment_changed'));
     if (operation.kind === 'content' || operation.kind === 'verified_content' || operation.kind === 'working_content') return bytes;
     try { return JSON.parse(UTF8_DECODER.decode(bytes)); }
     catch { throw new BridgeError('protocol_error', 'Gitpane returned invalid Git file metadata.'); }
@@ -334,7 +335,7 @@ class BackendManager {
         return;
       }
     }
-    throw new BridgeError('disposed', 'Gitpane backend has been disposed.');
+    throw new BridgeError('disposed', t('backend.manager_disposed'));
   }
 
   async request(method, repo, argument, filters, collapsedSegments) {
@@ -346,13 +347,13 @@ class BackendManager {
     const current = () => isChanges ? client === this.changesClient : client === this.client;
     try {
       if (isChanges && (changesEpoch !== this.changesEpoch || !current())) {
-        throw new BridgeError('workspace_changed', 'Change scan was cancelled.');
+        throw new BridgeError('workspace_changed', t('backend.scan_cancelled'));
       }
       if (!isChanges && this.clientError) throw this.clientError;
       let result;
       const external = this.externalSelections.get(repo);
       if (external && (isChanges || ['graph', 'graph_revision', 'commit_files', 'repo_identity_validate'].includes(method))) {
-        if (!external.guard()) throw new BridgeError('stale_target', 'Worktree is no longer available.');
+        if (!external.guard()) throw new BridgeError('stale_target', t('backend.worktree_unavailable'));
         const parameters = method === 'changes_begin' ? { repo } : method === 'changes_next' ? { repo, snapshot: argument.snapshot, cursor: argument.cursor } :
           method === 'changes_search' ? { repo, snapshot: argument.snapshot, query: argument.query, direction: argument.direction, position: argument.position } :
           method === 'changes_release' ? { repo, snapshot: argument } :
@@ -362,7 +363,7 @@ class BackendManager {
           method === 'repo_identity_validate' ? { repo, expected_repo_identity: argument } : undefined;
         if (!parameters) throw new BridgeError('invalid_request', 'Unsupported external worktree operation.');
         result = await client.request('external_worktree_read', { selection: external.selection, method, params: parameters });
-        if (!current() || generation !== this.generation || this.externalSelections.get(repo) !== external || !external.guard()) throw new BridgeError('stale_target', 'Worktree is no longer available.');
+        if (!current() || generation !== this.generation || this.externalSelections.get(repo) !== external || !external.guard()) throw new BridgeError('stale_target', t('backend.worktree_unavailable'));
         return result;
       }
       if (method === 'status') result = await client.status(repo, argument.includeWorktrees, argument.options);
@@ -400,13 +401,13 @@ class BackendManager {
       else if (method === 'launcher_validate') result = await client.validateLauncher(repo, argument.id, argument.fingerprint, argument.expected_base_ref);
       else throw new BridgeError('invalid_request', 'Unsupported Gitpane backend request.');
       if (this.disposed || generation !== this.generation || !current()) {
-        throw new BridgeError('workspace_changed', 'Workspace changed before the Gitpane response arrived.');
+        throw new BridgeError('workspace_changed', t('backend.changed_before_response'));
       }
       if (!isChanges && this.state.status === 'error') this.setState('ready');
       return result;
     } catch (error) {
       if (!this.disposed && generation !== this.generation) {
-        throw new BridgeError('workspace_changed', 'Workspace changed before the Gitpane response arrived.');
+        throw new BridgeError('workspace_changed', t('backend.changed_before_response'));
       }
       const invalidStatus = method === 'status' &&
         ['invalid_request', 'repository_error', 'outside_workspace', 'stale_target'].includes(error?.code);
@@ -450,12 +451,12 @@ class BackendManager {
   async getChangesClient(epoch) {
     await this.ready();
     if (this.disposed || epoch !== this.changesEpoch) {
-      throw new BridgeError('workspace_changed', 'Change scan was cancelled.');
+      throw new BridgeError('workspace_changed', t('backend.scan_cancelled'));
     }
     if (this.changesConfiguration) return this.changesConfiguration;
     const snapshot = await this.mutationSnapshot();
     if (this.disposed || epoch !== this.changesEpoch) {
-      throw new BridgeError('workspace_changed', 'Change scan was cancelled.');
+      throw new BridgeError('workspace_changed', t('backend.scan_cancelled'));
     }
     if (this.changesConfiguration) return this.changesConfiguration;
     const client = this.createClient(snapshot.executable, {
@@ -470,7 +471,7 @@ class BackendManager {
         const initialized = await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
         client.abortOnTimeout = initialized.capabilities?.unique_changes_snapshots === true;
         if (this.disposed || epoch !== this.changesEpoch || snapshot.generation !== this.generation || client !== this.changesClient) {
-          throw new BridgeError('workspace_changed', 'Workspace changed before changes could load.');
+          throw new BridgeError('workspace_changed', t('backend.changed_before_changes'));
         }
         return client;
       } catch (error) {
@@ -505,10 +506,10 @@ class BackendManager {
 
   async getValidationClient(epoch) {
     await this.ready();
-    if (this.disposed || epoch !== this.validationEpoch) throw new BridgeError('workspace_changed', 'Submodule validation was cancelled.');
+    if (this.disposed || epoch !== this.validationEpoch) throw new BridgeError('workspace_changed', t('backend.submodule_validation_cancelled'));
     if (this.validationConfiguration) return this.validationConfiguration;
     const snapshot = await this.mutationSnapshot();
-    if (this.disposed || epoch !== this.validationEpoch) throw new BridgeError('workspace_changed', 'Submodule validation was cancelled.');
+    if (this.disposed || epoch !== this.validationEpoch) throw new BridgeError('workspace_changed', t('backend.submodule_validation_cancelled'));
     if (this.validationConfiguration) return this.validationConfiguration;
     const client = this.createClient(snapshot.executable, { onStderr: chunk => this.output?.append(chunk),
       onFailure: () => {
@@ -519,7 +520,7 @@ class BackendManager {
       try {
         await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
         if (this.disposed || epoch !== this.validationEpoch || snapshot.generation !== this.generation || client !== this.validationClient) {
-          throw new BridgeError('workspace_changed', 'Workspace changed before submodule validation.');
+          throw new BridgeError('workspace_changed', t('backend.changed_before_validation'));
         }
         return client;
       } catch (error) {
@@ -538,25 +539,25 @@ class BackendManager {
         typeof link.child_repo !== 'string' || !path.isAbsolute(link.child_repo))) {
       throw new BridgeError('invalid_request', 'Invalid submodule validation chain.');
     }
-    if (this.activeValidations >= 4) throw new BridgeError('busy', 'Too many submodule checks are running. Try again.');
+    if (this.activeValidations >= 4) throw new BridgeError('busy', t('backend.too_many_submodule_checks'));
     this.activeValidations++;
     const epoch = this.validationEpoch;
     try {
       const snapshot = await this.mutationSnapshot();
       const paths = await Promise.all(chain.flatMap(link => [link.repo, link.child_repo]).map(value => this.realpath(value)));
       const current = () => epoch === this.validationEpoch && paths.every(value => this.isCurrentMutation(snapshot, value));
-      if (!current()) throw new BridgeError('workspace_changed', 'Workspace changed before submodule validation.');
+      if (!current()) throw new BridgeError('workspace_changed', t('backend.changed_before_validation'));
       const client = await this.getValidationClient(epoch);
-      if (!current() || client !== this.validationClient) throw new BridgeError('workspace_changed', 'Workspace changed before submodule validation.');
+      if (!current() || client !== this.validationClient) throw new BridgeError('workspace_changed', t('backend.changed_before_validation'));
       const result = await client.validateSubmoduleChain(chain);
       const resolved = await Promise.all(chain.flatMap(link => [link.repo, link.child_repo]).map(value => this.realpath(value)));
       if (!current() || client !== this.validationClient || paths.some((value, index) => value !== resolved[index])) {
-        throw new BridgeError('workspace_changed', 'Workspace changed while validating submodules.');
+        throw new BridgeError('workspace_changed', t('backend.changed_while_validating'));
       }
       if (!result || typeof result.valid !== 'boolean') throw new BridgeError('protocol_error', 'Gitpane returned an invalid submodule validation result.');
       return result;
     } catch (error) {
-      if (this.disposed || epoch !== this.validationEpoch) throw new BridgeError('workspace_changed', 'Submodule validation was cancelled.');
+      if (this.disposed || epoch !== this.validationEpoch) throw new BridgeError('workspace_changed', t('backend.submodule_validation_cancelled'));
       if (error?.code === 'ENOENT') return { valid: false };
       throw error;
     } finally { this.activeValidations--; }
@@ -566,26 +567,26 @@ class BackendManager {
     if (typeof root !== 'string' || !path.isAbsolute(root) || !Array.isArray(chain) || !chain.length || chain.length > 32) {
       throw new BridgeError('invalid_request', 'Invalid submodule pin.');
     }
-    if (this.activeValidations >= 4) throw new BridgeError('busy', 'Too many submodule checks are running. Try again.');
+    if (this.activeValidations >= 4) throw new BridgeError('busy', t('backend.too_many_submodule_checks'));
     this.activeValidations++;
     const epoch = this.validationEpoch;
     try {
       const snapshot = await this.mutationSnapshot();
       const resolved = await this.realpath(root);
       if (epoch !== this.validationEpoch || !this.isCurrentMutation(snapshot, resolved)) {
-        throw new BridgeError('workspace_changed', 'Workspace changed before validating the submodule pin.');
+        throw new BridgeError('workspace_changed', t('backend.changed_before_pin'));
       }
       const client = await this.getValidationClient(epoch);
-      if (epoch !== this.validationEpoch || client !== this.validationClient || !this.isCurrentMutation(snapshot, resolved)) throw new BridgeError('workspace_changed', 'Submodule pin validation was cancelled.');
+      if (epoch !== this.validationEpoch || client !== this.validationClient || !this.isCurrentMutation(snapshot, resolved)) throw new BridgeError('workspace_changed', t('backend.pin_cancelled'));
       const result = await client.validateSubmodulePin(root, chain);
       if (epoch !== this.validationEpoch || client !== this.validationClient || !this.isCurrentMutation(snapshot, resolved) ||
         await this.realpath(root) !== resolved || !this.isCurrentMutation(snapshot, resolved)) {
-        throw new BridgeError('workspace_changed', 'Workspace changed while validating the submodule pin.');
+        throw new BridgeError('workspace_changed', t('backend.changed_while_pin'));
       }
       return result;
     } catch (error) {
       if (this.disposed || epoch !== this.validationEpoch) {
-        throw new BridgeError('workspace_changed', 'Submodule pin validation was cancelled.');
+        throw new BridgeError('workspace_changed', t('backend.pin_cancelled'));
       }
       throw error;
     } finally { this.activeValidations--; }
@@ -653,19 +654,19 @@ class BackendManager {
   validateExternalWorktree(repo, path, identity, worktreeIdentity) { return this.request('external_worktree_validate', repo, { path, identity, worktreeIdentity }); }
 
   async inspectExternalWorktree(selection, guard, actionGuard = () => true) {
-    if (!this.vscode.workspace.isTrusted || !guard() || !actionGuard()) throw new BridgeError('stale_target', 'Worktree is no longer available.');
+    if (!this.vscode.workspace.isTrusted || !guard() || !actionGuard()) throw new BridgeError('stale_target', t('backend.worktree_unavailable'));
     await this.ready();
     const generation = this.generation;
     const current = () => generation === this.generation && this.vscode.workspace.isTrusted && guard() && actionGuard();
     const result = await this.readExternalStatus(selection.path, selection, current);
-    if (!current()) throw new BridgeError('stale_target', 'Worktree is no longer available.');
+    if (!current()) throw new BridgeError('stale_target', t('backend.worktree_unavailable'));
     this.externalSelections.set(selection.path, { selection, guard: () => this.vscode.workspace.isTrusted && guard() });
     return result;
   }
 
   async externalStatus(repo) {
     const external = this.externalSelections.get(repo);
-    if (!external?.guard()) throw new BridgeError('stale_target', 'Worktree is no longer available.');
+    if (!external?.guard()) throw new BridgeError('stale_target', t('backend.worktree_unavailable'));
     return this.readExternalStatus(repo, external.selection,
       () => this.externalSelections.get(repo) === external && external.guard());
   }
@@ -712,9 +713,9 @@ class BackendManager {
     const selection = this.vscode.workspace.getConfiguration('gitpane').get('sessionBackend', 'auto');
     if (!isSettingValue(selection)) throw new BridgeError('invalid_request', settingErrorMessage());
     const snapshot = await this.mutationSnapshot();
-    if (epoch !== this.livenessEpoch || this.disposed) throw new BridgeError('workspace_changed', 'Session liveness check was cancelled.');
-    if (this.livenessClient) throw new BridgeError('busy', 'A session liveness check is already running.');
-    if (repos.some(repo => !this.isCurrentMutation(snapshot, repo))) throw new BridgeError('outside_workspace', 'Session liveness repository is outside the workspace.');
+    if (epoch !== this.livenessEpoch || this.disposed) throw new BridgeError('workspace_changed', t('backend.liveness_cancelled'));
+    if (this.livenessClient) throw new BridgeError('busy', t('backend.liveness_running'));
+    if (repos.some(repo => !this.isCurrentMutation(snapshot, repo))) throw new BridgeError('outside_workspace', t('backend.liveness_outside'));
     const client = this.createClient(snapshot.executable, { onStderr: chunk => this.output?.append(chunk),
       timeoutMs: this.livenessInitializationTimeoutMs, serviceArgs: ['serve', '--liveness-worker'], killGraceMs: 3000 });
     this.livenessClient = client;
@@ -723,21 +724,21 @@ class BackendManager {
     try {
       const handshake = await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
       if (handshake?.capabilities?.liveness_worker !== true) {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend lacks safe session liveness support. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_safe_liveness'));
       }
       initialized = true;
-      if (epoch !== this.livenessEpoch || this.disposed || snapshot.generation !== this.generation) throw new BridgeError('workspace_changed', 'Session liveness check was cancelled.');
+      if (epoch !== this.livenessEpoch || this.disposed || snapshot.generation !== this.generation) throw new BridgeError('workspace_changed', t('backend.liveness_cancelled'));
       client.timeoutMs = this.livenessRequestTimeoutMs;
       const result = await client.sessionLiveness(repos, selection);
       completedProbe = true;
-      if (epoch !== this.livenessEpoch || this.disposed || snapshot.generation !== this.generation) throw new BridgeError('workspace_changed', 'Session liveness check was cancelled.');
+      if (epoch !== this.livenessEpoch || this.disposed || snapshot.generation !== this.generation) throw new BridgeError('workspace_changed', t('backend.liveness_cancelled'));
       return result;
     } catch (error) {
       if (epoch !== this.livenessEpoch || this.disposed || snapshot.generation !== this.generation) {
-        throw new BridgeError('workspace_changed', 'Session liveness check was cancelled.');
+        throw new BridgeError('workspace_changed', t('backend.liveness_cancelled'));
       }
       if (!initialized && error?.code === 'service_exited') {
-        throw new BridgeError('unsupported_backend', 'Gitpane could not start a dedicated session liveness worker. Update or check the configured backend.');
+        throw new BridgeError('unsupported_backend', t('backend.liveness_worker_failed'));
       }
       throw error;
     } finally {
@@ -747,18 +748,18 @@ class BackendManager {
   }
 
   async listSessions(repo, backend) {
-    if (!isBackendId(backend)) throw new BridgeError('invalid_request', 'Unknown session backend.');
+    if (!isBackendId(backend)) throw new BridgeError('invalid_request', t('backend.unknown_session_backend'));
     const snapshot = await this.mutationSnapshot();
     const repoPath = await this.realpath(repo);
-    if (!this.isCurrentMutation(snapshot, repoPath)) throw new BridgeError('workspace_changed', 'Workspace changed before finding sessions.');
+    if (!this.isCurrentMutation(snapshot, repoPath)) throw new BridgeError('workspace_changed', t('backend.changed_before_sessions'));
     const client = this.createClient(snapshot.executable, { onStderr: chunk => this.output?.append(chunk) });
     this.sessionListClients.add(client);
     try {
       await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
-      if (!this.isCurrentMutation(snapshot, repoPath)) throw new BridgeError('workspace_changed', 'Workspace changed before finding sessions.');
+      if (!this.isCurrentMutation(snapshot, repoPath)) throw new BridgeError('workspace_changed', t('backend.changed_before_sessions'));
       const result = await client.call('sessions_list', { repo: repoPath, backend });
       if (!this.isCurrentMutation(snapshot, repoPath) || await this.realpath(repo) !== repoPath) {
-        throw new BridgeError('workspace_changed', 'Workspace changed while finding sessions.');
+        throw new BridgeError('workspace_changed', t('backend.changed_while_sessions'));
       }
       return result;
     } finally {
@@ -810,11 +811,11 @@ class BackendManager {
   }
 
   async launcherChoices(repo, id, fingerprint, backend, expectedBaseRef) {
-    if (!isBackendId(backend)) throw new BridgeError('invalid_request', 'Unknown session backend.');
+    if (!isBackendId(backend)) throw new BridgeError('invalid_request', t('backend.unknown_session_backend'));
     const snapshot = await this.mutationSnapshot();
     const repoPath = await this.realpath(repo);
-    if (!this.isCurrentMutation(snapshot, repoPath)) throw new BridgeError('workspace_changed', 'Workspace changed before finding launcher placements.');
-    if (this.launcherClients.size >= 4) throw new BridgeError('busy', 'Too many launcher placement checks are running.');
+    if (!this.isCurrentMutation(snapshot, repoPath)) throw new BridgeError('workspace_changed', t('backend.changed_before_placements'));
+    if (this.launcherClients.size >= 4) throw new BridgeError('busy', t('backend.too_many_placement_checks'));
     const client = this.createClient(snapshot.executable, { onStderr: chunk => this.output?.append(chunk),
       timeoutMs: 10000, serviceArgs: ['serve', '--liveness-worker'], killGraceMs: 3000 });
     this.launcherClients.add(client);
@@ -823,23 +824,23 @@ class BackendManager {
       const handshake = await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
       initialized = true;
       if (handshake?.capabilities?.launcher_choices_worker !== true) {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend lacks safe launcher placement checks. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_safe_placement'));
       }
-      if (!this.isCurrentMutation(snapshot, repoPath)) throw new BridgeError('workspace_changed', 'Workspace changed before finding launcher placements.');
+      if (!this.isCurrentMutation(snapshot, repoPath)) throw new BridgeError('workspace_changed', t('backend.changed_before_placements'));
       client.timeoutMs = 45000;
       const result = await client.launcherChoices(repoPath, id, fingerprint, backend, expectedBaseRef);
       const currentPath = await this.realpath(repo);
       if (!this.isCurrentMutation(snapshot, repoPath) || currentPath !== repoPath) {
-        throw new BridgeError('workspace_changed', 'Workspace changed while finding launcher placements.');
+        throw new BridgeError('workspace_changed', t('backend.changed_while_placements'));
       }
       completed = true;
       return result;
     } catch (error) {
       if (!this.isCurrentMutation(snapshot, repoPath)) {
-        throw new BridgeError('workspace_changed', 'Workspace changed while finding launcher placements.');
+        throw new BridgeError('workspace_changed', t('backend.changed_while_placements'));
       }
       if (!initialized && error?.code === 'service_exited') {
-        throw new BridgeError('unsupported_backend', 'Gitpane could not start a dedicated launcher placement worker. Update or check the configured backend.');
+        throw new BridgeError('unsupported_backend', t('backend.placement_worker_failed'));
       }
       throw error;
     } finally {
@@ -854,7 +855,7 @@ class BackendManager {
     }
     const status = await this.status(repo, undefined, { summaryOnly: true, watchedPaths: [] });
     if (!status || status.repo_identity !== expectedRepoIdentity) {
-      throw new BridgeError('stale_target', 'Repository changed. Choose the launcher again.');
+      throw new BridgeError('stale_target', t('backend.launcher_repo_changed'));
     }
     try {
       return await this.sessionMutations.execute('launcher_execute', { repo, id, fingerprint,
@@ -863,7 +864,7 @@ class BackendManager {
       { lockKey: status.common_dir, validateTarget });
     } catch (error) {
       if (error?.code === 'invalid_request' && ['unknown bridge method', 'expected a mutation request'].includes(error.message)) {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support multiplexer launchers. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_multiplexer_launchers'));
       }
       throw error;
     }

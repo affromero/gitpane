@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::git::commit::CommitOutcome;
+use crate::i18n::t;
 
 impl App {
     pub(super) fn handle_commit(&mut self, action: Action) -> Result<()> {
@@ -24,7 +25,7 @@ impl App {
                         if self.commit_box.target_id() == Some(&id) =>
                     {
                         self.confirm_dialog.show(
-                            "Nothing staged. Stage all and commit?".to_string(),
+                            t!("gitop.nothing_staged").to_string(),
                             Action::Commit {
                                 id,
                                 message,
@@ -47,7 +48,7 @@ impl App {
         }
         let Some((id, name)) = self.file_list.working_tree() else {
             self.action_tx
-                .send(Action::Error("Select a repository to commit".to_string()))?;
+                .send(Action::Error(t!("gitop.select_repo_commit").to_string()))?;
             return Ok(());
         };
         let (id, name) = (id.clone(), name.to_string());
@@ -63,8 +64,7 @@ impl App {
             return;
         }
         let Some(dir) = self.file_op_dir(&id) else {
-            self.commit_box
-                .failed(&id, "This repository is no longer in the list");
+            self.commit_box.failed(&id, t!("gitop.repo_gone"));
             return;
         };
         self.commit_box.set_committing();
@@ -77,7 +77,7 @@ impl App {
             let _ = match &result {
                 Ok(CommitOutcome::Committed(summary)) => tx.send(Action::GitOpComplete {
                     id: id.clone(),
-                    message: format!("Committed {summary}"),
+                    message: t!("gitop.committed", summary = summary),
                 }),
                 Ok(CommitOutcome::NothingStaged) | Err(_) => {
                     tx.send(Action::RefreshRepo(id.clone()))
@@ -101,7 +101,7 @@ impl App {
                 .unwrap_or(error)
                 .trim();
             self.action_tx
-                .send(Action::Error(format!("Commit failed: {first}")))?;
+                .send(Action::Error(t!("gitop.commit_failed", error = first)))?;
         }
         Ok(())
     }

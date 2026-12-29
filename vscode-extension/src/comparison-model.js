@@ -1,6 +1,7 @@
 'use strict';
 
 const { relativeFile } = require('./change-pager');
+const { t } = require('./i18n');
 const oid = value => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 const identity = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
@@ -25,10 +26,10 @@ class ComparisonModel {
   cancelPending() { this.generation++; this.service.cancel(); }
 
   async resolve(revision, generation) {
-    if (typeof revision !== 'string' || !revision || revision.length > 1024) throw new Error('Enter a revision name or commit ID.');
+    if (typeof revision !== 'string' || !revision || revision.length > 1024) throw new Error(t('compare.enter_revision'));
     const guard = () => this.generation === generation && this.current();
     const result = await this.service.request('resolve_revision', this.repo, { revision }, guard);
-    if (!guard() || !oid(result?.oid) || !identity(result?.repo_identity)) throw new Error('Revision or repository is no longer available.');
+    if (!guard() || !oid(result?.oid) || !identity(result?.repo_identity)) throw new Error(t('compare.revision_unavailable'));
     return { revision, oid: result.oid, identity: result.repo_identity, moved: false };
   }
 
@@ -38,7 +39,7 @@ class ComparisonModel {
     const generation = this.generation;
     const endpoint = await this.resolve(revision, generation);
     const other = this[which === 'from' ? 'to' : 'from'];
-    if (other && other.identity !== endpoint.identity) throw new Error('Repository changed while selecting revisions.');
+    if (other && other.identity !== endpoint.identity) throw new Error(t('compare.changed_selecting'));
     this[which] = endpoint;
   }
 
@@ -54,7 +55,7 @@ class ComparisonModel {
     const generation = this.generation;
     const from = this.from && await this.resolve(this.from.revision, generation);
     const to = this.to && await this.resolve(this.to.revision, generation);
-    if (from && to && from.identity !== to.identity) throw new Error('Repository changed while resolving revisions.');
+    if (from && to && from.identity !== to.identity) throw new Error(t('compare.changed_resolving'));
     this.from = from;
     this.to = to;
   }
@@ -68,7 +69,7 @@ class ComparisonModel {
       if (!endpoint) continue;
       try {
         const latest = await this.resolve(endpoint.revision, generation);
-        if (latest.identity !== endpoint.identity) throw new Error('Repository identity changed.');
+        if (latest.identity !== endpoint.identity) throw new Error(t('compare.identity_changed'));
         this[which] = { ...endpoint, moved: latest.oid !== endpoint.oid, error: undefined };
       } catch (error) {
         if (generation !== this.generation || !this.current()) throw error;
@@ -78,7 +79,7 @@ class ComparisonModel {
   }
 
   async compare() {
-    if (!this.from || !this.to) throw new Error('Select both comparison endpoints.');
+    if (!this.from || !this.to) throw new Error(t('compare.select_both'));
     this.invalidate();
     const generation = this.generation;
     const guard = () => this.generation === generation && this.current();
@@ -98,7 +99,7 @@ class ComparisonModel {
             (file.status === 'R' && !relativeFile(file.old_path)) || typeof file.is_submodule !== 'boolean')) {
         throw new Error('Gitpane returned an invalid or stale comparison.');
       }
-      if (page.total > 100000) throw new Error('Comparison exceeds the supported limit of 100,000 files.');
+      if (page.total > 100000) throw new Error(t('compare.too_many_files'));
       first ||= page;
       files.push(...page.files.map(file => ({ ...file, comparisonOffset: offset })));
       offset = page.next;

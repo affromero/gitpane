@@ -29,6 +29,7 @@ use crate::event::Event;
 use crate::git::graph::GraphOptions;
 use crate::git::scanner;
 use crate::git::status::RepoStatus;
+use crate::i18n::t;
 use crate::repo_id::RepoId;
 use crate::session::visibility::PowerState;
 use crate::theme::{Theme, discover_all_theme_names, load_theme};
@@ -42,6 +43,7 @@ mod fetch_diagnostics;
 mod github;
 mod guards;
 mod input;
+mod language;
 pub(crate) mod launch;
 mod render;
 mod repo_admin;
@@ -88,7 +90,7 @@ impl SortOrder {
         match self {
             Self::Alphabetical => "A-Z",
             Self::ReverseAlphabetical => "Z-A",
-            Self::DirtyFirst => "Dirty",
+            Self::DirtyFirst => crate::i18n::t!("status.sort_dirty"),
         }
     }
 }
@@ -263,6 +265,8 @@ enum PendingPick {
     Launch(PendingLaunch),
     /// "Attach session": the value is the chosen tmux session name.
     GotoSession,
+    /// The value is the chosen `[ui] language`.
+    Language,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -324,7 +328,7 @@ fn graph_status_changed(
 impl App {
     pub fn new(config: Config) -> color_eyre::Result<Self> {
         let mux = crate::session::env::Multiplexer::resolve(&config.session.backend).map_err(
-            |error| color_eyre::eyre::eyre!("Could not resolve session backend: {error}"),
+            |error| color_eyre::eyre::eyre!(t!("app.session_backend_failed", error = error)),
         )?;
         let repo_paths = scanner::discover_repos(&config);
         let (action_tx, action_rx) = mpsc::unbounded_channel();
@@ -762,10 +766,8 @@ impl App {
         // Warn once if the `git` binary is missing on PATH without spawning a
         // child process during TUI startup.
         if !crate::git::git_on_path() {
-            self.action_tx.send(Action::Error(
-                "git not found on PATH: viewing works, but fetch/pull and submodule actions need git"
-                    .to_string(),
-            ))?;
+            self.action_tx
+                .send(Action::Error(t!("app.git_not_found").to_string()))?;
         }
 
         let mut pane = rex_selection::Pane::restore(&mut self.repo_list);

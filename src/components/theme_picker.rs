@@ -11,6 +11,8 @@ use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::action::Action;
+use crate::components::fit_wide_text;
+use crate::i18n::t;
 use crate::theme::Theme;
 
 pub(crate) struct ThemePicker {
@@ -144,7 +146,8 @@ impl ThemePicker {
         let t = &self.theme.overlay;
         let inner_height = (self.themes.len() as u16).max(1);
         let height = (inner_height + 2).min(area.height.saturating_sub(4)).max(5);
-        let width = 36u16.min(area.width.saturating_sub(4));
+        let title = t!("picker.themes_title");
+        let width = fit_wide_text(36, title, 2).min(area.width.saturating_sub(4));
 
         let [vert] = Layout::vertical([Constraint::Length(height)])
             .flex(Flex::Center)
@@ -176,7 +179,7 @@ impl ThemePicker {
         let list = List::new(items)
             .block(
                 Block::default()
-                    .title(" Themes — ↑↓ preview · Enter commit · Esc cancel ")
+                    .title(title)
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(t.context_menu_border)),
             )

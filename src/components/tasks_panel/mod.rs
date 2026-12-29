@@ -246,6 +246,16 @@ impl TasksPanel {
         }
     }
 
+    /// Rebuild cached detail text after the interface language changes. Open
+    /// live-activity details are rebuilt by the next `set_live_activities`.
+    pub(crate) fn relocalize(&mut self) {
+        if let Some(detail) = self.detail.as_ref() {
+            let branch = self.linked_branch_for(&detail.id);
+            self.detail_text = Some(format_detail(detail, branch));
+            self.detail_rows = None;
+        }
+    }
+
     fn linked_branch_for(&self, id: &str) -> Option<&str> {
         self.linked_worktrees
             .get(&id.to_ascii_lowercase())

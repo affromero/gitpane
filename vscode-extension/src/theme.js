@@ -1,5 +1,7 @@
 'use strict';
 
+const { t } = require('./i18n');
+
 const ANSI = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'gray',
   'dark_gray', 'light_red', 'light_green', 'light_yellow', 'light_blue', 'light_magenta', 'light_cyan', 'white'];
 const VS_ANSI = ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White',
@@ -141,7 +143,7 @@ class ThemeController {
         this.error = undefined;
         this.generation = Symbol('unloaded');
       } else {
-        this.error = `Gitpane theme: ${error.message}`;
+        this.error = t('theme.load_failed', { message: error.message });
       }
     }
     this.notify();

@@ -1,7 +1,45 @@
 use super::*;
+use crate::i18n::t;
 use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+
+/// Outcome codes carried by `Action::FetchDiagnosticsLoaded`; the text shown
+/// for them is looked up when drawn.
+const FETCHED: &str = "fetched";
+
+fn outcome_text(outcome: &str) -> &'static str {
+    match outcome {
+        FETCHED => t!("fetch.fetched"),
+        "busy" => t!("fetch.busy"),
+        "auth_failed" => t!("fetch.auth_failed"),
+        "unresolved_host" => t!("fetch.unresolved_host"),
+        "unavailable" => t!("fetch.unavailable"),
+        "failed" => t!("fetch.failed"),
+        "timed_out" => t!("fetch.timed_out"),
+        "git_missing" => t!("fetch.git_missing"),
+        _ => t!("fetch.incomplete"),
+    }
+}
+
+/// Draw `block` with word-wrapped `lines` inside it. ratatui's wrapper can run
+/// one cell past its area when breaking two-cell text, so wide text is wrapped
+/// one column short to keep it off the right border.
+pub(super) fn render_wrapped(
+    frame: &mut ratatui::Frame,
+    rect: Rect,
+    block: Block,
+    lines: Vec<Line>,
+) {
+    let wide = lines.iter().any(|line| {
+        let chars: usize = line.spans.iter().map(|s| s.content.chars().count()).sum();
+        line.width() > chars
+    });
+    let mut inner = block.inner(rect);
+    inner.width = inner.width.saturating_sub(u16::from(wide));
+    frame.render_widget(block, rect);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+}
 
 pub(super) struct Panel {
     id: RepoId,
@@ -20,7 +58,7 @@ impl Panel {
         );
         let overlay = &theme.overlay;
         let color = match self.outcome {
-            Some("Fetched") => theme.status_bar.success_text,
+            Some(FETCHED) => theme.status_bar.success_text,
             Some(_) => theme.status_bar.error_text,
             None => overlay.help_key,
         };
@@ -38,21 +76,19 @@ impl Panel {
             Line::raw(name),
             Line::raw(""),
             Line::styled(
-                self.outcome.unwrap_or("Fetching…"),
+                self.outcome
+                    .map_or_else(|| t!("fetch.fetching"), outcome_text),
                 Style::default().fg(color),
             ),
         ];
         let block = Block::default()
             .borders(Borders::ALL)
-            .title(" Fetch diagnostics ")
-            .title_bottom(" r Retry   Esc Close ")
+            .title(t!("fetch.title"))
+            .title_bottom(t!("fetch.footer"))
             .border_style(Style::default().fg(overlay.help_border))
             .style(Style::default().bg(overlay.help_bg));
         frame.render_widget(Clear, rect);
-        frame.render_widget(
-            Paragraph::new(lines).block(block).wrap(Wrap { trim: true }),
-            rect,
-        );
+        render_wrapped(frame, rect, block, lines);
     }
 }
 
@@ -66,7 +102,7 @@ impl App {
                 .any(|repo| repo.path == id.0 && repo.git_op);
         self.fetch_diagnostics = Some(Panel {
             id: id.clone(),
-            outcome: busy.then_some("Repository is busy. Press r to retry."),
+            outcome: busy.then_some("busy"),
         });
         if busy {
             return;
@@ -109,7 +145,7 @@ impl App {
             panel.outcome = Some(outcome);
         }
         let changed_during_fetch = self.dirty_repos.remove(&id);
-        if outcome == "Fetched" || changed_during_fetch {
+        if outcome == FETCHED || changed_during_fetch {
             self.action_tx.send(Action::RefreshRepo(id))?;
         }
         Ok(())
@@ -119,28 +155,71 @@ impl App {
 fn fetch_one(path: &std::path::Path) -> &'static str {
     let args = ["-c", "credential.interactive=never", "fetch", "--quiet"].map(str::to_owned);
     match crate::git::process::run_git_op_noninteractive(path, &args, Duration::from_secs(30)) {
-        Ok(output) if output.status.success() => "Fetched",
+        Ok(output) if output.status.success() => FETCHED,
         Ok(output) => {
             let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
             if stderr.contains("authentication failed")
                 || stderr.contains("terminal prompts disabled")
                 || stderr.contains("permission denied (publickey")
             {
-                "Authentication failed. Check Git credentials and retry."
+                "auth_failed"
             } else if stderr.contains("could not resolve host")
                 || stderr.contains("could not resolve hostname")
             {
-                "Remote host could not be resolved. Check the remote and network."
+                "unresolved_host"
             } else if stderr.contains("does not appear to be a git repository")
                 || stderr.contains("repository not found")
             {
-                "Remote repository unavailable. Check the remote path and access."
+                "unavailable"
             } else {
-                "Git fetch failed. Run git fetch in the repository for details."
+                "failed"
             }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => "Git fetch timed out.",
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "Git executable not found.",
-        Err(_) => "Could not complete Git fetch.",
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => "timed_out",
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "git_missing",
+        Err(_) => "incomplete",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn zh_tw_outcome_is_looked_up_when_drawn() {
+        let panel = Panel {
+            id: RepoId("/work/儲存庫".into()),
+            outcome: Some("auth_failed"),
+        };
+        let draw = |width: u16| {
+            let mut terminal = Terminal::new(TestBackend::new(width, 10)).unwrap();
+            terminal
+                .draw(|frame| panel.draw(frame, frame.area(), &crate::theme::Theme::default()))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut text = String::new();
+            for y in 0..10 {
+                assert!(["│", "┌", "└"].contains(&buffer[(0, y)].symbol()));
+                assert!(["│", "┐", "┘"].contains(&buffer[(width - 1, y)].symbol()));
+                let mut x = 0;
+                while x < width {
+                    let symbol = buffer[(x, y)].symbol();
+                    text.push_str(symbol);
+                    x += crate::text_width::width(symbol).max(1) as u16;
+                }
+                text.push('\n');
+            }
+            text
+        };
+        assert!(draw(60).contains("Authentication failed. Check Git credentials"));
+        crate::i18n::set_language("zh-TW");
+        let wide = draw(60);
+        assert!(wide.contains("抓取診斷"), "{wide}");
+        assert!(
+            wide.contains("驗證失敗。請檢查 Git 認證資訊後重試。"),
+            "{wide}"
+        );
+        assert!(draw(21).contains("驗證失敗"));
     }
 }

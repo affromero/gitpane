@@ -1,5 +1,8 @@
 function mountGitpaneGraph(document, window, vscode) {
 'use strict';
+const { t, tn, language } = window.GitpaneI18n;
+// English keeps the host locale's date format.
+const dateLocale = language === 'en' ? undefined : language;
 const graph = document.getElementById('graph');
 const search = document.getElementById('search');
 const searchStatus = document.getElementById('search-status');
@@ -35,8 +38,11 @@ let timeEntries = [];
 let timeTimer;
 let fileRenderLimit = 500;
 const FILE_RENDER_BATCH = 500;
-const TIME_UNITS = [[31536000, 'y'], [2592000, 'mo'], [604800, 'w'],
-  [86400, 'd'], [3600, 'h'], [60, 'm'], [1, 's']];
+const TIME_UNITS = [
+  [31536000, count => t('view.graph.age_years', { count })], [2592000, count => t('view.graph.age_months', { count })],
+  [604800, count => t('view.graph.age_weeks', { count })], [86400, count => t('view.graph.age_days', { count })],
+  [3600, count => t('view.graph.age_hours', { count })], [60, count => t('view.graph.age_minutes', { count })],
+  [1, count => t('view.graph.age_seconds', { count })]];
 const commitMenu = window.GitpaneFileMenu({ document, window, postMessage: message => vscode.postMessage(message),
   selection: () => JSON.stringify([selected, graphInteractive, menuEpoch]) });
 const comparison = window.GitpaneComparisonView?.({ document, post: message => vscode.postMessage(message),
@@ -118,23 +124,24 @@ function matchRow(row, query) {
 }
 
 function accessibleRow(row) {
-  if (row.collapsed) return `${row.message}, collapsed branch, ${row.collapsed.count} commits`;
-  const labels = (row.labels || []).map(label => label.name).join(', ');
-  return [row.short_id, row.is_merge ? 'merge commit' : 'commit', row.message,
-    row.author, labels].filter(Boolean).join(', ');
+  if (row.collapsed) return t('view.graph.collapsed_row', { message: row.message, count: row.collapsed.count });
+  const separator = t('view.list_separator');
+  const labels = (row.labels || []).map(label => label.name).join(separator);
+  return [row.short_id, row.is_merge ? t('view.graph.merge_commit') : t('view.graph.commit'), row.message,
+    row.author, labels].filter(Boolean).join(separator);
 }
 
 function relativeTime(epochSecs, nowSecs) {
   const delta = Math.max(0, Math.floor(nowSecs - epochSecs));
-  const [seconds, unit] = TIME_UNITS.find(([seconds]) => delta >= seconds) || TIME_UNITS[TIME_UNITS.length - 1];
-  return `${Math.floor(delta / seconds)}${unit} ago`;
+  const [seconds, ago] = TIME_UNITS.find(([seconds]) => delta >= seconds) || TIME_UNITS[TIME_UNITS.length - 1];
+  return ago(Math.floor(delta / seconds));
 }
 
 function syncAriaLabel(item) {
   const parts = [item.dataset.rowLabel];
   if (item.dataset.timeLabel) parts.push(item.dataset.timeLabel);
   if (item.dataset.comparisonLabelText) parts.push(item.dataset.comparisonLabelText);
-  item.setAttribute('aria-label', parts.filter(Boolean).join(', '));
+  item.setAttribute('aria-label', parts.filter(Boolean).join(t('view.list_separator')));
 }
 
 function updateTimes() {
@@ -144,8 +151,8 @@ function updateTimes() {
     const age = relativeTime(entry.epoch, now);
     if (age === entry.age) continue;
     entry.age = age;
-    entry.node.textContent = `${entry.dateText} (${age})`;
-    entry.item.dataset.timeLabel = `${entry.dateText}, ${age}`;
+    entry.node.textContent = t('view.graph.time', { date: entry.dateText, age });
+    entry.item.dataset.timeLabel = t('view.graph.time_label', { date: entry.dateText, age });
     syncAriaLabel(entry.item);
   }
 }
@@ -176,7 +183,7 @@ function updateToolbar() {
   const selectedRow = selectedIndex >= 0 ? rows[selectedIndex] : rows.find(row => row.oid === selected);
   collapse.disabled = !graphInteractive || !selectedRow?.segment_id;
   commitActions.disabled = !graphInteractive || !selectedRow || !!selectedRow.collapsed || detail?.oid !== selected;
-  collapse.textContent = selectedRow?.collapsed ? 'Expand branch' : 'Collapse branch';
+  collapse.textContent = selectedRow?.collapsed ? t('view.graph.expand_branch') : t('view.graph.collapse_branch');
 }
 
 function updateSearch() {
@@ -190,7 +197,7 @@ function updateSearch() {
     items[index]?.classList.toggle('nonmatch', !matched);
   }
   searchPrev.disabled = searchNext.disabled = !graphInteractive || !query || !matchCount;
-  searchStatus.textContent = query ? `${matchCount} ${matchCount === 1 ? 'match' : 'matches'}` : '';
+  searchStatus.textContent = query ? tn('view.graph.matches', matchCount) : '';
 }
 
 function updateComparison() {
@@ -237,12 +244,12 @@ function renderGraph() {
     if (Number.isFinite(row.time)) {
       const time = new Date(row.time * 1000);
       if (!Number.isNaN(time.valueOf())) {
-        const dateText = time.toLocaleDateString();
+        const dateText = time.toLocaleDateString(dateLocale);
         const age = relativeTime(row.time, now);
-        const timeNode = add(item, 'time', `${dateText} (${age})`);
+        const timeNode = add(item, 'time', t('view.graph.time', { date: dateText, age }));
         timeNode.dataset.epoch = String(row.time);
-        timeNode.title = time.toLocaleString();
-        item.dataset.timeLabel = `${dateText}, ${age}`;
+        timeNode.title = time.toLocaleString(dateLocale);
+        item.dataset.timeLabel = t('view.graph.time_label', { date: dateText, age });
         timeEntries.push({ node: timeNode, item, epoch: row.time, dateText, age });
       }
     }
@@ -253,7 +260,7 @@ function renderGraph() {
   });
   graph.appendChild(fragment);
   searchPrev.disabled = searchNext.disabled = !graphInteractive || !query || !matchCount;
-  searchStatus.textContent = query ? `${matchCount} ${matchCount === 1 ? 'match' : 'matches'}` : '';
+  searchStatus.textContent = query ? tn('view.graph.matches', matchCount) : '';
   if (rows.length) graph.setAttribute('aria-activedescendant', `commit-${active}`);
   else graph.removeAttribute('aria-activedescendant');
   syncTimeTimer();
@@ -272,19 +279,19 @@ function renderFiles() {
   files.replaceChildren();
   fileSearch.disabled = true;
   const selectedRow = rows.find(row => row.oid === selected);
-  filesHeading.textContent = selectedRow ? `Files · ${selectedRow.short_id}` : 'Commit files';
+  filesHeading.textContent = selectedRow ? t('view.graph.files_for', { id: selectedRow.short_id }) : t('view.graph.commit_files');
   filesStatus.className = 'message';
   if (selectedRow?.collapsed) {
-    filesHeading.textContent = 'Commit files';
-    filesStatus.textContent = 'Expand the branch to select a commit.';
+    filesHeading.textContent = t('view.graph.commit_files');
+    filesStatus.textContent = t('view.graph.expand_to_select');
     return;
   }
   if (!selectedRow) {
-    filesStatus.textContent = 'Select a commit to see its files.';
+    filesStatus.textContent = t('view.graph.select_commit');
     return;
   }
   if (!detail || detail.oid !== selected || detail.loading) {
-    filesStatus.textContent = 'Loading files…';
+    filesStatus.textContent = t('view.graph.loading_files');
     return;
   }
   if (detail.error) {
@@ -296,8 +303,8 @@ function renderFiles() {
   fileSearch.disabled = !entries.length;
   const query = fileSearch.value.trim().toLocaleLowerCase();
   const matches = entries.filter(entry => String(entry.path || '').toLocaleLowerCase().includes(query));
-  filesStatus.textContent = !entries.length ? 'No files changed.' : !query ? '' :
-    matches.length ? `${matches.length} ${matches.length === 1 ? 'file matches' : 'files match'}` : 'No matching files.';
+  filesStatus.textContent = !entries.length ? t('view.graph.no_files_changed') : !query ? '' :
+    matches.length ? tn('view.graph.file_matches', matches.length) : t('view.graph.no_matching_files');
   const fragment = document.createDocumentFragment();
   const limit = Math.min(matches.length, fileRenderLimit);
   for (let index = 0; index < limit; index++) {
@@ -306,7 +313,7 @@ function renderFiles() {
     const button = element('button', 'file');
     button.type = 'button';
     button.dataset.fileId = entry.id;
-    button.setAttribute('aria-label', `${entry.status || 'changed'} ${entry.path}`);
+    button.setAttribute('aria-label', t('view.graph.file_label', { status: entry.status || t('view.graph.changed'), path: entry.path }));
     add(button, `file-status ${statusClass(entry.status)}`, entry.status || '?');
     const filePath = add(button, 'file-path', entry.path);
     filePath.title = entry.path;
@@ -315,7 +322,7 @@ function renderFiles() {
   }
   if (matches.length > limit) {
     const moreItem = element('li');
-    const moreButton = element('button', 'more-files', `Show more files (${matches.length - limit} remaining)`);
+    const moreButton = element('button', 'more-files', t('view.graph.more_files', { count: matches.length - limit }));
     moreButton.type = 'button';
     moreButton.addEventListener('click', () => { fileRenderLimit += FILE_RENDER_BATCH; renderFiles(); });
     moreItem.appendChild(moreButton);
@@ -537,8 +544,8 @@ window.addEventListener('message', event => {
     const activeFilters = (Array.isArray(message.filters?.branches) ? 1 : 0) +
       (Array.isArray(message.filters?.authors) ? 1 : 0) +
       Object.values(message.filters?.refs || {}).filter(value => value === false).length;
-    filters.textContent = activeFilters ? `Filters (${activeFilters})` : 'Filters';
-    filters.setAttribute('aria-label', activeFilters ? `Filter commit graph, ${activeFilters} active` : 'Filter commit graph');
+    filters.textContent = activeFilters ? t('view.graph.filters_active', { count: activeFilters }) : t('view.graph.filters');
+    filters.setAttribute('aria-label', activeFilters ? t('view.graph.filter_label_active', { count: activeFilters }) : t('view.graph.filter_label'));
     let openExpandedCommit = false;
     if (!message.loading && pendingSegment) {
       const replacement = rows.find(row => row.segment_id === pendingSegment.id);
@@ -553,8 +560,8 @@ window.addEventListener('message', event => {
     active = Math.max(0, rows.findIndex(row => row.oid === selected));
     graphStatus.className = message.error ? 'message error' : 'message';
     const limitReached = Number.isSafeInteger(message.limit) && message.limit > 0 && rows.length >= message.limit;
-    graphStatus.textContent = message.error || message.emptyMessage || (message.loading ? 'Loading graph…' : !rows.length ? 'No commits.' :
-      limitReached ? `Showing up to ${message.limit} commits.` : '');
+    graphStatus.textContent = message.error || message.emptyMessage || (message.loading ? t('view.graph.loading') : !rows.length ? t('view.graph.no_commits') :
+      limitReached ? t('view.graph.limit', { limit: message.limit }) : '');
     graph.setAttribute('aria-busy', message.loading ? 'true' : 'false');
     graph.setAttribute('aria-disabled', graphInteractive ? 'false' : 'true');
     renderGraph();
@@ -567,7 +574,7 @@ window.addEventListener('message', event => {
   } else if (message?.type === 'graphStats' && graphInteractive && graphGeneration === message.generation) {
     if (message.error) {
       graphStatus.className = 'message error';
-      graphStatus.textContent = `Could not load commit statistics: ${message.error}`;
+      graphStatus.textContent = t('view.graph.stats_error', { error: message.error });
       return;
     }
     rows.forEach((row, index) => {

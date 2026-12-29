@@ -2,10 +2,11 @@
 
 const path = require('node:path');
 const { backendItems, isSettingValue, settingErrorMessage } = require('./session-backends');
+const { t } = require('./i18n');
 
 function text(value) {
   return value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ')
-    .replace(/\$\(/g, '＄(').trim().slice(0, 200) || 'Launcher';
+    .replace(/\$\(/g, '＄(').trim().slice(0, 200) || t('launcher.fallback_label');
 }
 
 function validString(value) {
@@ -24,14 +25,14 @@ function supportedExecutable(value) {
 }
 
 function terminalOptions(plan, repo, title, fingerprint) {
-  if (!plan || plan.fingerprint !== fingerprint) throw new Error('Launcher configuration changed. Choose it again.');
+  if (!plan || plan.fingerprint !== fingerprint) throw new Error(t('launcher.config_changed'));
   const options = { name: `Gitpane: ${text(title)}`, cwd: repo.rootUri };
   if (plan.kind === 'terminal') return options;
   if (plan.kind === 'argv') {
     if (!Array.isArray(plan.argv) || !plan.argv.length || !validString(plan.argv[0]) ||
         !plan.argv.every(arg => typeof arg === 'string' && !arg.includes('\0')) ||
         !supportedExecutable(plan.argv[0])) {
-      throw new Error('Unsupported or invalid launcher command.');
+      throw new Error(t('launcher.invalid_command'));
     }
     options.shellPath = plan.argv[0];
     options.shellArgs = plan.argv.slice(1);
@@ -43,14 +44,14 @@ function terminalOptions(plan, repo, title, fingerprint) {
         Array.isArray(env) || Object.keys(env).sort().join(',') !== 'GITPANE_LAUNCH_BASE,GITPANE_LAUNCH_PATH' ||
         typeof env.GITPANE_LAUNCH_BASE !== 'string' || env.GITPANE_LAUNCH_BASE.includes('\0') ||
         env.GITPANE_LAUNCH_BASE !== (plan.base_ref ?? '') || !validString(env.GITPANE_LAUNCH_PATH)) {
-      throw new Error('Unsupported or invalid shell launcher plan.');
+      throw new Error(t('launcher.invalid_shell'));
     }
     options.shellPath = 'sh';
     options.shellArgs = ['-c', plan.script];
     options.env = { GITPANE_LAUNCH_PATH: env.GITPANE_LAUNCH_PATH, GITPANE_LAUNCH_BASE: env.GITPANE_LAUNCH_BASE };
     return options;
   }
-  throw new Error('Unsupported launcher placement.');
+  throw new Error(t('launcher.unsupported_placement'));
 }
 
 class LauncherProvider {
@@ -71,20 +72,20 @@ class LauncherProvider {
 
   requireCurrent(repo, generation, guard) {
     const current = this.current(repo, generation, guard);
-    if (!current) throw new Error('Repository or workspace changed; choose the launcher again.');
+    if (!current) throw new Error(t('launcher.workspace_changed'));
     return current;
   }
 
   async openMultiplexer(repo, generation, guard, action, plan) {
     if (plan.fingerprint !== action.fingerprint || !identity(plan.repo_identity)) {
-      throw new Error('Launcher configuration or repository changed. Choose it again.');
+      throw new Error(t('launcher.config_or_repo_changed'));
     }
     const configured = this.vscode.workspace?.getConfiguration('gitpane').get('sessionBackend', 'auto') ?? 'auto';
     if (!isSettingValue(configured)) throw new Error(settingErrorMessage());
     let backend = configured;
     if (backend === 'auto') {
       const backends = backendItems();
-      const selected = await this.vscode.window.showQuickPick(backends, { placeHolder: 'Choose a session type' });
+      const selected = await this.vscode.window.showQuickPick(backends, { placeHolder: t('session.choose_type') });
       this.requireCurrent(repo, generation, guard);
       if (!selected || !backends.includes(selected)) return;
       backend = selected.kind;
@@ -110,16 +111,16 @@ class LauncherProvider {
       target = choices[0];
     } else {
       if (!choices.length) {
-        await this.vscode.window.showInformationMessage(result.notice ? text(result.notice) : `No ${backend} launcher placements are available.`);
+        await this.vscode.window.showInformationMessage(result.notice ? text(result.notice) : t('launcher.no_placements', { backend }));
         return;
       }
-      target = await this.vscode.window.showQuickPick(choices, { placeHolder: result.notice ? `Choose where to open: ${text(result.notice)}` : 'Choose where to open' });
+      target = await this.vscode.window.showQuickPick(choices, { placeHolder: result.notice ? t('launcher.choose_where_notice', { notice: text(result.notice) }) : t('launcher.choose_where') });
       this.requireCurrent(repo, generation, guard);
       if (!target || !choices.includes(target)) return;
     }
     const validation = await this.backend.validateLauncher(repo.rootUri.fsPath, action.id, action.fingerprint, ...baseArgs);
     this.requireCurrent(repo, generation, guard);
-    if (!validation || validation.valid !== true || (action.kind === 'review' && validation.base_ref !== plan.base_ref)) throw new Error('Launcher configuration changed. Choose it again.');
+    if (!validation || validation.valid !== true || (action.kind === 'review' && validation.base_ref !== plan.base_ref)) throw new Error(t('launcher.config_changed'));
     await this.backend.executeLauncher(repo.rootUri.fsPath, action.id, action.fingerprint,
       plan.repo_identity, backend, target.id, target.contextToken, () => !!this.current(repo, generation, guard), ...baseArgs);
   }
@@ -127,7 +128,7 @@ class LauncherProvider {
   async launchTask(result, guard) {
     const action = result.launcher;
     if (action?.kind !== 'task' || !validString(action.id) || !identity(action.fingerprint) ||
-        !path.isAbsolute(result.path)) throw new Error('Invalid task launcher. Check the Gitpane backend version.');
+        !path.isAbsolute(result.path)) throw new Error(t('launcher.invalid_task'));
     const target = { rootUri: this.vscode.Uri.file(result.path) };
     this.taskTarget = target;
     try {
@@ -154,18 +155,18 @@ class LauncherProvider {
         return { label: text(action.label), id: action.id, kind: action.kind, key: action.key, fingerprint: action.fingerprint };
       });
       if (!choices.length) {
-        await this.vscode.window.showInformationMessage('No configured Gitpane launchers for this repository.');
+        await this.vscode.window.showInformationMessage(t('launcher.none'));
         return;
       }
       const selected = selector
         ? choices.find(action => selector.id ? action.id === selector.id : action.kind === 'keybinding' && action.key === selector.key)
-        : await this.vscode.window.showQuickPick(choices, { placeHolder: 'Choose a Gitpane launcher' });
-      if (selector && !selected) throw new Error('The configured launcher changed. Refresh and try again.');
+        : await this.vscode.window.showQuickPick(choices, { placeHolder: t('launcher.choose') });
+      if (selector && !selected) throw new Error(t('launcher.changed_refresh'));
       this.requireCurrent(repo, generation, currentGuard);
       if (!selected || !choices.includes(selected)) return;
       await this.execute(repo, generation, currentGuard, selected);
     } catch (error) {
-      await this.vscode.window.showErrorMessage(`Gitpane launcher: ${error?.message || String(error)}`);
+      await this.vscode.window.showErrorMessage(t('launcher.failed', { error: error?.message || String(error) }));
     }
   }
 
@@ -185,7 +186,7 @@ class LauncherProvider {
       const validation = await this.backend.validateLauncher(repo.rootUri.fsPath, selected.id, selected.fingerprint,
         ...(selected.kind === 'review' ? [plan.base_ref] : []));
       current = this.requireCurrent(repo, generation, currentGuard);
-      if (!validation || validation.valid !== true || (selected.kind === 'review' && validation.base_ref !== plan.base_ref)) throw new Error('Launcher configuration changed. Choose it again.');
+      if (!validation || validation.valid !== true || (selected.kind === 'review' && validation.base_ref !== plan.base_ref)) throw new Error(t('launcher.config_changed'));
       options.cwd = current.rootUri;
       terminal = this.vscode.window.createTerminal(options);
       terminal.show();

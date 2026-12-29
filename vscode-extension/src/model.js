@@ -3,6 +3,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { sameOrInside } = require('./shared');
+const { t } = require('./i18n');
 
 // Values from the version 1 API of VS Code's bundled Git extension.
 const Status = Object.freeze({
@@ -26,10 +27,10 @@ const RICH_STATUS = {
 function groups(state) {
   const working = state.workingTreeChanges || [];
   return [
-    { id: 'merge', label: 'Conflicts', changes: state.mergeChanges || [] },
-    { id: 'index', label: 'Staged', changes: state.indexChanges || [] },
-    { id: 'working', label: 'Unstaged', changes: working.filter(c => c.status !== Status.UNTRACKED) },
-    { id: 'untracked', label: 'Untracked', changes: [...working.filter(c => c.status === Status.UNTRACKED), ...(state.untrackedChanges || [])] }
+    { id: 'merge', get label() { return t('change.group_conflicts'); }, changes: state.mergeChanges || [] },
+    { id: 'index', get label() { return t('change.group_staged'); }, changes: state.indexChanges || [] },
+    { id: 'working', get label() { return t('change.group_unstaged'); }, changes: working.filter(c => c.status !== Status.UNTRACKED) },
+    { id: 'untracked', get label() { return t('change.group_untracked'); }, changes: [...working.filter(c => c.status === Status.UNTRACKED), ...(state.untrackedChanges || [])] }
   ].filter(group => group.changes.length);
 }
 
@@ -103,7 +104,7 @@ function richComparison(record) {
     if (stages.base) return { left: git(stages.base, ':1'), right: empty };
     if (stages.ours) return { left: empty, right: git(stages.ours, ':2') };
     if (stages.theirs) return { left: empty, right: git(stages.theirs, ':3') };
-    throw new Error('Conflict has no available Git stages.');
+    throw new Error(t('change.no_stages'));
   }
   if (record.group === 'untracked' || record.kind === 'intent_to_add') return { left: empty, right: file(current) };
   if (record.group === 'index') return {
@@ -114,12 +115,14 @@ function richComparison(record) {
 }
 
 const conflictStageName = { ':1': 'base', ':2': 'ours', ':3': 'theirs' };
-const conflictSideLabel = { base: 'Base', ours: 'Ours (Current)', theirs: 'Theirs (Incoming)' };
+const conflictSideLabel = { base: () => t('change.side_base'), ours: () => t('change.side_ours'), theirs: () => t('change.side_theirs') };
+const titleGroup = { index: () => t('change.title_index'), working: () => t('change.title_working'),
+  untracked: () => t('change.title_untracked') };
 
 function changeDiffTitle(file, group, left, right) {
-  if (group !== 'merge') return `${file} (${group})`;
-  const label = side => conflictSideLabel[side] || 'Absent';
-  return `${file} (${label(left)} ↔ ${label(right)})`;
+  if (group !== 'merge') return t('change.diff_title', { file, group: titleGroup[group]?.() ?? group });
+  const label = side => conflictSideLabel[side]?.() ?? t('change.side_absent');
+  return t('change.conflict_title', { file, left: label(left), right: label(right) });
 }
 
 function richDiffTitle(file, group, plan) {

@@ -1,6 +1,7 @@
 //! Session placement picker and live-session focus/goto actions for `App`.
 
 use super::*;
+use crate::i18n::t;
 
 impl App {
     /// Park a launch and open the placement picker (`placement = "ask"`),
@@ -16,7 +17,7 @@ impl App {
             crate::session::env::Multiplexer::Herdr => {
                 let choices = crate::session::launcher::herdr_placement_choices();
                 self.pending_pick = Some(PendingPick::Launch(request));
-                self.picker.show("Open where?", choices);
+                self.picker.show(t!("launch.open_where"), choices);
             }
             crate::session::env::Multiplexer::Rex => {
                 self.start_async_placement_picker(
@@ -39,7 +40,7 @@ impl App {
             crate::session::env::Multiplexer::Zellij => {
                 let choices = crate::session::backends::zellij::placement_choices();
                 self.pending_pick = Some(PendingPick::Launch(request));
-                self.picker.show("Open where?", choices);
+                self.picker.show(t!("launch.open_where"), choices);
             }
             crate::session::env::Multiplexer::WezTerm => {
                 self.start_async_placement_picker(
@@ -71,7 +72,8 @@ impl App {
         self.placement_generation = self.placement_generation.wrapping_add(1);
         let generation = self.placement_generation;
         self.pending_pick = Some(PendingPick::Launch(request));
-        self.picker.show("Loading placements...", Vec::new());
+        self.picker
+            .show(t!("launch.loading_placements"), Vec::new());
         let tx = self.action_tx.clone();
         tokio::task::spawn_blocking(move || {
             let _ = tx.send(Action::PlacementChoicesLoaded {
@@ -93,7 +95,7 @@ impl App {
             return;
         }
         match result {
-            Ok(choices) => self.picker.show("Open where?", choices),
+            Ok(choices) => self.picker.show(t!("launch.open_where"), choices),
             Err(error) => {
                 self.picker.hide();
                 self.pending_pick = None;
@@ -116,9 +118,10 @@ impl App {
     /// attention (`Blocked`, `Error`, or `Done`), focusing the Repos panel.
     pub(in crate::app) fn jump_next_attention(&mut self) -> Result<()> {
         if let Some(error) = &self.liveness_error {
-            self.action_tx.send(Action::Error(format!(
-                "{} liveness failed: {error}",
-                self.mux.display_name()
+            self.action_tx.send(Action::Error(t!(
+                "app.liveness_failed",
+                backend = self.mux.display_name(),
+                error = error
             )))?;
             return Ok(());
         }
@@ -126,7 +129,7 @@ impl App {
             self.focus = FocusPanel::Repos;
             self.action_tx.send(action)?;
         } else {
-            self.success_message = Some(("No sessions need attention".to_string(), Instant::now()));
+            self.success_message = Some((t!("app.no_attention").to_string(), Instant::now()));
         }
         Ok(())
     }
@@ -135,9 +138,10 @@ impl App {
     /// focus directly, several -> the picker with readable labels.
     pub(in crate::app) fn attach_sessions_for(&mut self, path: &std::path::Path) -> Result<()> {
         if let Some(error) = &self.liveness_error {
-            self.action_tx.send(Action::Error(format!(
-                "{} liveness failed: {error}",
-                self.mux.display_name()
+            self.action_tx.send(Action::Error(t!(
+                "app.liveness_failed",
+                backend = self.mux.display_name(),
+                error = error
             )))?;
             return Ok(());
         }
@@ -172,9 +176,9 @@ impl App {
         let goto_command = self.config.goto.command.clone();
         let handle = session.to_string();
         if mux == crate::session::env::Multiplexer::HerdrCore {
-            let _ = self.action_tx.send(Action::Error(format!(
-                "goto failed: {}",
-                crate::session::herdr_core::focus_error(&handle)
+            let _ = self.action_tx.send(Action::Error(t!(
+                "launch.goto_failed",
+                error = crate::session::herdr_core::focus_error(&handle)
             )));
             return;
         }
@@ -183,15 +187,15 @@ impl App {
             crate::session::env::Multiplexer::Tmux | crate::session::env::Multiplexer::None
         ) && crate::session::launcher::build_goto_argv(&goto_command, &handle).is_empty()
         {
-            let _ = self.action_tx.send(Action::Error(
-                "set [goto] command for your terminal (no new-tab/window command detected)".into(),
-            ));
+            let _ = self
+                .action_tx
+                .send(Action::Error(t!("launch.goto_unset").into()));
             return;
         }
         let tx = self.action_tx.clone();
         tokio::task::spawn_blocking(move || {
             if let Err(error) = mux.focus_session(&handle, None, &goto_command) {
-                let _ = tx.send(Action::Error(format!("goto failed: {error}")));
+                let _ = tx.send(Action::Error(t!("launch.goto_failed", error = error)));
             }
         });
     }

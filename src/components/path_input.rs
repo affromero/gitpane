@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::action::Action;
+use crate::i18n::t;
 use crate::repo_id::RepoId;
 use crate::theme::Theme;
 
@@ -312,21 +313,15 @@ impl PathInput {
         let after_cursor = &self.input[self.cursor + cc_len..];
 
         let (prompt, title) = match self.purpose {
-            InputPurpose::AddRepo => (
-                " Add repo: ",
-                " Path (Tab: complete, Enter: add, Esc: cancel) ",
-            ),
+            InputPurpose::AddRepo => (t!("input.add_repo_prompt"), t!("input.add_repo_title")),
             InputPurpose::NewWorktree { open_after, .. } => {
                 if open_after {
                     (
-                        " New worktree & open: ",
-                        " Branch (Enter: create & open, Esc: cancel) ",
+                        t!("input.worktree_open_prompt"),
+                        t!("input.worktree_open_title"),
                     )
                 } else {
-                    (
-                        " New worktree branch: ",
-                        " Branch (Enter: create, Esc: cancel) ",
-                    )
+                    (t!("input.worktree_prompt"), t!("input.worktree_title"))
                 }
             }
         };
@@ -426,10 +421,7 @@ impl PathInput {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(t.path_input_border))
-            .title(format!(
-                " {} matches (Tab/↑↓: cycle, Esc: close) ",
-                self.completions.len()
-            ));
+            .title(t!("input.matches_title", count = self.completions.len()));
         frame.render_widget(Paragraph::new(lines).block(block), menu_area);
     }
 }

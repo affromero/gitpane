@@ -83,6 +83,10 @@ pub(crate) struct Config {
     /// active. The picker reads this via `effective_theme_name()`.
     #[serde(skip, default)]
     pub runtime_theme_override: Option<String>,
+    /// A one-run --lang choice must survive unrelated saves without replacing
+    /// the configured language on disk.
+    #[serde(skip)]
+    pub(crate) runtime_language_override: Option<String>,
     #[serde(skip, default)]
     pub(crate) loaded_path: Option<PathBuf>,
     #[serde(skip, default)]
@@ -188,6 +192,11 @@ pub(crate) struct UiConfig {
     /// Repo list order on startup; `s` still cycles it.
     #[serde(default)]
     pub sort: RepoSort,
+    /// Interface language: a bundled tag such as `"en"` (default) or
+    /// `"zh-TW"`, or `"auto"` to follow the terminal's locale. Unsupported
+    /// values fall back to English rather than failing to load.
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -526,6 +535,12 @@ impl Config {
         self.runtime_theme_override
             .as_deref()
             .unwrap_or(&self.theme_name)
+    }
+
+    pub(crate) fn effective_language(&self) -> &str {
+        self.runtime_language_override
+            .as_deref()
+            .unwrap_or(&self.ui.language)
     }
 
     /// Full theme-search list including any dir beside the active config

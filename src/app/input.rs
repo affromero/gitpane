@@ -282,6 +282,15 @@ impl App {
             KeyCode::Char('t') => {
                 self.action_tx.send(Action::OpenThemePicker)?;
             }
+            KeyCode::Char('L')
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                    // Existing configs may already bind `L`; those keep working.
+                    && self.custom_keybinding_index('L').is_none() =>
+            {
+                self.action_tx.send(Action::OpenLanguagePicker)?;
+            }
             KeyCode::Char('R') => {
                 self.action_tx.send(Action::RescanRepos)?;
             }

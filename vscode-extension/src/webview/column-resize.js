@@ -1,6 +1,7 @@
 'use strict';
 
 window.GitpaneColumns = (document, window, tree, stored, save) => {
+  const { t } = window.GitpaneI18n;
   const valid = value => Array.isArray(value) && value.length === 2 &&
     value.every(number => Number.isFinite(number) && number >= 24 && number <= 2000);
   let preferred = valid(stored) ? [...stored] : null;
@@ -11,7 +12,7 @@ window.GitpaneColumns = (document, window, tree, stored, save) => {
   const header = document.createElement('div');
   header.className = 'column-header';
   const marker = document.createElement('span');
-  const names = ['Name', 'Branch', 'Status'];
+  const names = [t('view.column.name'), t('view.column.branch'), t('view.column.status')];
   const cells = names.map(name => {
     const cell = document.createElement('span');
     const label = document.createElement('span');
@@ -24,7 +25,7 @@ window.GitpaneColumns = (document, window, tree, stored, save) => {
   reset.className = 'column-reset';
   reset.type = 'button';
   reset.textContent = '↺';
-  reset.title = 'Reset column widths';
+  reset.title = t('view.column.reset');
   reset.setAttribute('aria-label', reset.title);
   cells[2].append(' ', reset);
   header.append(marker, ...cells);
@@ -35,7 +36,7 @@ window.GitpaneColumns = (document, window, tree, stored, save) => {
     handle.tabIndex = 0;
     handle.setAttribute('role', 'separator');
     handle.setAttribute('aria-orientation', 'vertical');
-    handle.setAttribute('aria-label', index ? 'Resize Branch column' : 'Resize Name column');
+    handle.setAttribute('aria-label', index ? t('view.column.resize_branch') : t('view.column.resize_name'));
     cell.appendChild(handle);
     return handle;
   });

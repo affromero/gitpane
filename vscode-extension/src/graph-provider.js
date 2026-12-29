@@ -8,6 +8,7 @@ const { createLiveGitSide } = require('./git-side-documents');
 const { relativeFile } = require('./change-pager');
 const { DEFAULT_REFRESH_INTERVAL } = require('./settings');
 const { ComparisonGraph } = require('./comparison-graph');
+const { t } = require('./i18n');
 
 const STATS_BATCH_SIZE = 50;
 
@@ -21,7 +22,7 @@ function copyFilters(filters) {
 }
 
 function selectionSummary(values) {
-  return values === null ? 'All' : `${values.length} selected`;
+  return values === null ? t('graph.filter_all') : t('graph.filter_selected', { count: values.length });
 }
 
 class GraphProvider {
@@ -35,7 +36,7 @@ class GraphProvider {
     this.sidebar = sidebar;
     this.comparisonMode = comparison;
     this.panelDisposables = [];
-    this.emptyMessage = 'Select a repository to see its commit graph.';
+    this.emptyMessage = undefined;
     this.emptyError = false;
     this.themeSubscription = theme?.onDidChange(() => this.publishTheme());
     this.panel = undefined;
@@ -78,7 +79,7 @@ class GraphProvider {
     this.subscription = tree.onDidChangeTreeData(() => {
       if (!this.panel || (this.sidebar && !this.repoKey)) return;
       const repo = this.currentRepo();
-      if (!repo) return this.invalidate('Repository is no longer in the workspace.');
+      if (!repo) return this.invalidate(t('backend.repository_not_in_workspace'));
       this.comparison?.publish();
       const head = this.repositoryHead(repo);
       if (head !== this.lastHead) {
@@ -113,7 +114,7 @@ class GraphProvider {
     const token = repo?.externalToken || (repo && this.tree.repositoryToken(repo));
     const currentGuard = () => guard() && (repo?.externalToken ? persistent?.current() : this.tree.isCurrentRepository(repo, token));
     if (!repo || !currentGuard() || (!repo.externalToken && !this.tree.git.repositories.some(item => item.rootUri.toString() === repo.rootUri.toString()))) {
-      throw new Error('Repository is no longer in the workspace.');
+      throw new Error(t('backend.repository_not_in_workspace'));
     }
     const wasReady = this.ready;
     this.repoKey = repo.rootUri.toString();
@@ -149,7 +150,8 @@ class GraphProvider {
     this.graphGeneration++;
     this.detailGeneration++;
     if (this.panel) {
-      this.panel.title = `${this.sidebar ? 'Git Graph' : 'Gitpane'}: ${path.basename(repo.rootUri.fsPath)}`;
+      this.panel.title = this.sidebar ? t('graph.sidebar_title', { name: path.basename(repo.rootUri.fsPath) }) :
+        `Gitpane: ${path.basename(repo.rootUri.fsPath)}`;
       if (!this.sidebar) this.panel.reveal();
       this.ready = wasReady;
       if (this.ready) this.loadGraph(true);
@@ -176,7 +178,7 @@ class GraphProvider {
     this.panelDisposables = [];
     this.panel = panel;
     this.ready = false;
-    if (this.sidebar && this.repoName) panel.title = `Git Graph: ${this.repoName}`;
+    if (this.sidebar && this.repoName) panel.title = t('graph.sidebar_title', { name: this.repoName });
     panel.webview.html = require('./graph/html').getHtml(panel.webview, this.extensionUri, this.sidebar);
     this.panelDisposables.push(panel.webview.onDidReceiveMessage(message => this.receive(message)));
     const onVisibility = panel.onDidChangeViewState || panel.onDidChangeVisibility;
@@ -215,6 +217,11 @@ class GraphProvider {
       this.comparison?.dispose();
       this.comparison = undefined;
     }));
+  }
+
+  // Editor panels reload here; the sidebar graph is reloaded by WorkspaceViews.
+  relocalize() {
+    if (this.panel && !this.sidebar) this.attachPanel(this.panel);
   }
 
   clearSelection(message, error = false) {
@@ -296,7 +303,7 @@ class GraphProvider {
         const valid = await guard();
         if (!current()) return false;
         if (!valid || !this.currentRepo()) {
-          this.invalidate('The parent submodule changed; reopen the graph.');
+          this.invalidate(t('graph.parent_submodule_changed'));
           return false;
         }
         return true;
@@ -308,7 +315,7 @@ class GraphProvider {
             return false;
           }
           this.retryBackoff = true;
-          this.invalidate(`Could not validate the parent submodule: ${error.message}`, true);
+          this.invalidate(t('graph.parent_validation_failed', { error: error.message }), true);
         }
         return false;
       }
@@ -323,7 +330,7 @@ class GraphProvider {
     if (this.pollPending || this.loading) { this.pollAgain = true; return; }
     const repo = this.currentRepo();
     if (!repo) {
-      this.invalidate('Repository is no longer in the workspace.');
+      this.invalidate(t('backend.repository_not_in_workspace'));
       this.schedulePoll();
       return;
     }
@@ -420,10 +427,10 @@ class GraphProvider {
 
   async loadGraph(revisit = false, knownRevision) {
     this.statsController?.abort();
-    if (this.sidebar && !this.repoKey) return this.invalidate(this.emptyMessage, false, !this.emptyError);
+    if (this.sidebar && !this.repoKey) return this.invalidate(this.emptyMessage ?? t('graph.select_repository'), false, !this.emptyError);
     const repo = this.currentRepo();
     if (!repo) {
-      this.invalidate('Repository is no longer in the workspace.');
+      this.invalidate(t('backend.repository_not_in_workspace'));
       return;
     }
     if (!this.panel || this.panel.visible === false) {
@@ -549,12 +556,12 @@ class GraphProvider {
       this.graphGeneration === generation;
     const hiddenRefs = Object.values(this.filters.refs).filter(value => !value).length;
     const categories = [
-      { label: 'Branches', description: selectionSummary(this.filters.branches), category: 'branches' },
-      { label: 'Authors', description: selectionSummary(this.filters.authors), category: 'authors' },
-      { label: 'References', description: hiddenRefs ? `${hiddenRefs} hidden` : 'All', category: 'refs' },
-      { label: 'Reset Filters', category: 'reset' }
+      { label: t('graph.filter_branches'), description: selectionSummary(this.filters.branches), category: 'branches' },
+      { label: t('graph.filter_authors'), description: selectionSummary(this.filters.authors), category: 'authors' },
+      { label: t('graph.filter_references'), description: hiddenRefs ? t('graph.filter_hidden', { count: hiddenRefs }) : t('graph.filter_all'), category: 'refs' },
+      { label: t('graph.filter_reset'), category: 'reset' }
     ];
-    const category = await vscode.window.showQuickPick(categories, { placeHolder: 'Choose a graph filter' });
+    const category = await vscode.window.showQuickPick(categories, { placeHolder: t('graph.choose_filter') });
     if (!category || !categories.includes(category) || !stillCurrent()) return;
     if (category.category === 'reset') {
       this.filters = defaultFilters();
@@ -565,19 +572,20 @@ class GraphProvider {
     let choices;
     if (category.category === 'refs') {
       choices = [
-        ['local', 'Local branches'], ['remote', 'Remote branches'], ['tags', 'Tags'], ['stashes', 'Stashes']
+        ['local', t('graph.ref_local')], ['remote', t('graph.ref_remote')], ['tags', t('graph.ref_tags')], ['stashes', t('graph.ref_stashes')]
       ].map(([value, label]) => ({ value, label, picked: this.filters.refs[value] }));
     } else {
       const selected = this.filters[category.category];
       const catalog = category.category === 'branches' ? this.branches : [...this.authors];
       const values = [...new Set([...catalog, ...(selected || [])])].sort();
       if (!values.length) {
-        await vscode.window.showInformationMessage(`No ${category.category} available in the current graph.`);
+        await vscode.window.showInformationMessage(category.category === 'branches' ? t('graph.no_branches') : t('graph.no_authors'));
         return;
       }
       choices = values.map(value => ({ value, label: value, picked: selected === null || selected.includes(value) }));
     }
-    const picked = await vscode.window.showQuickPick(choices, { canPickMany: true, placeHolder: `Select ${category.label.toLowerCase()}` });
+    const picked = await vscode.window.showQuickPick(choices, { canPickMany: true, placeHolder: category.category === 'branches' ? t('graph.pick_branches') :
+      category.category === 'authors' ? t('graph.pick_authors') : t('graph.pick_references') });
     if (!picked || !Array.isArray(picked) || picked.some(item => !choices.includes(item)) || !stillCurrent()) return;
     if (category.category === 'refs') {
       const values = new Set(picked.map(item => item.value));
@@ -628,7 +636,7 @@ class GraphProvider {
     const file = this.files.get(id);
     if (!repo || !file || file.oid !== this.selected) return;
     if (!await this.validateGraph(repo) || this.files.get(id) !== file || !this.isCurrentRepo(repo)) return;
-    if (file.isSubmodule && repo.externalToken) throw new Error('External submodule diffs are not supported.');
+    if (file.isSubmodule && repo.externalToken) throw new Error(t('graph.external_submodule_diff'));
     if (file.isSubmodule) return this.openCommitGitlink(repo, file, id);
     const uri = vscode.Uri.file(path.join(repo.rootUri.fsPath, file.path));
     const empty = uri.with({ scheme: 'gitpane-empty', query: '' });
@@ -652,7 +660,7 @@ class GraphProvider {
 
   async openCommitGitlink(repo, file, id) {
     if (file.parentOid !== (file.parent || null)) {
-      throw new Error('The configured Gitpane backend does not provide verified submodule pointer details. Update the backend and try again.');
+      throw new Error(t('backend.no_submodule_pointer_details'));
     }
     const panel = this.panel, detail = this.detailGeneration, graph = this.graphGeneration;
     const repoToken = this.tree.repositoryToken(repo);
@@ -691,11 +699,11 @@ class GraphProvider {
     let value = `${row.short_id} ${row.message}`;
     if (!summary) {
       const choices = [
-        { label: 'Copy full commit hash', value: oid },
-        { label: 'Copy short commit hash', value: row.short_id },
-        { label: 'Copy commit subject', value: row.message }
+        { label: t('graph.copy_full_hash'), value: oid },
+        { label: t('graph.copy_short_hash'), value: row.short_id },
+        { label: t('graph.copy_subject'), value: row.message }
       ];
-      const selected = await vscode.window.showQuickPick(choices, { placeHolder: 'Choose a commit action' });
+      const selected = await vscode.window.showQuickPick(choices, { placeHolder: t('graph.choose_commit_action') });
       if (!selected || !choices.includes(selected) || !current()) return;
       if (!await this.validateGraph(repo) || !current()) return;
       value = selected.value;
@@ -719,11 +727,11 @@ class GraphProvider {
     if (typeof row.short_id !== 'string' || !row.short_id || !oid.startsWith(row.short_id) || typeof row.message !== 'string') {
       throw new Error('Gitpane returned invalid commit details.');
     }
-    const choices = [{ label: 'Copy full commit hash', action: 'full', value: oid },
-      { label: 'Copy short commit hash', action: 'short', value: row.short_id },
-      { label: 'Copy commit subject', action: 'subject', value: row.message }];
-    if (this.comparison) choices.push({ label: 'Set as From', action: 'comparisonFrom' },
-      { label: 'Set as To', action: 'comparisonTo' });
+    const choices = [{ label: t('graph.copy_full_hash'), action: 'full', value: oid },
+      { label: t('graph.copy_short_hash'), action: 'short', value: row.short_id },
+      { label: t('graph.copy_subject'), action: 'subject', value: row.message }];
+    if (this.comparison) choices.push({ label: t('graph.set_as_from'), action: 'comparisonFrom' },
+      { label: t('graph.set_as_to'), action: 'comparisonTo' });
     const token = randomUUID();
     this.pendingCommitMenu = { token, oid, choices, current, repo, labelIndex };
     return { token, choices: choices.map(({ label, action }) => ({ label, action })) };
@@ -765,13 +773,13 @@ class GraphProvider {
       this.ready = true;
       this.publishTheme();
       this.comparison?.publish();
-      if (this.sidebar && !this.repoKey) return this.invalidate(this.emptyMessage, false, !this.emptyError);
+      if (this.sidebar && !this.repoKey) return this.invalidate(this.emptyMessage ?? t('graph.select_repository'), false, !this.emptyError);
       return this.loadGraph();
     }
     if (message.type === 'refresh') return this.loadGraph();
     if (message.type === 'openFilters') {
       try { return await this.openFilters(); }
-      catch (error) { return vscode.window.showErrorMessage(`Gitpane could not filter the graph: ${error.message}`); }
+      catch (error) { return vscode.window.showErrorMessage(t('graph.filter_failed', { error: error.message })); }
     }
     if (message.type === 'firstParent' && typeof message.value === 'boolean') {
       if (this.firstParent !== message.value) this.collapsedSegments.clear();
@@ -812,27 +820,27 @@ class GraphProvider {
       try {
         const menu = await this.commitMenu(message.id, message.labelIndex);
         if (menu) this.post({ type: 'commitMenu', id: message.id, requestId: message.requestId, ...menu });
-      } catch (error) { await vscode.window.showErrorMessage(`Gitpane could not open commit actions: ${error.message}`); }
+      } catch (error) { await vscode.window.showErrorMessage(t('graph.commit_actions_failed', { error: error.message })); }
       return;
     }
     if (message.type === 'commitMenuAction' && typeof message.id === 'string' && typeof message.token === 'string' && typeof message.action === 'string') {
       try { await this.commitMenuAction(message.id, message.token, message.action); }
-      catch (error) { await vscode.window.showErrorMessage(`Gitpane could not copy the commit: ${error.message}`); }
+      catch (error) { await vscode.window.showErrorMessage(t('graph.copy_commit_failed', { error: error.message })); }
       return;
     }
     if ((message.type === 'commitActions' || message.type === 'copyCommitSummary') && typeof message.oid === 'string') {
       try { await this.copyCommit(message.oid, message.type === 'copyCommitSummary'); }
-      catch (error) { await vscode.window.showErrorMessage(`Gitpane could not copy the commit: ${error.message}`); }
+      catch (error) { await vscode.window.showErrorMessage(t('graph.copy_commit_failed', { error: error.message })); }
       return;
     }
     if (message.type === 'copyCommitFile' && typeof message.id === 'string') {
       try { await this.copyCommitFile(message.id); }
-      catch (error) { await vscode.window.showErrorMessage(`Gitpane could not copy the file path: ${error.message}`); }
+      catch (error) { await vscode.window.showErrorMessage(t('graph.copy_path_failed', { error: error.message })); }
       return;
     }
     if (message.type === 'openCommitFile' && typeof message.id === 'string') {
       try { await this.openCommitFile(message.id); }
-      catch (error) { vscode.window.showErrorMessage(`Gitpane could not open the diff: ${error.message}`); }
+      catch (error) { vscode.window.showErrorMessage(t('graph.open_diff_failed', { error: error.message })); }
     }
   }
 

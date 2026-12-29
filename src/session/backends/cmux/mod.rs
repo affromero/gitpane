@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::i18n::t;
 use crate::session::backends::types::{AgentStatus, clean_single_line};
 use crate::session::backends::{FocusError, LivePane, canonicalize_panes_best_effort};
 use crate::session::{launcher, liveness};
@@ -281,15 +282,15 @@ pub(crate) fn validate_placement(placement: &str) -> Result<(), String> {
 
 pub(crate) fn placement_choices() -> Result<Vec<(String, String)>, String> {
     let (_, workspaces) = list_workspaces()?;
-    let mut out = vec![("New workspace".into(), "new-session".into())];
+    let mut out = vec![(t!("placement.new_workspace").into(), "new-session".into())];
     for ws in workspaces {
         let label = ws.label.unwrap_or_else(|| ws.id.clone());
         out.push((
-            format!("Right of {label}"),
+            t!("placement.right_of", target = label),
             format!("split-window -h -t {}", ws.id),
         ));
         out.push((
-            format!("Below {label}"),
+            t!("placement.below", target = label),
             format!("split-window -v -t {}", ws.id),
         ));
     }

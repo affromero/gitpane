@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const { cleanQuickPickText: clean, isSha256Hex: validToken } = require('./shared');
+const { t } = require('./i18n');
 
 const KEY = 'gitpane.hiddenRepositories';
 
@@ -13,10 +14,10 @@ function readHidden(value) {
         !path.isAbsolute(item.path) || item.path.includes('\0') || item.path.length > 4096 ||
         typeof item.dev !== 'string' || typeof item.ino !== 'string' ||
         !/^[0-9]+$/.test(item.dev) || !/^[0-9]+$/.test(item.ino) || !validToken(item.repo_identity))) {
-    throw new Error('Saved hidden repositories are invalid. Use Restore Hidden Repositories to reset them.');
+    throw new Error(t('hidden.invalid'));
   }
   if (new Set(value.repositories.map(item => JSON.stringify(item))).size !== value.repositories.length) {
-    throw new Error('Saved hidden repositories contain duplicates. Use Restore Hidden Repositories to reset them.');
+    throw new Error(t('hidden.duplicate'));
   }
   return structuredClone(value.repositories);
 }
@@ -52,10 +53,10 @@ class HiddenRepositories {
   }
 
   async save(repositories) {
-    if (!this.state?.update) throw new Error('VS Code workspace storage is unavailable.');
+    if (!this.state?.update) throw new Error(t('workspace.storage_unavailable'));
     const value = { version: 1, repositories };
     if (repositories.length > 1024 || Buffer.byteLength(JSON.stringify(value)) > 1024 * 1024) {
-      throw new Error('The hidden repository storage limit was reached.');
+      throw new Error(t('hidden.limit'));
     }
     await this.state.update(KEY, value);
   }
@@ -68,11 +69,11 @@ class HiddenRepositories {
       const entry = this.entry(this.tree.directoryIdentity(target), repoIdentity);
       const current = () => !this.disposed && this.backend.generation === generation && this.tree.backendGeneration === workspaceGeneration && guard() &&
         this.tree.isPathInWorkspace(target) && JSON.stringify(this.entry(this.tree.directoryIdentity(target), repoIdentity)) === JSON.stringify(entry);
-      if (!entry || !current()) throw new Error('The selected repository changed. Refresh and try again.');
+      if (!entry || !current()) throw new Error(t('hidden.selection_changed'));
       if (this.isHidden(this.tree.directoryIdentity(target), repoIdentity)) return;
       const next = [...this.repositories, entry];
       await this.save(next);
-      if (!current()) { await this.save(this.repositories); throw new Error('The selected repository changed while saving.'); }
+      if (!current()) { await this.save(this.repositories); throw new Error(t('hidden.changed_saving')); }
       this.repositories = next;
       this.version++;
       this.tree.changed();
@@ -86,13 +87,14 @@ class HiddenRepositories {
     const current = () => !this.disposed && this.version === version && this.backend.generation === generation &&
       this.tree.backendGeneration === workspaceGeneration;
     if (this.storageError) {
-      const choice = await this.vscode.window.showWarningMessage('Saved hidden repositories are invalid. Resetting makes all repositories visible.',
-        { modal: true }, 'Reset Hidden Repositories');
-      if (choice !== 'Reset Hidden Repositories') return;
+      const reset = t('hidden.reset_button');
+      const choice = await this.vscode.window.showWarningMessage(t('hidden.reset_confirm'),
+        { modal: true }, reset);
+      if (choice !== reset) return;
       return this.enqueue(async () => {
-        if (!current()) throw new Error('The workspace changed. Open the hidden repository list again.');
+        if (!current()) throw new Error(t('hidden.list_changed'));
         await this.save([]);
-        if (!current()) { await this.state.update(KEY, this.raw); throw new Error('The workspace changed while resetting.'); }
+        if (!current()) { await this.state.update(KEY, this.raw); throw new Error(t('hidden.changed_resetting')); }
         this.repositories = [];
         this.storageError = undefined;
         this.error = undefined;
@@ -100,16 +102,16 @@ class HiddenRepositories {
         this.tree.changed();
       });
     }
-    if (!this.repositories.length) { await this.vscode.window.showInformationMessage('There are no hidden repositories.'); return; }
+    if (!this.repositories.length) { await this.vscode.window.showInformationMessage(t('hidden.none')); return; }
     const choices = this.repositories.map(item => ({ label: clean(path.basename(item.path)), description: clean(item.path), item }));
-    const selected = await this.vscode.window.showQuickPick(choices, { placeHolder: 'Choose a repository to restore', matchOnDescription: true });
+    const selected = await this.vscode.window.showQuickPick(choices, { placeHolder: t('hidden.choose_restore'), matchOnDescription: true });
     if (!selected) return;
-    if (!choices.includes(selected)) throw new Error('The selected hidden repository changed.');
+    if (!choices.includes(selected)) throw new Error(t('hidden.selected_changed'));
     return this.enqueue(async () => {
-      if (!current()) throw new Error('The workspace changed. Open the hidden repository list again.');
+      if (!current()) throw new Error(t('hidden.list_changed'));
       const next = this.repositories.filter(item => item !== selected.item);
       await this.save(next);
-      if (!current()) { await this.save(this.repositories); throw new Error('The workspace changed while restoring.'); }
+      if (!current()) { await this.save(this.repositories); throw new Error(t('hidden.changed_restoring')); }
       this.repositories = next;
       this.version++;
       this.tree.changed();

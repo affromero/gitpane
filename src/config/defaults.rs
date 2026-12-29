@@ -213,8 +213,13 @@ impl Default for UiConfig {
             collapsed_submodules: Default::default(),
             sync_repos: default_sync_repos(),
             sort: RepoSort::default(),
+            language: default_language(),
         }
     }
+}
+
+pub(super) fn default_language() -> String {
+    "en".to_string()
 }
 
 impl Default for Config {
@@ -240,6 +245,7 @@ impl Default for Config {
             theme_name: default_theme_name(),
             theme: Theme::default(),
             runtime_theme_override: None,
+            runtime_language_override: None,
             runtime_root_override: None,
             runtime_no_sync_repos: false,
             loaded_path: None,

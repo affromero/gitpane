@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::action::Action;
+use crate::i18n::t;
 use crate::repo_id::RepoId;
 use crate::session::env::Multiplexer;
 use crate::tui::Tui;
@@ -113,17 +114,17 @@ pub(crate) fn git_tree_spec_path(rel: &Path) -> std::result::Result<String, Stri
             Component::Normal(seg) => {
                 let s = seg
                     .to_str()
-                    .ok_or_else(|| "path contains invalid UTF-8".to_string())?;
+                    .ok_or_else(|| t!("launch.path_not_utf8").to_string())?;
                 parts.push(s);
             }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(format!("invalid repo-relative path: {}", rel.display()));
+                return Err(t!("launch.path_not_relative", path = rel.display()));
             }
         }
     }
     if parts.is_empty() {
-        return Err("empty file path".to_string());
+        return Err(t!("launch.path_empty").to_string());
     }
     Ok(parts.join("/"))
 }
@@ -139,18 +140,23 @@ pub(crate) fn stage_before_image_from_head(
     let output = crate::git::process::git_command(repo_dir)
         .args(["show", &spec])
         .output()
-        .map_err(|e| format!("git show failed: {}", crate::git::describe_spawn_error(&e)))?;
+        .map_err(|e| {
+            t!(
+                "launch.git_show_failed",
+                error = crate::git::describe_spawn_error(&e)
+            )
+        })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let first = stderr
             .lines()
             .find(|l| !l.trim().is_empty())
-            .unwrap_or("file not found in HEAD");
-        return Err(format!("could not read HEAD version: {}", first.trim()));
+            .unwrap_or(t!("launch.not_in_head"));
+        return Err(t!("launch.head_read_failed", error = first.trim()));
     }
 
     let temp_dir = std::env::temp_dir().join("gitpane-image-diff");
-    std::fs::create_dir_all(&temp_dir).map_err(|e| format!("could not create temp dir: {e}"))?;
+    std::fs::create_dir_all(&temp_dir).map_err(|e| t!("launch.temp_dir_failed", error = e))?;
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -176,7 +182,7 @@ pub(crate) fn stage_before_image_from_head(
         .unwrap_or("bin");
     let before_path = temp_dir.join(format!("{stem}-head-{pid}-{seq}.{ext}"));
     std::fs::write(&before_path, &output.stdout)
-        .map_err(|e| format!("could not write temp image: {e}"))?;
+        .map_err(|e| t!("launch.temp_write_failed", error = e))?;
     Ok(before_path)
 }
 
@@ -194,9 +200,9 @@ impl App {
         };
         let target = repo_dir.join(rel);
         if !target.exists() {
-            self.action_tx.send(Action::Error(format!(
-                "file no longer exists on disk: {}",
-                rel.display()
+            self.action_tx.send(Action::Error(t!(
+                "launch.file_missing",
+                path = rel.display()
             )))?;
             return Ok(());
         }
@@ -231,9 +237,8 @@ impl App {
             .clone()
             .or_else(|| crate::git::status::default_branch_name_at_path(&path));
         let Some(base) = base else {
-            self.action_tx.send(Action::Error(
-                "no base branch resolved; set [review] base in config".into(),
-            ))?;
+            self.action_tx
+                .send(Action::Error(t!("launch.no_base").into()))?;
             return Ok(());
         };
         let command = "leaf diff --base {base}".to_string();
@@ -272,9 +277,9 @@ impl App {
         };
         let after_path = repo_dir.join(rel);
         if !after_path.is_file() {
-            let _ = self.action_tx.send(Action::Error(format!(
-                "image no longer exists on disk: {}",
-                rel.display()
+            let _ = self.action_tx.send(Action::Error(t!(
+                "launch.image_missing",
+                path = rel.display()
             )));
             return;
         }
@@ -292,7 +297,7 @@ impl App {
                     spawn_detached(argv, repo_dir, tx, "rexstage diff");
                 }
                 Err(error) => {
-                    let _ = tx.send(Action::Error(format!("image diff failed: {error}")));
+                    let _ = tx.send(Action::Error(t!("launch.image_diff_failed", error = error)));
                 }
             }
         });

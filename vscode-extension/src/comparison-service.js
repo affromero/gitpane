@@ -1,6 +1,7 @@
 'use strict';
 
 const { BridgeError } = require('./bridge-client');
+const { t } = require('./i18n');
 
 // Comparisons run in their own service so a large tree diff cannot block the
 // main bridge. A newer selection cancels the previous request.
@@ -81,7 +82,7 @@ class ComparisonService {
       (external ? this.backend.externalSelections.get(repo) === external && external.guard() &&
         this.backend.isCurrentMutation(snapshot, external.selection.repo) :
         this.backend.isCurrentMutation(snapshot, repo));
-    if (!current()) throw new BridgeError('stale_target', 'Repository is no longer available.');
+    if (!current()) throw new BridgeError('stale_target', t('backend.repository_unavailable'));
     let client = this.client;
     let needsInit = false;
     const clientAlive = client && !client.disposed && (!('child' in client) || !!client.child);
@@ -112,18 +113,18 @@ class ComparisonService {
     try {
       if (needsInit) {
         await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
-        if (!current()) throw new BridgeError('stale_target', 'Repository is no longer available.');
+        if (!current()) throw new BridgeError('stale_target', t('backend.repository_unavailable'));
       }
       const request = { repo, ...params };
       const result = external ? await client.request('external_worktree_read', {
         selection: external.selection, method, params: request
       }) : await client.request(method, request);
-      if (!current()) throw new BridgeError('stale_target', 'Repository is no longer available.');
+      if (!current()) throw new BridgeError('stale_target', t('backend.repository_unavailable'));
       keepAlive = !client.disposed && (!('child' in client) || !!client.child);
       return result;
     } catch (error) {
       if (error?.code === 'invalid_request' && /unknown bridge method|unsupported external worktree operation/i.test(error.message)) {
-        throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support revision comparison. Update the backend and try again.');
+        throw new BridgeError('unsupported_backend', t('backend.no_revision_comparison'));
       }
       throw error;
     } finally {

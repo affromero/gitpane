@@ -91,7 +91,8 @@ function main(args) {
   try {
     const staging = path.join(temp, 'extension');
     fs.mkdirSync(staging, { recursive: true });
-    for (const name of ['package.json', 'README.md']) {
+    const translations = fs.readdirSync(extension).filter(name => /^package\.nls(?:\..+)?\.json$/.test(name));
+    for (const name of ['package.json', 'README.md', ...translations]) {
       fs.copyFileSync(path.join(extension, name), path.join(staging, name));
     }
     fs.cpSync(path.join(extension, 'src'), path.join(staging, 'src'), { recursive: true });

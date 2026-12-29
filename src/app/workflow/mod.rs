@@ -3,11 +3,13 @@ use std::path::PathBuf;
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use super::*;
 use crate::config::InboxScope;
 use crate::git::github::inbox::{self, InboxList, ListScope, Preview};
+use crate::i18n::t;
+use crate::text_width::pad_end;
 
 #[cfg(test)]
 mod tests;
@@ -305,7 +307,7 @@ impl App {
             InboxScope::Selected => self
                 .github_target()
                 .map(|(id, _, name)| (InboxKey::Repo(id), name)),
-            InboxScope::Local => Some((InboxKey::Local, "Workspace".to_owned())),
+            InboxScope::Local => Some((InboxKey::Local, t!("inbox.workspace").to_owned())),
             InboxScope::Global => Some((InboxKey::Global, String::new())),
         }
     }
@@ -515,7 +517,7 @@ impl App {
                         Page::Inbox {
                             key: self.key.clone(),
                             reviews: self.reviews,
-                            result: Err("PR inbox request aborted".to_owned()),
+                            result: Err(t!("inbox.aborted").to_owned()),
                         },
                     ));
                 }
@@ -570,18 +572,18 @@ impl App {
         let title: String;
         let footer;
         if modal.detail {
-            title = " Pull request ".to_owned();
+            title = t!("inbox.title_detail").to_owned();
             footer = match &modal.preview {
                 Some(Ok(preview)) if preview.targets.len() == 1 => {
-                    " o Open worktree   G Attach session   Esc Back "
+                    t!("inbox.footer_single")
                 }
                 Some(Ok(preview)) if preview.targets.len() > 1 => {
-                    " ↑↓ Choose worktree   o Open   G Attach   Esc Back "
+                    t!("inbox.footer_multi")
                 }
-                _ => " Esc Back ",
+                _ => t!("inbox.footer_back"),
             };
             match &modal.preview {
-                None => lines.push(Line::raw("Loading preview…")),
+                None => lines.push(Line::raw(t!("inbox.loading_preview"))),
                 Some(Err(error)) => lines.push(Line::raw(safe_text(error))),
                 Some(Ok(preview)) => {
                     lines.push(Line::styled(
@@ -597,7 +599,7 @@ impl App {
                     );
                     lines.push(Line::raw(""));
                     if preview.targets.is_empty() {
-                        lines.push(Line::raw("No linked worktree tracks the PR head"));
+                        lines.push(Line::raw(t!("inbox.no_linked_worktree")));
                     }
                     let visible = height.saturating_sub(lines.len() as u16 + 2).max(1) as usize;
                     let start = (modal.target_index.unwrap_or(0) + 1).saturating_sub(visible);
@@ -618,20 +620,19 @@ impl App {
                         } else {
                             Style::default()
                         };
-                        lines.push(Line::styled(
-                            format!("{marker}Worktree  {}", safe_text(&name)),
-                            style,
-                        ));
+                        let row = t!("inbox.worktree_row", name = safe_text(&name));
+                        lines.push(Line::styled(format!("{marker}{row}"), style));
                         if preview.targets.len() > 1 {
                             continue;
                         }
                         let backend_label = match self.mux {
-                            crate::session::env::Multiplexer::None => "session",
+                            crate::session::env::Multiplexer::None => t!("inbox.session"),
                             mux => mux.name(),
                         };
                         for session in sessions {
                             lines.push(Line::raw(format!(
-                                "{backend_label:<9} {}",
+                                "{} {}",
+                                pad_end(backend_label, 9),
                                 safe_text(session)
                             )));
                         }
@@ -640,32 +641,32 @@ impl App {
             }
         } else {
             let tab_label = if modal.reviews {
-                "Review requests"
+                t!("inbox.tab_reviews")
             } else {
-                "My PRs"
+                t!("inbox.tab_mine")
             };
             let scope_label = safe_text(&modal.scope_label);
             title = if scope_label.is_empty() {
-                format!(" PR inbox · {tab_label} ")
+                t!("inbox.title", tab = tab_label)
             } else {
-                format!(" PR inbox · {scope_label} · {tab_label} ")
+                t!("inbox.title_scoped", scope = scope_label, tab = tab_label)
             };
-            footer = " Tab Switch list   ↑↓ Select   Enter Preview   r Refresh   Esc Close ";
+            footer = t!("inbox.footer_list");
             match &modal.rows {
-                None => lines.push(Line::raw("Loading pull requests…")),
+                None => lines.push(Line::raw(t!("inbox.loading_list"))),
                 Some(Err(error)) => lines.push(Line::raw(safe_text(error))),
                 Some(Ok(InboxList::NotGithub)) => {
                     let message = match &modal.key {
-                        None => "No repository selected",
-                        Some(InboxKey::Local) => "No workspace repository has a GitHub remote",
+                        None => t!("inbox.no_repo_selected"),
+                        Some(InboxKey::Local) => t!("inbox.no_workspace_remote"),
                         Some(InboxKey::Repo(_)) | Some(InboxKey::Global) => {
-                            "Selected repository has no GitHub remote"
+                            t!("inbox.no_remote")
                         }
                     };
                     lines.push(Line::raw(message));
                 }
                 Some(Ok(InboxList::PullRequests(rows))) if rows.is_empty() => {
-                    lines.push(Line::raw("No open pull requests"))
+                    lines.push(Line::raw(t!("inbox.no_prs")))
                 }
                 Some(Ok(InboxList::PullRequests(rows))) => {
                     let visible = height.saturating_sub(3).max(1) as usize;
@@ -673,8 +674,12 @@ impl App {
                     for (index, row) in rows.iter().enumerate().skip(start).take(visible) {
                         let selected = index == modal.selected;
                         let marker = if selected { "›" } else { " " };
-                        let draft = if row.is_draft { " [draft]" } else { "" };
-                        let local = if row.local_count > 0 { " · local" } else { "" };
+                        let draft = if row.is_draft { t!("inbox.draft") } else { "" };
+                        let local = if row.local_count > 0 {
+                            t!("inbox.local")
+                        } else {
+                            ""
+                        };
                         let style = if selected {
                             Style::default()
                                 .fg(theme.help_key)
@@ -702,11 +707,10 @@ impl App {
             .title_bottom(footer)
             .border_style(Style::default().fg(theme.help_border))
             .style(Style::default().bg(theme.help_bg));
-        let paragraph = Paragraph::new(lines).block(block);
         if modal.detail {
-            frame.render_widget(paragraph.wrap(Wrap { trim: true }), rect);
+            fetch_diagnostics::render_wrapped(frame, rect, block, lines);
         } else {
-            frame.render_widget(paragraph, rect);
+            frame.render_widget(Paragraph::new(lines).block(block), rect);
         }
     }
 }

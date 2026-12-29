@@ -1,13 +1,14 @@
 'use strict';
 
 window.GitpaneComparisonView = function ({ document, post, renderGraph, updateComparison }) {
+  const { t } = window.GitpaneI18n;
   let state;
   let fileRenderLimit = 500;
   const FILE_RENDER_BATCH = 500;
   const section = document.createElement('section');
   section.className = 'comparison';
   section.hidden = true;
-  section.setAttribute('aria-label', 'Revision comparison');
+  section.setAttribute('aria-label', t('view.comparison.region'));
   const target = document.createElement('div');
   target.className = 'comparison-target';
   const bar = document.createElement('div');
@@ -24,28 +25,28 @@ window.GitpaneComparisonView = function ({ document, post, renderGraph, updateCo
   const swap = document.createElement('button');
   const clear = document.createElement('button');
   const refresh = document.createElement('button');
-  for (const [button, label] of [[browseFrom, 'Browse From refs'], [browseTo, 'Browse To refs'],
-    [fromSelected, 'Set selected as From'], [toSelected, 'Set selected as To'],
-    [swap, 'Swap'], [clear, 'Clear'], [refresh, 'Refresh refs']]) {
+  for (const [button, label] of [[browseFrom, t('view.comparison.browse_from')], [browseTo, t('view.comparison.browse_to')],
+    [fromSelected, t('view.comparison.set_from')], [toSelected, t('view.comparison.set_to')],
+    [swap, t('view.comparison.swap')], [clear, t('view.comparison.clear')], [refresh, t('view.comparison.refresh')]]) {
     button.type = 'button'; button.textContent = label; bar.appendChild(button);
   }
   from.type = to.type = 'button';
   bar.prepend(from, to);
   const modeLabel = document.createElement('label');
-  modeLabel.textContent = 'Comparison mode ';
+  modeLabel.textContent = t('view.comparison.mode');
   const mode = document.createElement('select');
-  for (const [value, label] of [['endpoints', 'Compare endpoints'], ['common_ancestor', 'Changes since common ancestor']]) {
+  for (const [value, label] of [['endpoints', t('view.comparison.mode_endpoints')], ['common_ancestor', t('view.comparison.mode_common_ancestor')]]) {
     const option = document.createElement('option'); option.value = value; option.textContent = label; mode.appendChild(option);
   }
   modeLabel.appendChild(mode);
   bar.appendChild(modeLabel);
-  const heading = document.createElement('h2'); heading.textContent = 'Comparison files';
-  const searchLabel = document.createElement('label'); searchLabel.textContent = 'Search comparison files ';
+  const heading = document.createElement('h2'); heading.textContent = t('view.comparison.files');
+  const searchLabel = document.createElement('label'); searchLabel.textContent = t('view.comparison.search');
   const search = document.createElement('input'); search.type = 'search'; searchLabel.appendChild(search);
   const files = document.createElement('ul'); files.className = 'files';
   const results = document.createElement('section');
   results.className = 'comparison-results'; results.hidden = true;
-  results.setAttribute('aria-label', 'Comparison files');
+  results.setAttribute('aria-label', t('view.comparison.files'));
   section.append(target, bar, status);
   results.append(heading, searchLabel, files);
   const graph = document.getElementById('graph');
@@ -83,7 +84,8 @@ window.GitpaneComparisonView = function ({ document, post, renderGraph, updateCo
       button.type = 'button'; button.className = 'file';
       button.dataset.fileId = file.id;
       const text = file.old_path ? `${file.old_path} → ${file.path}` : file.path;
-      button.textContent = `${file.status} ${text}${file.is_submodule ? ' (submodule)' : ''}`;
+      button.textContent = file.is_submodule ? t('view.comparison.submodule_file', { status: file.status, path: text }) :
+        `${file.status} ${text}`;
       item.appendChild(button); fragment.appendChild(item);
     }
     if (matches.length > limit) {
@@ -91,7 +93,7 @@ window.GitpaneComparisonView = function ({ document, post, renderGraph, updateCo
       const moreButton = document.createElement('button');
       moreButton.type = 'button';
       moreButton.className = 'more-files';
-      moreButton.textContent = `Show more files (${matches.length - limit} remaining)`;
+      moreButton.textContent = t('view.graph.more_files', { count: matches.length - limit });
       moreButton.addEventListener('click', () => { fileRenderLimit += FILE_RENDER_BATCH; renderFiles(); });
       moreItem.appendChild(moreButton);
       fragment.appendChild(moreItem);
@@ -100,8 +102,11 @@ window.GitpaneComparisonView = function ({ document, post, renderGraph, updateCo
   }
 
   function label(which, endpoint) {
-    if (!endpoint) return `${which}: select revision`;
-    return `${which}: ${endpoint.revision} (${endpoint.oid.slice(0, 8)})${endpoint.moved ? ' · moved' : ''}${endpoint.error ? ' · unavailable' : ''}`;
+    if (!endpoint) return which === 'from' ? t('view.comparison.from_empty') : t('view.comparison.to_empty');
+    const params = { revision: endpoint.revision, oid: endpoint.oid.slice(0, 8) };
+    return [which === 'from' ? t('view.comparison.from_value', params) : t('view.comparison.to_value', params),
+      ...(endpoint.moved ? [t('view.comparison.moved')] : []),
+      ...(endpoint.error ? [t('view.comparison.unavailable')] : [])].join(' · ');
   }
 
   function receive(value) {
@@ -112,13 +117,15 @@ window.GitpaneComparisonView = function ({ document, post, renderGraph, updateCo
     state = value;
     section.hidden = results.hidden = false;
     document.body.classList.add('comparing');
-    const dirty = value.dirty === true ? 'Uncommitted changes excluded' : value.dirty === false ? 'Clean working tree' : 'Working tree status unavailable';
+    const dirty = value.dirty === true ? t('view.comparison.excluded') :
+      value.dirty === false ? t('view.comparison.clean') : t('view.comparison.tree_unknown');
     target.textContent = [value.repoName, value.repoPath, value.head, dirty].filter(Boolean).join(' · ');
-    from.textContent = label('From', value.from); to.textContent = label('To', value.to);
+    from.textContent = label('from', value.from); to.textContent = label('to', value.to);
     mode.value = value.mode || 'endpoints';
-    status.textContent = value.error || (value.loading ? 'Comparing revisions…' : value.from && value.to ?
-      (!value.hasResult ? 'Comparison incomplete. Select Refresh refs to retry.' :
-        value.files?.length ? `${value.files.length} changed files` : 'No files changed.') : 'Select two revisions.');
+    status.textContent = value.error || (value.loading ? t('view.comparison.comparing') : value.from && value.to ?
+      (!value.hasResult ? t('view.comparison.incomplete') :
+        value.files?.length ? t('view.comparison.changed', { count: value.files.length }) : t('view.comparison.no_files')) :
+      t('view.comparison.select_two'));
     swap.disabled = clear.disabled = refresh.disabled = !!value.loading;
     if (filesChanged) {
       fileRenderLimit = FILE_RENDER_BATCH;
@@ -132,13 +139,15 @@ window.GitpaneComparisonView = function ({ document, post, renderGraph, updateCo
   function decorate(item, row) {
     if (!state || row.collapsed) return;
     const suffixes = [];
-    for (const [name, endpoint] of [['From', state.from], ['To', state.to]]) {
+    for (const [name, endpoint, text, suffix] of [
+      ['from', state.from, t('view.comparison.badge_from'), t('view.comparison.from_endpoint')],
+      ['to', state.to, t('view.comparison.badge_to'), t('view.comparison.to_endpoint')]]) {
       if (endpoint?.oid !== row.oid) continue;
-      const badge = document.createElement('span'); badge.className = `comparison-${name.toLowerCase()}`;
-      badge.textContent = name; item.appendChild(badge);
-      suffixes.push(`${name} endpoint`);
+      const badge = document.createElement('span'); badge.className = `comparison-${name}`;
+      badge.textContent = text; item.appendChild(badge);
+      suffixes.push(suffix);
     }
-    if (suffixes.length) item.dataset.comparisonLabelText = suffixes.join(', ');
+    if (suffixes.length) item.dataset.comparisonLabelText = suffixes.join(t('view.list_separator'));
   }
 
   return { receive, decorate, enabled: () => !!state };

@@ -6,10 +6,12 @@ use ratatui::{
     text::{Line, Span},
 };
 
+use crate::i18n::t;
 use crate::session::activity::{
     LiveActivity, format_ascii_progress, format_vertical_ascii_diagram,
 };
 use crate::session::backends::AgentState;
+use crate::text_width::width;
 use crate::theme::Theme;
 
 use super::detail::DetailLineKind;
@@ -85,7 +87,7 @@ pub(super) fn render_activity_rows(
     if let Some(goal) = activity.goal.as_deref() {
         rows.push(RenderedRow {
             line: Line::from(vec![
-                Span::styled("  Goal: ", Style::default().fg(r.branch)),
+                Span::styled(t!("tasks.goal_prefix"), Style::default().fg(r.branch)),
                 Span::styled(goal.to_owned(), Style::default().fg(f.regular_path)),
             ]),
             owner,
@@ -95,10 +97,11 @@ pub(super) fn render_activity_rows(
 
     let now_limit = if compact_now { 1 } else { 2 };
     for (line_idx, now) in activity.now_lines.iter().take(now_limit).enumerate() {
+        let now_prefix = t!("tasks.now_prefix");
         let prefix = if line_idx == 0 {
-            "  Now:  "
+            now_prefix.to_owned()
         } else {
-            "        "
+            " ".repeat(width(now_prefix))
         };
         rows.push(RenderedRow {
             line: Line::from(vec![
@@ -143,7 +146,7 @@ pub(super) fn format_activity_detail(activity: &LiveActivity) -> (String, Vec<De
     };
 
     if let Some(goal) = activity.goal.as_deref() {
-        push(&format!("Goal: {goal}"), DetailLineKind::Body);
+        push(&t!("tasks.goal_line", goal = goal), DetailLineKind::Body);
         has_lines = true;
     }
 
@@ -151,10 +154,7 @@ pub(super) fn format_activity_detail(activity: &LiveActivity) -> (String, Vec<De
         if has_lines {
             push("", DetailLineKind::Body);
         }
-        push(
-            "\u{2500}\u{2500} Progress \u{2500}\u{2500}",
-            DetailLineKind::SectionHeader,
-        );
+        push(t!("tasks.section_progress"), DetailLineKind::SectionHeader);
         for line in format_vertical_ascii_diagram(&activity.steps) {
             push(&line, DetailLineKind::Relation);
         }
@@ -170,10 +170,7 @@ pub(super) fn format_activity_detail(activity: &LiveActivity) -> (String, Vec<De
         if has_lines {
             push("", DetailLineKind::Body);
         }
-        push(
-            "\u{2500}\u{2500} Live output \u{2500}\u{2500}",
-            DetailLineKind::SectionHeader,
-        );
+        push(t!("tasks.section_output"), DetailLineKind::SectionHeader);
         for line in output_lines {
             push(line, DetailLineKind::Body);
         }
@@ -183,10 +180,7 @@ pub(super) fn format_activity_detail(activity: &LiveActivity) -> (String, Vec<De
     if has_lines {
         push("", DetailLineKind::Body);
     }
-    push(
-        "\u{2500}\u{2500} Session \u{2500}\u{2500}",
-        DetailLineKind::SectionHeader,
-    );
+    push(t!("tasks.section_session"), DetailLineKind::SectionHeader);
     push(
         &format!(
             "{} [{}] \u{00b7} {}",
@@ -195,11 +189,11 @@ pub(super) fn format_activity_detail(activity: &LiveActivity) -> (String, Vec<De
         DetailLineKind::Meta,
     );
     push(
-        &format!("cwd: {}", activity.cwd.display()),
+        &t!("tasks.cwd_line", path = activity.cwd.display()),
         DetailLineKind::Meta,
     );
     push(
-        "Press G to jump to this pane \u{00b7} Esc to close",
+        t!("tasks.activity_detail_hint"),
         DetailLineKind::CommentHeader,
     );
 

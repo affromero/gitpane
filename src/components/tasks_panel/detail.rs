@@ -7,9 +7,13 @@ use ratatui::{
 };
 
 use crate::components::scroll_pane::{self, BarColors};
+use crate::i18n::t;
 use crate::tasks::{TaskDetail, TaskReadiness};
 
 use super::TasksPanel;
+
+/// Formats a date into a translated label.
+type DateLine = fn(String) -> String;
 
 /// Visual category for each flattened line in the task detail pane.
 #[derive(Clone, Copy)]
@@ -30,17 +34,17 @@ impl TasksPanel {
         let g = &self.theme.graph;
 
         let title = if let Some(d) = &self.detail {
-            format!(" {} (Esc to close) ", d.id)
+            t!("tasks.detail_title", id = d.id)
         } else if let Some(handle) = &self.activity_detail_handle {
             let label = self
                 .activities
                 .iter()
                 .find(|a| a.handle == *handle)
                 .map(|a| format!("{} [{}]", a.app, a.state_tag))
-                .unwrap_or_else(|| "Activity".to_owned());
-            format!(" {label} (G jump \u{00b7} Esc close) ")
+                .unwrap_or_else(|| t!("tasks.activity_fallback").to_owned());
+            t!("tasks.activity_detail_title", label = label)
         } else {
-            " Task detail (Esc to close) ".to_string()
+            t!("tasks.detail_title_empty").to_string()
         };
         let block = Block::default()
             .title(title)
@@ -49,7 +53,7 @@ impl TasksPanel {
 
         if self.detail_loading {
             let paragraph = Paragraph::new(Line::from(Span::styled(
-                "Loading\u{2026}",
+                t!("tasks.loading"),
                 Style::default().fg(f.empty_text),
             )))
             .block(block)
@@ -110,6 +114,18 @@ impl TasksPanel {
     }
 }
 
+/// `TaskReadiness::label` is also a provider value, so the caption is separate.
+fn readiness_caption(readiness: TaskReadiness) -> &'static str {
+    match readiness {
+        TaskReadiness::Ready => t!("tasks.readiness_ready"),
+        TaskReadiness::InProgress => t!("tasks.readiness_in_progress"),
+        TaskReadiness::Blocked => t!("tasks.readiness_blocked"),
+        TaskReadiness::Deferred => t!("tasks.readiness_deferred"),
+        TaskReadiness::Closed => t!("tasks.readiness_closed"),
+        TaskReadiness::Other => t!("tasks.readiness_open"),
+    }
+}
+
 fn flatten_inline(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -138,7 +154,7 @@ pub(super) fn format_detail(
     let mut meta = vec![format!(
         "{} {}",
         detail.readiness.glyph(),
-        detail.readiness.label()
+        readiness_caption(detail.readiness)
     )];
     if let Some(priority) = detail.priority {
         meta.push(format!("P{priority}"));
@@ -166,7 +182,7 @@ pub(super) fn format_detail(
             .collect();
         if !clean_labels.is_empty() {
             push(
-                &format!("labels: {}", clean_labels.join(", ")),
+                &t!("tasks.labels_line", labels = clean_labels.join(", ")),
                 DetailLineKind::Meta,
             );
         }
@@ -180,7 +196,7 @@ pub(super) fn format_detail(
             .as_deref()
             .is_some_and(|a| flatten_inline(a).eq_ignore_ascii_case(&clean));
         if !clean.is_empty() && !same_as_assignee {
-            people.push(format!("by {clean}"));
+            people.push(t!("tasks.created_by", name = clean));
         }
     }
     if let Some(owner) = detail.owner.as_deref() {
@@ -194,7 +210,7 @@ pub(super) fn format_detail(
             .as_deref()
             .is_some_and(|c| flatten_inline(c).eq_ignore_ascii_case(&clean));
         if !clean.is_empty() && !dup_assignee && !dup_creator {
-            people.push(format!("owner: {clean}"));
+            people.push(t!("tasks.owner", name = clean));
         }
     }
     if !people.is_empty() {
@@ -202,15 +218,24 @@ pub(super) fn format_detail(
     }
 
     let mut dates = Vec::new();
-    for (label, value) in [
-        ("created", detail.created_at.as_str()),
-        ("started", detail.started_at.as_str()),
-        ("updated", detail.updated_at.as_str()),
-        ("closed", detail.closed_at.as_str()),
-    ] {
+    let stamps: [(&str, DateLine); 4] = [
+        (&detail.created_at, |date| {
+            t!("tasks.date_created", date = date)
+        }),
+        (&detail.started_at, |date| {
+            t!("tasks.date_started", date = date)
+        }),
+        (&detail.updated_at, |date| {
+            t!("tasks.date_updated", date = date)
+        }),
+        (&detail.closed_at, |date| {
+            t!("tasks.date_closed", date = date)
+        }),
+    ];
+    for (value, line) in stamps {
         let clean = flatten_inline(value);
         if !clean.is_empty() {
-            dates.push(format!("{label} {clean}"));
+            dates.push(line(clean));
         }
     }
     if !dates.is_empty() {
@@ -220,19 +245,25 @@ pub(super) fn format_detail(
     if let Some(parent) = detail.parent.as_deref() {
         let clean = flatten_inline(parent);
         if !clean.is_empty() {
-            push(&format!("parent: {clean}"), DetailLineKind::Meta);
+            push(&t!("tasks.parent_line", id = clean), DetailLineKind::Meta);
         }
     }
     if let Some(ext) = detail.external_ref.as_deref() {
         let clean = flatten_inline(ext);
         if !clean.is_empty() {
-            push(&format!("ref: {clean}"), DetailLineKind::Meta);
+            push(
+                &t!("tasks.ref_line", reference = clean),
+                DetailLineKind::Meta,
+            );
         }
     }
     if let Some(branch) = linked_branch {
         let clean = flatten_inline(branch);
         if !clean.is_empty() {
-            push(&format!("worktree: {clean}"), DetailLineKind::Relation);
+            push(
+                &t!("tasks.worktree_line", branch = clean),
+                DetailLineKind::Relation,
+            );
         }
     }
 
@@ -242,7 +273,7 @@ pub(super) fn format_detail(
         has_body_content = true;
         push("", DetailLineKind::Body);
         push(
-            "\u{2500}\u{2500} Depends on \u{2500}\u{2500}",
+            t!("tasks.section_depends_on"),
             DetailLineKind::SectionHeader,
         );
         for dep in &detail.dependencies {
@@ -272,10 +303,7 @@ pub(super) fn format_detail(
     if !detail.dependents.is_empty() {
         has_body_content = true;
         push("", DetailLineKind::Body);
-        push(
-            "\u{2500}\u{2500} Blocks \u{2500}\u{2500}",
-            DetailLineKind::SectionHeader,
-        );
+        push(t!("tasks.section_blocks"), DetailLineKind::SectionHeader);
         for dep in &detail.dependents {
             let title = if dep.title.is_empty() {
                 String::new()
@@ -301,11 +329,17 @@ pub(super) fn format_detail(
     }
 
     for (heading, body) in [
-        ("Description", detail.description.as_str()),
-        ("Design", detail.design.as_str()),
-        ("Acceptance criteria", detail.acceptance_criteria.as_str()),
-        ("Notes", detail.notes.as_str()),
-        ("Close reason", detail.close_reason.as_str()),
+        (t!("tasks.heading_description"), detail.description.as_str()),
+        (t!("tasks.heading_design"), detail.design.as_str()),
+        (
+            t!("tasks.heading_acceptance"),
+            detail.acceptance_criteria.as_str(),
+        ),
+        (t!("tasks.heading_notes"), detail.notes.as_str()),
+        (
+            t!("tasks.heading_close_reason"),
+            detail.close_reason.as_str(),
+        ),
     ] {
         if !body.trim().is_empty() {
             has_body_content = true;
@@ -325,7 +359,7 @@ pub(super) fn format_detail(
         for comment in &detail.comments {
             push("", DetailLineKind::Body);
             let author = if comment.author.trim().is_empty() {
-                "unknown".to_owned()
+                t!("tasks.unknown_author").to_owned()
             } else {
                 flatten_inline(&comment.author)
             };
@@ -348,14 +382,14 @@ pub(super) fn format_detail(
 
     if !has_body_content {
         push("", DetailLineKind::Body);
-        push("(No description)", DetailLineKind::Muted);
+        push(t!("tasks.no_description"), DetailLineKind::Muted);
     }
 
     push("", DetailLineKind::Body);
     let hint = if detail.readiness == TaskReadiness::Closed {
-        "Press y copy id \u{00b7} Esc close"
+        t!("tasks.hint_closed")
     } else {
-        "Press w to work \u{00b7} y copy id \u{00b7} Esc close"
+        t!("tasks.hint_open")
     };
     push(hint, DetailLineKind::CommentHeader);
 

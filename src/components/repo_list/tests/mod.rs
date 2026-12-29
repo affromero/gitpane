@@ -70,6 +70,7 @@ pub(super) fn make_list_with_expand(paths: &[&str], expand_worktrees: bool) -> R
 }
 
 mod disclosure;
+mod i18n;
 mod render;
 mod rows;
 mod submodule;

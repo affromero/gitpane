@@ -1,5 +1,7 @@
 'use strict';
 
+const { t } = require('./i18n');
+
 class WorktreeDisplay {
   constructor(backend) {
     this.backend = backend;
@@ -70,7 +72,7 @@ class WorktreeDisplay {
         this.error = undefined;
         this.generation = undefined;
       } else {
-        this.error = `Gitpane worktree display: ${error.message}`;
+        this.error = t('worktree.display_failed', { message: error.message });
       }
     }
     this.notify();

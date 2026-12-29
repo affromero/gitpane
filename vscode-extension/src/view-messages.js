@@ -1,5 +1,7 @@
 'use strict';
 
+const { t } = require('./i18n');
+
 async function receiveViewMessage(provider, vscode, message, surface = 'repositories') {
   if (provider.workspaceViews && !provider.workspaceViews.accepts(message, surface)) return;
   const view = provider.view;
@@ -23,7 +25,7 @@ async function receiveViewMessage(provider, vscode, message, surface = 'reposito
   } else if (message?.type === 'refresh') {
     try { await provider.refresh(true); }
     catch (error) {
-      provider.tree.fail(`Could not refresh repository status: ${error.message}`);
+      provider.tree.fail(t('repo.refresh_status_failed', { message: error.message }));
       provider.tree.changed();
     }
   } else if (message?.type === 'openChange' && typeof message.id === 'string') {
@@ -31,14 +33,14 @@ async function receiveViewMessage(provider, vscode, message, surface = 'reposito
     const node = selected && await provider.waitForCurrentChange(selected);
     if (!guard()) return;
     if (node) await vscode.commands.executeCommand('gitpane.openChange', node, ...(surface === 'changes' ? [guard] : []));
-    else if (selected) await vscode.window.showErrorMessage('Gitpane change is no longer available. Refresh and try again.');
+    else if (selected) await vscode.window.showErrorMessage(t('change.no_longer_available'));
   } else if (message?.type === 'loadStashFiles' && typeof message.id === 'string') {
     await provider.stashView?.load(message.id);
   } else if (message?.type === 'openStashFile' && typeof message.id === 'string' && typeof message.fileId === 'string') {
     try { await provider.stashView?.open(message.id, message.fileId); }
     catch (error) {
       provider.tree.output?.appendLine(`Could not open stash file: ${error.message}`);
-      if (guard()) await vscode.window.showErrorMessage(`Gitpane could not open the stash file: ${error.message}`);
+      if (guard()) await vscode.window.showErrorMessage(t('stash.open_failed', { message: error.message }));
     }
   } else if (message?.type === 'loadChanges' && typeof message.id === 'string') {
     provider.workspaceViews?.retainChanges(surface, message.id);
@@ -94,7 +96,7 @@ async function receiveViewMessage(provider, vscode, message, surface = 'reposito
       const current = selected && await provider.waitForCurrentChange(selected);
       if (!guard()) return;
       if (selected && !current) {
-        await vscode.window.showErrorMessage('Gitpane change is no longer available. Refresh and try again.');
+        await vscode.window.showErrorMessage(t('change.no_longer_available'));
         return;
       }
     }

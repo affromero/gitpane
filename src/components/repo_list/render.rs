@@ -11,7 +11,9 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::action::Action;
 use crate::components::Component;
+use crate::i18n::t;
 use crate::repo_id::RepoId;
+use crate::text_width::width;
 
 use super::*;
 
@@ -307,7 +309,7 @@ impl Component for RepoList {
                 .map(|p| p.display().to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
-            Some(format!("root does not exist: {names}"))
+            Some(t!("repos.root_missing", names = names))
         };
         let list_area = if let Some(text) = missing_hint {
             let rows = Layout::default()
@@ -325,11 +327,17 @@ impl Component for RepoList {
             // The rendered line is the 3-cell " ! " label plus the text;
             // give the ellipsize budget the text's share so the ellipsis
             // marker itself isn't clipped by the paragraph.
-            let text = middle_ellipsize(&text, area.width.saturating_sub(3) as usize);
+            let budget = area.width.saturating_sub(3) as usize;
+            let mut fitted = middle_ellipsize(&text, budget);
+            let mut chars = fitted.chars().count();
+            while width(&fitted) > budget {
+                chars -= 1;
+                fitted = middle_ellipsize(&text, chars);
+            }
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
                     label,
-                    Span::styled(text, Style::default().fg(s.error_text)),
+                    Span::styled(fitted, Style::default().fg(s.error_text)),
                 ])),
                 rows[0],
             );
@@ -339,7 +347,7 @@ impl Component for RepoList {
         };
 
         let block = Block::default()
-            .title(" Repositories ")
+            .title(format!(" {} ", t!("repos.title")))
             .borders(Borders::ALL)
             .border_style(Style::default().fg(border_color));
         let list_inner = block.inner(list_area);

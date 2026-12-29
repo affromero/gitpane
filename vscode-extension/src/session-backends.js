@@ -1,5 +1,7 @@
 'use strict';
 
+const { t } = require('./i18n');
+
 const BACKEND_ITEMS = Object.freeze([
   Object.freeze({ label: 'tmux', kind: 'tmux' }),
   Object.freeze({ label: 'herdr (legacy)', kind: 'herdr' }),
@@ -39,11 +41,12 @@ function isSettingValue(value) {
 function settingErrorMessage() {
   const list = SETTING_VALUES.slice(0, -1).join(', ');
   const last = SETTING_VALUES[SETTING_VALUES.length - 1];
-  return `Choose ${list}, or ${last} for gitpane.sessionBackend.`;
+  return t('session.setting_invalid', { list, last });
 }
 
 function backendItems() {
-  return BACKEND_ITEMS.map(item => ({ label: item.label, kind: item.kind }));
+  return BACKEND_ITEMS.map(item => ({
+    label: item.kind === 'herdr' ? t('session.herdr_legacy') : item.label, kind: item.kind }));
 }
 
 module.exports = {

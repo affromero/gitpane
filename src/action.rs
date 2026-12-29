@@ -318,6 +318,8 @@ pub(crate) enum Action {
     StatusQueryDone(RepoId),
     /// Open the in-app theme picker overlay.
     OpenThemePicker,
+    /// Open the interface language picker.
+    OpenLanguagePicker,
     /// The selection settled after debouncing; fetch GitHub data for it if due.
     /// The `u64` is the selection generation, so a stale fire is ignored.
     GithubSelectionSettled(u64),

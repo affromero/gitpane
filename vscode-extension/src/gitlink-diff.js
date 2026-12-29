@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const { relativeFile } = require('./change-pager');
+const { t } = require('./i18n');
 
 function validGitlink(value) {
   const side = item => item === null || (!!item && typeof item === 'object' &&
@@ -15,18 +16,18 @@ async function openGitlinkDiff(options) {
   const { vscode, links, repo, repoIdentity, repoToken, file, oldRef, newRef, current, verify, title, readHistorical, createHistorical,
     verifyAncestors, ancestorKey, contextKey } = options;
   if (!links || !validGitlink(file.gitlink) || !/^[a-f0-9]{64}$/.test(repoIdentity || '')) {
-    throw new Error('The configured Gitpane backend does not provide verified submodule pointer details. Update the backend and try again.');
+    throw new Error(t('submodule.pointer_details_unsupported'));
   }
   if (file.gitlink.old?.kind === 'tree' || file.gitlink.new?.kind === 'tree') {
-    throw new Error('Submodule changes to or from a directory cannot be opened as a file diff.');
+    throw new Error(t('submodule.directory_diff'));
   }
   if (verifyAncestors && (typeof ancestorKey !== 'string' || !ancestorKey)) {
-    throw new Error('The submodule ancestor guard is unavailable.');
+    throw new Error(t('submodule.ancestor_guard_unavailable'));
   }
   if (!relativeFile(file.path) || (file.status === 'R' && !relativeFile(file.oldPath))) {
-    throw new Error('The selected submodule path is invalid.');
+    throw new Error(t('submodule.path_selection_invalid'));
   }
-  if (!await verify()) throw new Error('The selected submodule change is no longer available.');
+  if (!await verify()) throw new Error(t('submodule.selected_change_unavailable'));
   const uri = vscode.Uri.file(path.join(repo.rootUri.fsPath, file.path));
   const oldUri = file.status === 'R' ? vscode.Uri.file(path.join(repo.rootUri.fsPath, file.oldPath)) : uri;
   const empty = uri.with({ scheme: 'gitpane-empty', query: '' });
@@ -43,7 +44,7 @@ async function openGitlinkDiff(options) {
     if (typeof createHistorical === 'function') return createHistorical(relative, ref);
     if (typeof readHistorical !== 'function' || typeof repo.buffer !== 'function' ||
         typeof ref !== 'string' || !/^[a-f0-9]{40,64}$/.test(ref)) {
-      throw new Error('The configured Gitpane backend does not provide verified historical file contents. Update the backend and try again.');
+      throw new Error(t('submodule.historical_unsupported'));
     }
     const metadata = () => readHistorical(ref, relative, value.oid, value.mode);
     const sideGroup = JSON.stringify([group, ref, relative, value.oid, value.mode]);
@@ -51,7 +52,7 @@ async function openGitlinkDiff(options) {
   };
   const left = await side(file.gitlink.old, oldUri, oldRef, file.status === 'R' ? file.oldPath : file.path);
   const right = await side(file.gitlink.new, uri, newRef, file.path);
-  if (!await verify()) throw new Error('The selected submodule change is no longer available.');
+  if (!await verify()) throw new Error(t('submodule.selected_change_unavailable'));
   await vscode.commands.executeCommand('vscode.diff', left, right, title);
 }
 

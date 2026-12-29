@@ -1,6 +1,7 @@
 'use strict';
 
 const { validRecord, validatePage } = require('./change-pager');
+const { t } = require('./i18n');
 
 const groups = ['index', 'working', 'untracked', 'merge'];
 
@@ -78,7 +79,7 @@ class RemainingChange {
       const record = await this.lookup(node);
       if (!guard()) return;
       if (!record) {
-        void this.vscode.window.showInformationMessage('Gitpane found no single change in another group for this file.');
+        void this.vscode.window.showInformationMessage(t('change.no_remaining'));
         return;
       }
       const replacement = { ...node, group: record.group, record };
@@ -96,7 +97,7 @@ class RemainingChange {
     } catch (error) {
       if (!guard()) return;
       this.output.appendLine(`Could not open remaining change: ${error.message}`);
-      void this.vscode.window.showErrorMessage(`Gitpane could not open the remaining change: ${error.message}`);
+      void this.vscode.window.showErrorMessage(t('change.remaining_failed', { message: error.message }));
     }
   }
 

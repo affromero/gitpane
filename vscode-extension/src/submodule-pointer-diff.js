@@ -3,6 +3,7 @@
 const path = require('node:path');
 const { relativeFile, scopedFile, validRecord } = require('./change-pager');
 const { changeDiffTitle } = require('./model');
+const { t } = require('./i18n');
 
 const oid = value => typeof value === 'string' && /^[a-f0-9]{40,64}$/.test(value);
 const identity = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -28,14 +29,14 @@ function validateSnapshot(value, record, expectedIdentity) {
     if (!side || !relativeFile(side.path) || !oid(side.oid) || !Number.isInteger(side.mode) ||
         !((side.kind === 'gitlink' && side.mode === 57344) || (side.kind === 'blob' && (side.mode & 61440) === 32768) ||
           (side.kind === 'symlink' && side.mode === 40960))) {
-      throw new Error('Submodule pointer comparisons with directories or unsupported file types are unavailable.');
+      throw new Error(t('submodule.pointer_unsupported_types'));
     }
   }
   if (record.group === 'working' && (value.sides.index?.kind !== 'gitlink' ||
       (record.kind === 'working_deleted' ? value.sides.working !== null : value.sides.working?.kind !== 'working_file'))) {
     throw new Error('Gitpane returned invalid working submodule pointer details.');
   }
-  if (!Object.values(value.sides).some(side => side?.kind === 'gitlink')) throw new Error('The selected change no longer contains a submodule pointer.');
+  if (!Object.values(value.sides).some(side => side?.kind === 'gitlink')) throw new Error(t('submodule.pointer_gone'));
   return value;
 }
 
@@ -48,15 +49,15 @@ function selectedSides(record, sides) {
   if (sides.base) return ['base', null];
   if (sides.ours) return [null, 'ours'];
   if (sides.theirs) return [null, 'theirs'];
-  throw new Error('The conflict has no available Git stages.');
+  throw new Error(t('change.no_stages_pointer'));
 }
 
 async function openPointerDiff(node, provider, tree, backend, links, vscode, options = {}) {
   const repo = node.repo, token = node.repoToken, record = structuredClone(node.record);
-  if (!isPointerComparison(record)) throw new Error('This submodule pointer comparison is unavailable.');
+  if (!isPointerComparison(record)) throw new Error(t('submodule.pointer_comparison_unavailable'));
   const status = tree.backendStatuses?.get(repo.rootUri.toString());
   const repoIdentity = options.repoIdentity || status?.repo_identity;
-  if (!identity(repoIdentity)) throw new Error('Repository identity is unavailable. Refresh Gitpane and try again.');
+  if (!identity(repoIdentity)) throw new Error(t('submodule.pointer_identity_unavailable'));
   const current = () => {
     if (!tree.git.repositories.some(item => item.rootUri.toString() === repo.rootUri.toString()) ||
         !tree.isCurrentRepository(repo, token) || (options.current && !options.current())) return false;
@@ -68,12 +69,12 @@ async function openPointerDiff(node, provider, tree, backend, links, vscode, opt
   };
   const canOpen = () => !options.openGuard || options.openGuard();
   const selected = async () => canOpen() && current() && !!await provider.waitForCurrentChange(node) && canOpen() && current();
-  if (!await selected()) throw new Error('The selected submodule change is no longer available.');
+  if (!await selected()) throw new Error(t('submodule.selected_change_unavailable'));
   const repoPath = repo.rootUri.fsPath;
-  if (options.verifyAncestors && !await options.verifyAncestors()) throw new Error('The parent submodule changed.');
-  if (!await selected()) throw new Error('The selected submodule change is no longer available.');
+  if (options.verifyAncestors && !await options.verifyAncestors()) throw new Error(t('submodule.parent_changed'));
+  if (!await selected()) throw new Error(t('submodule.selected_change_unavailable'));
   const snapshot = validateSnapshot(await backend.submodulePointerCompare(repoPath, record, repoIdentity), record, repoIdentity);
-  if (!await selected()) throw new Error('The selected submodule change is no longer available.');
+  if (!await selected()) throw new Error(t('submodule.selected_change_unavailable'));
   const expected = JSON.stringify([snapshot.repo_identity, snapshot.head_oid, snapshot.record, snapshot.sides]);
   let pending;
   const verify = () => {
@@ -113,11 +114,11 @@ async function openPointerDiff(node, provider, tree, backend, links, vscode, opt
   const [leftName, rightName] = selectedSides(record, snapshot.sides);
   const left = await makeSide(leftName), right = await makeSide(rightName);
   if (!await selected() || !await provider.revalidateChange(node.fileId) || !await selected() || !await verify()) {
-    throw new Error('The selected submodule pointer changed. Refresh and try again.');
+    throw new Error(t('submodule.pointer_changed'));
   }
   const opened = await provider.withCurrentChange(node, () => canOpen() && current() &&
     vscode.commands.executeCommand('vscode.diff', left, right, changeDiffTitle(uri.fsPath, record.group, leftName, rightName)));
-  if (!opened) throw new Error('The selected submodule pointer changed. Refresh and try again.');
+  if (!opened) throw new Error(t('submodule.pointer_changed'));
 }
 
 module.exports = { isPointerComparison, openPointerDiff, selectedSides, validateSnapshot };

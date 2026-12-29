@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const { relativeFile } = require('./change-pager');
+const { t } = require('./i18n');
 
 const oid = value => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 const identity = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -42,7 +43,7 @@ async function createLiveGitSide(options) {
       typeof backend.gitSideOperation !== 'function' || !repo?.rootUri || !identity(repoIdentity) || !relativeFile(side?.gitPath) ||
       !(['HEAD', '', ':1', ':2', ':3'].includes(side.ref) || oid(side.ref)) ||
       (verifyAncestors && (typeof ancestorKey !== 'string' || !ancestorKey))) {
-    throw new Error('Gitpane cannot open this Git side. Update the backend and try again.');
+    throw new Error(t('backend.cannot_open_side'));
   }
   const repoPath = repo.rootUri.fsPath;
   const session = await backend.gitSideSession(repoPath, { literalObjects: options.literalObjects === true });
@@ -51,7 +52,7 @@ async function createLiveGitSide(options) {
   let initialMode;
   const metadata = async signal => {
     if (!guard() || (verifyAncestors && !await verifyAncestors()) || !guard()) {
-      throw new Error('The Gitpane diff is no longer in the workspace.');
+      throw new Error(t('backend.diff_not_in_workspace'));
     }
     let result;
     const capturedRevision = revision?.() ?? null;
@@ -65,9 +66,9 @@ async function createLiveGitSide(options) {
       throw error;
     }
     if (!guard() || (verifyAncestors && !await verifyAncestors()) || !guard()) {
-      throw new Error('The Gitpane diff is no longer in the workspace.');
+      throw new Error(t('backend.diff_not_in_workspace'));
     }
-    if (requireRegular && ![0o100644, 0o100664, 0o100755].includes(result.mode)) throw new Error('The Gitpane diff file type changed.');
+    if (requireRegular && ![0o100644, 0o100664, 0o100755].includes(result.mode)) throw new Error(t('backend.diff_type_changed'));
     initialMode ??= result.mode;
     return result;
   };
@@ -82,7 +83,7 @@ async function createLiveGitSide(options) {
     } };
   const read = async (_state, signal) => {
     if (!guard() || (verifyAncestors && !await verifyAncestors()) || !guard()) {
-      throw new Error('The Gitpane diff is no longer in the workspace.');
+      throw new Error(t('backend.diff_not_in_workspace'));
     }
     let bytes;
     try {
@@ -93,7 +94,7 @@ async function createLiveGitSide(options) {
       throw error;
     }
     if (!guard() || (verifyAncestors && !await verifyAncestors()) || !guard()) {
-      throw new Error('The Gitpane diff is no longer in the workspace.');
+      throw new Error(t('backend.diff_not_in_workspace'));
     }
     return bytes;
   };
@@ -106,7 +107,7 @@ async function createLiveGitSide(options) {
 
 async function createLiveWorkingSide({ vscode, links, backend, repo, repoIdentity, repoToken, side, current }) {
   if (!links || typeof links.createLiveWorking !== 'function' || !identity(repoIdentity) || !relativeFile(side?.filePath)) {
-    throw new Error('Gitpane cannot open this working file. Update the backend and try again.');
+    throw new Error(t('backend.cannot_open_working'));
   }
   const repoPath = repo.rootUri.fsPath;
   const session = await backend.gitSideSession(repoPath);
@@ -114,7 +115,7 @@ async function createLiveWorkingSide({ vscode, links, backend, repo, repoIdentit
   const guard = () => current() && backend.gitSideCurrent(session);
   const uri = vscode.Uri.file(path.join(repoPath, ...side.filePath.split('/')));
   const metadata = async signal => {
-    if (!guard()) throw new Error('The Gitpane diff is no longer available.');
+    if (!guard()) throw new Error(t('backend.diff_unavailable'));
     const result = await backend.gitSideOperation(session, repoIdentity, { kind: 'working_metadata', path: side.filePath }, signal);
     if (!guard() || !result || !Number.isSafeInteger(result.size) || result.size < 0 ||
         typeof result.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(result.fingerprint)) {
@@ -123,9 +124,9 @@ async function createLiveWorkingSide({ vscode, links, backend, repo, repoIdentit
     return { size: result.size, eventFingerprint: result.fingerprint };
   };
   const read = async (_state, signal) => {
-    if (!guard()) throw new Error('The Gitpane diff is no longer available.');
+    if (!guard()) throw new Error(t('backend.diff_unavailable'));
     const bytes = await backend.gitSideOperation(session, repoIdentity, { kind: 'working_content', path: side.filePath }, signal);
-    if (!guard()) throw new Error('The Gitpane diff is no longer available.');
+    if (!guard()) throw new Error(t('backend.diff_unavailable'));
     return bytes;
   };
   return links.createLiveWorking(uri, metadata, read, guard,

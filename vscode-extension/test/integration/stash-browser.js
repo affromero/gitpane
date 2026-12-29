@@ -5,6 +5,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const i18nClient = require('./i18n-client');
 const { spawnSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 
@@ -102,7 +103,7 @@ const documentFor = () => `<!DOCTYPE html><html lang="en"><head><meta charset="u
 <style nonce="gitpane-test">:root{--vscode-sideBar-background:#1e1e1e;--vscode-sideBar-foreground:#ddd;--vscode-focusBorder:#007acc;}${stylesheet}</style></head>
 <body class="vscode-dark"><div id="messages" aria-live="polite"></div><div class="search-toolbar"><button id="start-search" type="button">⌕</button><div id="search-box" hidden><input id="file-search" type="search"><button id="search-prev" type="button" disabled>↑</button><button id="search-next" type="button" disabled>↓</button><div id="search-status" role="status"></div></div></div><div id="repositories" role="tree" aria-label="Gitpane repositories"></div>
 <script nonce="gitpane-test">window.posted=[];window.savedState={};window.acquireVsCodeApi=()=>({postMessage:m=>window.posted.push(m),getState:()=>window.savedState,setState:s=>window.savedState=s});</script>
-<script nonce="gitpane-test">${fileMenuClient}</script><script nonce="gitpane-test">${stashClient}</script><script nonce="gitpane-test">${repositoryLabel}</script><script nonce="gitpane-test">${rowsClient}</script><script nonce="gitpane-test">${columnResize}</script><script nonce="gitpane-test">${client}</script><script nonce="gitpane-test">${scenario}</script></body></html>`;
+${i18nClient('gitpane-test')}<script nonce="gitpane-test">${fileMenuClient}</script><script nonce="gitpane-test">${stashClient}</script><script nonce="gitpane-test">${repositoryLabel}</script><script nonce="gitpane-test">${rowsClient}</script><script nonce="gitpane-test">${columnResize}</script><script nonce="gitpane-test">${client}</script><script nonce="gitpane-test">${scenario}</script></body></html>`;
 
 const fixture = path.join(temporary, 'stash.html');
 fs.writeFileSync(fixture, documentFor());

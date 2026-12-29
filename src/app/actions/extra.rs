@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::i18n::t;
 
 /// How long the graph's file highlight must sit still before its diff is read.
 /// Walking the file list is a per-row `Repository::open` plus a tree-to-tree
@@ -8,10 +9,8 @@ const COMMIT_DIFF_DEBOUNCE: Duration = Duration::from_millis(200);
 impl App {
     pub(in crate::app) fn handle_action_rest(&mut self, action: Action) -> Result<()> {
         if self.file_list.is_stash() && action.is_workspace_file_action() {
-            self.action_tx.send(Action::Error(
-                "Stash preview is read-only; return to the working tree to change files"
-                    .to_string(),
-            ))?;
+            self.action_tx
+                .send(Action::Error(t!("app.stash_readonly").to_string()))?;
             return Ok(());
         }
         match action {
@@ -167,7 +166,7 @@ impl App {
                         Err(message) => {
                             self.file_list.set_stash_error(message.clone());
                             self.action_tx
-                                .send(Action::Error(format!("Stash preview: {message}")))?;
+                                .send(Action::Error(t!("gitop.stash_preview", error = message)))?;
                         }
                     }
                 }
@@ -359,9 +358,9 @@ impl App {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.to_string_lossy().into_owned());
                 let message = if is_untracked {
-                    format!("Delete untracked '{name}'? This cannot be undone.")
+                    t!("app.delete_untracked_confirm", name = name)
                 } else {
-                    format!("Discard changes to '{name}'? This cannot be undone.")
+                    t!("app.discard_confirm", name = name)
                 };
                 self.confirm_dialog.show(
                     message,
@@ -496,7 +495,7 @@ impl App {
                                 crate::git::file_ops::conflict_diff_at_path(&repo_path, &sub_path);
                             if let Some(result) = conflict.transpose() {
                                 let content = result
-                                    .unwrap_or_else(|error| format!("Failed to get diff: {error}"));
+                                    .unwrap_or_else(|error| t!("gitop.diff_failed", error = error));
                                 let _ = tx.send(Action::DiffLoaded {
                                     generation: diff_gen,
                                     content,
@@ -526,20 +525,23 @@ impl App {
                             if use_diff {
                                 let label = match sub_state {
                                     Some(crate::git::status::SubmoduleState::Dirty) => {
-                                        "uncommitted changes"
+                                        t!("gitop.state_uncommitted")
                                     }
                                     Some(crate::git::status::SubmoduleState::Uninitialized) => {
-                                        "not initialized"
+                                        t!("gitop.state_not_initialized")
                                     }
                                     Some(crate::git::status::SubmoduleState::Modified) => {
-                                        "modified"
+                                        t!("gitop.state_modified")
                                     }
-                                    None => "unpushed",
+                                    None => t!("gitop.state_unpushed"),
                                 };
                                 let header = format!(
-                                    "Submodule {} ({})\n{}\n",
-                                    sub_path.display(),
-                                    label,
+                                    "{}\n{}\n",
+                                    t!(
+                                        "gitop.submodule_header",
+                                        path = sub_path.display(),
+                                        state = label
+                                    ),
                                     "─".repeat(40),
                                 );
                                 let output = crate::git::process::git_command(&submodule_abs)
@@ -563,7 +565,7 @@ impl App {
                                                 }
                                             };
                                             if status_out.is_empty() {
-                                                "(no changes detected)".to_string()
+                                                t!("gitop.no_changes").to_string()
                                             } else {
                                                 status_out
                                             }
@@ -572,8 +574,9 @@ impl App {
                                         }
                                     }
                                     Err(e) => {
-                                        let _ = tx.send(Action::Error(format!(
-                                            "Failed to get submodule diff: {e}"
+                                        let _ = tx.send(Action::Error(t!(
+                                            "gitop.submodule_diff_failed",
+                                            error = e
                                         )));
                                         return;
                                     }
@@ -585,9 +588,8 @@ impl App {
                             } else {
                                 // Pointer changed: show commit log between old and new
                                 let header = format!(
-                                    "Submodule {} → {}\n{}\n",
-                                    short_old,
-                                    short_new,
+                                    "{}\n{}\n",
+                                    t!("gitop.submodule_range", old = short_old, new = short_new),
                                     "─".repeat(40),
                                 );
                                 let range = format!("{}..{}", old_oid, new_oid);
@@ -597,14 +599,15 @@ impl App {
                                 let body = match crate::git::process::output_text(output) {
                                     Ok(text) => {
                                         if text.is_empty() {
-                                            "(no commits in range)".to_string()
+                                            t!("gitop.no_commits").to_string()
                                         } else {
                                             text
                                         }
                                     }
                                     Err(e) => {
-                                        let _ = tx.send(Action::Error(format!(
-                                            "Failed to get submodule log: {e}"
+                                        let _ = tx.send(Action::Error(t!(
+                                            "gitop.submodule_log_failed",
+                                            error = e
                                         )));
                                         return;
                                     }
@@ -627,7 +630,7 @@ impl App {
                         let tx = self.action_tx.clone();
                         tokio::task::spawn_blocking(move || {
                             let content = crate::git::file_ops::diff(&path, &fp)
-                                .unwrap_or_else(|error| format!("Failed to get diff: {error}"));
+                                .unwrap_or_else(|error| t!("gitop.diff_failed", error = error));
                             let _ = tx.send(Action::DiffLoaded {
                                 generation: diff_gen,
                                 content,
@@ -695,7 +698,7 @@ impl App {
                     Ok(content) => self.file_list.set_diff(content.clone()),
                     Err(message) => self
                         .file_list
-                        .set_diff(format!("Failed to load stash diff: {message}")),
+                        .set_diff(t!("gitop.stash_diff_failed", error = message)),
                 }
             }
             Action::ShowCommitFiles {
@@ -717,8 +720,8 @@ impl App {
                             });
                         }
                         Err(e) => {
-                            let _ = tx
-                                .send(Action::Error(format!("Failed to list commit files: {}", e)));
+                            let _ =
+                                tx.send(Action::Error(t!("gitop.commit_files_failed", error = e)));
                         }
                     }
                 });
@@ -769,7 +772,7 @@ impl App {
                         }
                         Err(e) => {
                             let _ =
-                                tx.send(Action::Error(format!("Failed to get commit diff: {}", e)));
+                                tx.send(Action::Error(t!("gitop.commit_diff_failed", error = e)));
                         }
                     },
                 );
@@ -851,13 +854,13 @@ impl App {
             }
             Action::Error(ref msg) => {
                 tracing::error!("{}", msg);
-                // Sanitize: single line, max 120 chars for status bar
+                // Sanitize: single line, max 120 cells for status bar
                 let clean: String = msg
                     .chars()
                     .map(|c| if c == '\n' { ' ' } else { c })
                     .collect();
-                let truncated = if clean.chars().count() > 120 {
-                    format!("{}...", clean.chars().take(117).collect::<String>())
+                let truncated = if crate::text_width::width(&clean) > 120 {
+                    format!("{}...", crate::text_width::prefix(&clean, 117))
                 } else {
                     clean
                 };
@@ -871,6 +874,7 @@ impl App {
                 }
                 self.error_message = Some((truncated, Instant::now()));
             }
+            Action::OpenLanguagePicker => self.open_language_picker(),
             Action::OpenThemePicker => {
                 let env = crate::config::RealEnv;
                 let dirs = self.config.theme_dirs(&env);
@@ -911,9 +915,10 @@ impl App {
                         if let Err(e) = self.config.save() {
                             tracing::warn!("failed to persist theme: {e}");
                             self.error_message =
-                                Some((format!("save failed: {e}"), Instant::now()));
+                                Some((t!("common.save_failed", error = e), Instant::now()));
                         } else {
-                            self.success_message = Some((format!("theme: {name}"), Instant::now()));
+                            self.success_message =
+                                Some((t!("app.theme_changed", name = name), Instant::now()));
                             if self.config.pinned_repos != prev_pinned
                                 || self.config.excluded_repos != prev_excluded
                             {
@@ -923,7 +928,7 @@ impl App {
                     }
                     Err(e) => {
                         self.error_message =
-                            Some((format!("theme commit failed: {e}"), Instant::now()));
+                            Some((t!("app.theme_failed", error = e), Instant::now()));
                     }
                 }
                 self.theme_picker.hide();

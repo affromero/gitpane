@@ -1,13 +1,13 @@
 {
   "name": "gitpane-vscode",
   "displayName": "Gitpane for VS Code",
-  "description": "See changes across Gitpane repositories in the Explorer.",
+  "description": "%extension.description%",
   "version": "0.24.0",
   "publisher": "affromero",
   "icon": "media/gitpane.png",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/affromero/gitpane.git" },
-  "files": ["src/**", "media/**", "bin/**", "README.md", "LICENSE"],
+  "files": ["package.nls.json", "package.nls.*.json", "src/**", "media/**", "bin/**", "README.md", "LICENSE"],
   "engines": { "vscode": "^1.111.0" },
   "main": "./src/extension.js",
   "extensionKind": ["workspace"],
@@ -21,24 +21,24 @@
   "contributes": {
     "views": {
       "explorer": [
-        { "id": "gitpane.repositories", "name": "Gitpane", "type": "webview" }
+        { "id": "gitpane.repositories", "name": "%view.repositories.name%", "type": "webview" }
       ]
     },
     "commands": [
-      { "command": "gitpane.toggleActivityTasks", "title": "Gitpane: Toggle Activity and Tasks" },
-      { "command": "gitpane.nextAttention", "title": "Gitpane: Jump to Next Checkout Needing Attention" },
-      { "command": "gitpane.refresh", "title": "Gitpane: Refresh", "icon": "$(refresh)" },
-      { "command": "gitpane.openInbox", "title": "Gitpane: Open PR Inbox", "icon": "$(inbox)" },
-      { "command": "gitpane.openSettings", "title": "Gitpane: Open Settings", "icon": "$(settings-gear)" },
-      { "command": "gitpane.fetchWorkspace", "title": "Gitpane: Fetch Workspace", "icon": "$(cloud-download)" },
-      { "command": "gitpane.manageSubmodulePins", "title": "Gitpane: Manage Submodule Pins", "icon": "$(pinned)" },
-      { "command": "gitpane.restoreHiddenRepositories", "title": "Gitpane: Restore Hidden Repositories", "icon": "$(eye)" },
-      { "command": "gitpane.addWorkspaceRepository", "title": "Gitpane: Add Workspace Repository…", "icon": "$(add)" },
-      { "command": "gitpane.manageWorkspaceRepositories", "title": "Gitpane: Manage Workspace Repositories" },
-      { "command": "gitpane.sort", "title": "Gitpane: Sort Repositories", "icon": "$(list-ordered)" },
-      { "command": "gitpane.pickTheme", "title": "Gitpane: Choose Theme…", "icon": "$(color-mode)" },
-      { "command": "gitpane.openChange", "title": "Gitpane: Open Change" },
-      { "command": "gitpane.openRemainingChange", "title": "Gitpane: Open Remaining Change", "icon": "$(diff)" }
+      { "command": "gitpane.toggleActivityTasks", "title": "%command.toggleActivityTasks%" },
+      { "command": "gitpane.nextAttention", "title": "%command.nextAttention%" },
+      { "command": "gitpane.refresh", "title": "%command.refresh%", "icon": "$(refresh)" },
+      { "command": "gitpane.openInbox", "title": "%command.openInbox%", "icon": "$(inbox)" },
+      { "command": "gitpane.openSettings", "title": "%command.openSettings%", "icon": "$(settings-gear)" },
+      { "command": "gitpane.fetchWorkspace", "title": "%command.fetchWorkspace%", "icon": "$(cloud-download)" },
+      { "command": "gitpane.manageSubmodulePins", "title": "%command.manageSubmodulePins%", "icon": "$(pinned)" },
+      { "command": "gitpane.restoreHiddenRepositories", "title": "%command.restoreHiddenRepositories%", "icon": "$(eye)" },
+      { "command": "gitpane.addWorkspaceRepository", "title": "%command.addWorkspaceRepository%", "icon": "$(add)" },
+      { "command": "gitpane.manageWorkspaceRepositories", "title": "%command.manageWorkspaceRepositories%" },
+      { "command": "gitpane.sort", "title": "%command.sort%", "icon": "$(list-ordered)" },
+      { "command": "gitpane.pickTheme", "title": "%command.pickTheme%", "icon": "$(color-mode)" },
+      { "command": "gitpane.openChange", "title": "%command.openChange%" },
+      { "command": "gitpane.openRemainingChange", "title": "%command.openRemainingChange%", "icon": "$(diff)" }
     ],
     "menus": {
       "editor/title": [{ "command": "gitpane.openRemainingChange", "when": "gitpane.canOpenRemainingChange", "group": "navigation" }],
@@ -59,14 +59,24 @@
         { "command": "gitpane.refresh", "when": "view == gitpane.repositories", "group": "navigation" }]
     },
     "configuration": {
-      "title": "Gitpane Explorer",
+      "title": "%configuration.title%",
       "properties": {
+        "gitpane.language": {
+          "type": "string",
+          "enum": ["en", "zh-TW", "auto"],
+          "enumItemLabels": ["English", "繁體中文（台灣）", "%setting.language.auto%"],
+          "enumDescriptions": ["%setting.language.en%", "%setting.language.zh-TW%", "%setting.language.auto.description%"],
+          "default": "en",
+          "scope": "window",
+          "order": 1,
+          "description": "%setting.language.description%"
+        },
         "gitpane.statusAlignment": {
           "type": "string",
           "enum": ["left", "right"],
           "default": "left",
           "scope": "window",
-          "description": "Align repository and worktree status indicators and actions within the Status column."
+          "description": "%setting.statusAlignment.description%"
         },
         "gitpane.fontSize": {
           "type": "integer",
@@ -75,38 +85,38 @@
           "maximum": 40,
           "scope": "window",
           "order": 5,
-          "description": "Text size in pixels for Gitpane. Use 0 to follow the editor font size, or choose a value from 8 to 40."
+          "description": "%setting.fontSize.description%"
         },
         "gitpane.sortOrder": {
           "type": "string",
           "enum": ["remember", "workspace", "alphabetical", "reverse", "dirty"],
-          "enumDescriptions": ["Remember the last toolbar sort choice for this workspace.", "Default order: changed repositories first, then full path.", "Alphabetical order.", "Reverse alphabetical order.", "Use Gitpane's dirty-first sort."],
+          "enumDescriptions": ["%setting.sortOrder.remember%", "%setting.sortOrder.workspace%", "%setting.sortOrder.alphabetical%", "%setting.sortOrder.reverse%", "%setting.sortOrder.dirty%"],
           "default": "remember",
           "scope": "window",
           "order": 10,
-          "description": "Sort repositories in the Explorer. When a sort is configured here, toolbar choices update this workspace's setting."
+          "description": "%setting.sortOrder.description%"
         },
         "gitpane.worktrees.defaultVisibility": {
           "type": "string",
           "enum": ["native", "expanded", "collapsed"],
-          "enumDescriptions": ["Use expand_worktrees from Gitpane's configuration.", "Show worktrees by default.", "Hide worktrees by default."],
+          "enumDescriptions": ["%setting.worktrees.defaultVisibility.native%", "%setting.worktrees.defaultVisibility.expanded%", "%setting.worktrees.defaultVisibility.collapsed%"],
           "default": "native",
           "scope": "window",
           "order": 20,
-          "description": "Default worktree visibility. Saved show/hide choices for individual repositories take precedence."
+          "description": "%setting.worktrees.defaultVisibility.description%"
         },
         "gitpane.worktrees.showOutsideWorkspace": {
           "type": "boolean",
           "default": true,
           "scope": "window",
-          "description": "Show registered worktrees outside the workspace and inspect their changes in the current window."
+          "description": "%setting.worktrees.showOutsideWorkspace.description%"
         },
         "gitpane.submodules.autoDiscover": {
           "type": "boolean",
           "default": true,
           "scope": "window",
           "order": 25,
-          "description": "Automatically open initialized submodules inside the workspace in Gitpane. Turning this off does not close repositories already open in VS Code."
+          "description": "%setting.submodules.autoDiscover.description%"
         },
         "gitpane.refreshInterval": {
           "type": "integer",
@@ -115,7 +125,7 @@
           "maximum": 300,
           "scope": "window",
           "order": 30,
-          "description": "Seconds between repository status, expanded-file and graph refreshes while their views are visible. Does not fetch remotes."
+          "description": "%setting.refreshInterval.description%"
         },
         "gitpane.fetchInterval": {
           "type": "integer",
@@ -124,36 +134,36 @@
           "maximum": 3600,
           "scope": "window",
           "order": 35,
-          "description": "Seconds between automatic workspace fetches while Gitpane is visible on macOS or Linux. Set to 0 to turn off automatic fetching."
+          "description": "%setting.fetchInterval.description%"
         },
         "gitpane.showSessionLiveness": {
           "type": "boolean",
           "default": true,
           "scope": "window",
           "order": 40,
-          "description": "Monitor live multiplexer sessions and show their indicators while the Explorer view is visible. Gitpane's native session configuration still applies."
+          "description": "%setting.showSessionLiveness.description%"
         },
         "gitpane.githubInbox": {
           "type": "string",
           "enum": ["native", "selected", "local", "global", "off"],
           "enumDescriptions": [
-            "Use [github] inbox (and enabled) from Gitpane's configuration.",
-            "Show pull requests for the currently selected repository only.",
-            "Show pull requests across all repositories in this workspace.",
-            "Show pull requests across all of GitHub.",
-            "Disable the PR inbox, toolbar action, and review count badge."
+            "%setting.githubInbox.native%",
+            "%setting.githubInbox.selected%",
+            "%setting.githubInbox.local%",
+            "%setting.githubInbox.global%",
+            "%setting.githubInbox.off%"
           ],
           "default": "native",
           "scope": "window",
           "order": 45,
-          "description": "Scope of the PR inbox and review-request badge. Set to off to opt out."
+          "description": "%setting.githubInbox.description%"
         },
         "gitpane.graph.firstParent": {
           "type": "boolean",
           "default": false,
           "scope": "window",
           "order": 50,
-          "description": "Start newly opened repository graphs in first-parent mode. The graph's own toggle controls the current graph."
+          "description": "%setting.graph.firstParent.description%"
         },
         "gitpane.graph.labelMaxLength": {
           "type": "integer",
@@ -162,30 +172,30 @@
           "maximum": 120,
           "scope": "window",
           "order": 51,
-          "description": "Maximum characters in graph ref labels. -1 uses Gitpane's configuration; 0 shows only an ellipsis. Full labels remain available on hover."
+          "description": "%setting.graph.labelMaxLength.description%"
         },
         "gitpane.backendPath": {
           "type": "string",
           "default": "",
           "scope": "machine",
           "order": 80,
-          "description": "Path to a compatible Gitpane backend on the workspace host. Leave empty to use the bundled backend."
+          "description": "%setting.backendPath.description%"
         },
         "gitpane.rexFollowBlock": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Local Rex terminal block ID whose window Gitpane follows while VS Code is unfocused. Leave empty to keep selection manual."
+          "description": "%setting.rexFollowBlock.description%"
         },
         "gitpane.sessionBackend": {
           "type": "string",
           "enum": ["auto", "tmux", "herdr", "herdr-core", "herdr-app", "rex", "orca", "cmux", "zellij", "wezterm", "kitty"],
-          "enumDescriptions": ["Detect the multiplexer from the extension host environment.", "Check tmux sessions on the workspace host.", "Check legacy herdr sessions on the workspace host.", "Check headless Herdr Core terminals through hc.", "Check official Herdr desktop terminals through herdr-app and hc.", "Check local Rex terminal blocks through rex.", "Check local Orca terminals and agents through orca.", "Check local cmux workspaces through cmux.", "Check local Zellij sessions through zellij.", "Check local WezTerm panes through wezterm cli.", "Check local Kitty windows through kitty remote control."],
+          "enumDescriptions": ["%setting.sessionBackend.auto%", "%setting.sessionBackend.tmux%", "%setting.sessionBackend.herdr%", "%setting.sessionBackend.herdr-core%", "%setting.sessionBackend.herdr-app%", "%setting.sessionBackend.rex%", "%setting.sessionBackend.orca%", "%setting.sessionBackend.cmux%", "%setting.sessionBackend.zellij%", "%setting.sessionBackend.wezterm%", "%setting.sessionBackend.kitty%"],
           "default": "auto",
           "scope": "window",
           "ignoreSync": true,
           "order": 60,
-          "description": "Choose where Gitpane checks for live repository sessions. Auto stays quiet when no multiplexer is detected."
+          "description": "%setting.sessionBackend.description%"
         }
       }
     }

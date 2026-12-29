@@ -3,13 +3,15 @@
 // Stash file children for the Explorer webview. Loaded before view.js; exposed
 // as a global so the main tree keeps the node building and state ownership.
 (function () {
+  const { t } = window.GitpaneI18n;
+
   function row(element, add, statusClass, file) {
     const item = element('div', `row file-row stash-file-row${file.gitlink ? ' submodule-file-row' : ''}`);
     add(item, statusClass(file.status), file.status || ' ');
-    if (file.gitlink) add(item, 'submodule-tag', '[sub: pointer]', 'Saved submodule pointer');
+    if (file.gitlink) add(item, 'submodule-tag', t('view.submodule.tag_pointer'), t('view.stash.pointer_help'));
     const text = file.oldPath && file.oldPath !== file.path ? `${file.oldPath} → ${file.path}` : file.path;
     add(item, 'file-path', text, text);
-    if (file.binary) add(item, 'muted stash-binary', 'binary', 'Saved binary file');
+    if (file.binary) add(item, 'muted stash-binary', t('view.stash.binary'), t('view.stash.binary_help'));
     return item;
   }
 
@@ -47,15 +49,15 @@
     reconcile(pending, stash);
     request(post, pending, stash);
     if (stash.fileState === 'error') {
-      status(container, element, stash.fileError || 'Could not load saved files.', true);
+      status(container, element, stash.fileError || t('view.stash.load_error'), true);
       return;
     }
     if (stash.fileState === 'empty') {
-      status(container, element, 'No saved files.');
+      status(container, element, t('view.stash.empty'));
       return;
     }
     if (stash.fileState !== 'ready') {
-      status(container, element, 'Loading saved files…');
+      status(container, element, t('view.stash.loading'));
       return;
     }
     for (const file of Array.isArray(stash.files) ? stash.files : []) {

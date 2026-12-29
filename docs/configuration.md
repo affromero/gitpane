@@ -62,6 +62,7 @@ update_position = "top-right" # "top-right" or "top-left"
 expand_worktrees = true       # Show linked worktrees on startup (`w` toggles)
 sort = "alphabetical"         # "alphabetical", "reverse", or "dirty" (`s` cycles)
 show_liveness = true          # Show live multiplexer/agent indicators and Activity auto-follow
+language = "en"               # "en", "zh-TW", or "auto" (terminal locale); `L` switches
 
 [graph]
 branches = "all"              # "all", "local", "remote", or "none"

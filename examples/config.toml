@@ -67,6 +67,10 @@ expand_worktrees = true
 # changes; `s` still cycles the order.
 sort = "alphabetical"
 
+# Interface language: "en" (default), "zh-TW", or "auto" to follow LC_ALL,
+# LC_MESSAGES, or LANG. `L` switches it in the app; --lang overrides one run.
+language = "en"
+
 [graph]
 # Branch filter for commit graph: "all", "local", "remote", or "none" (default: "all")
 branches = "all"

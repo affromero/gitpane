@@ -5,6 +5,8 @@ pub(crate) mod file_list;
 pub(crate) mod git_graph;
 pub(crate) mod github_panel;
 pub(crate) mod graph_menu;
+#[cfg(test)]
+mod i18n_tests;
 pub(crate) mod path_input;
 pub(crate) mod picker;
 pub(crate) mod repo_list;
@@ -51,6 +53,16 @@ pub(crate) trait Component {
     /// that started it is never delivered to that panel and would otherwise stay
     /// armed for the next drag that wanders in.
     fn cancel_drag(&mut self) {}
+}
+
+/// Popup width: `base`, widened when text with wide (East Asian) characters
+/// needs more. `chrome` is the cells taken by borders and padding.
+pub(crate) fn fit_wide_text(base: u16, text: &str, chrome: u16) -> u16 {
+    let cells = crate::text_width::width(text);
+    if cells == text.chars().count() {
+        return base;
+    }
+    base.max(u16::try_from(cells).map_or(u16::MAX, |cells| cells.saturating_add(chrome)))
 }
 
 /// Case-insensitive substring filter over a list of item strings.

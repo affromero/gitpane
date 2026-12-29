@@ -8,6 +8,7 @@ use ratatui::{
 
 use crate::components::scroll_pane::{self, BarColors};
 use crate::git::github::{CheckState, ItemDetail};
+use crate::i18n::t;
 
 use super::{DetailLineKind, GithubPanel, PanelRow, PanelStatus};
 
@@ -63,12 +64,12 @@ impl GithubPanel {
 
         let (tag, tag_color) = if row.is_pr {
             if row.item.is_draft {
-                ("PR draft ", f.empty_text)
+                (t!("github.tag_pr_draft"), f.empty_text)
             } else {
-                ("PR ", r.ahead)
+                (t!("github.tag_pr"), r.ahead)
             }
         } else {
-            ("issue ", f.status_modified)
+            (t!("github.tag_issue"), f.status_modified)
         };
 
         let date = row
@@ -99,9 +100,9 @@ impl GithubPanel {
         // Mark non-open rows, visible under the closed/all filter.
         if !row.item.state.eq_ignore_ascii_case("open") {
             let (label, color) = if row.item.state.eq_ignore_ascii_case("merged") {
-                ("merged ", f.submodule_path)
+                (t!("github.tag_merged"), f.submodule_path)
             } else {
-                ("closed ", r.behind)
+                (t!("github.tag_closed"), r.behind)
             };
             spans.push(Span::styled(label, Style::default().fg(color)));
         }
@@ -131,9 +132,19 @@ impl GithubPanel {
         let title = if self.repo_name.is_empty() {
             " GitHub ".to_string()
         } else {
-            format!(
-                " GitHub \u{2014} {} \u{00b7} {} ({} issues, {} PRs) ",
-                self.repo_name, self.state_label, self.issue_count, self.pr_count
+            // `state_label` is the filter's value; only its caption is translated.
+            let state = match self.state_label.as_str() {
+                "open" => t!("github.filter_open"),
+                "closed" => t!("github.filter_closed"),
+                "all" => t!("github.filter_all"),
+                other => other,
+            };
+            t!(
+                "github.title",
+                repo = self.repo_name,
+                state = state,
+                issues = self.issue_count,
+                prs = self.pr_count
             )
         };
 
@@ -145,10 +156,10 @@ impl GithubPanel {
         if self.rows.is_empty() {
             self.clear_h_scroll();
             let msg = match &self.status {
-                PanelStatus::Loading => "Loading\u{2026}",
-                PanelStatus::NotGithub => "No github.com remote",
+                PanelStatus::Loading => t!("github.loading"),
+                PanelStatus::NotGithub => t!("github.no_remote"),
                 PanelStatus::Error(e) => e.as_str(),
-                PanelStatus::Ready => "No matching issues or PRs",
+                PanelStatus::Ready => t!("github.no_matching"),
             };
             let paragraph = Paragraph::new(msg)
                 .style(Style::default().fg(empty_text))
@@ -239,8 +250,8 @@ impl GithubPanel {
         let g = &self.theme.graph;
 
         let title = match &self.detail {
-            Some(d) => format!(" #{} \u{2014} {} (Esc to close) ", d.number, d.title),
-            None => " GitHub item (Esc to close) ".to_string(),
+            Some(d) => t!("github.detail_title", number = d.number, title = d.title),
+            None => t!("github.detail_title_empty").to_string(),
         };
         let block = Block::default()
             .title(title)
@@ -249,7 +260,7 @@ impl GithubPanel {
 
         if self.detail_loading {
             let paragraph = Paragraph::new(Line::from(Span::styled(
-                "Loading\u{2026}",
+                t!("github.loading"),
                 Style::default().fg(f.empty_text),
             )))
             .block(block)
@@ -335,10 +346,7 @@ pub(super) fn format_detail(d: &ItemDetail) -> (String, Vec<DetailLineKind>) {
     }
     if let Some(diff) = &d.diff {
         push("", DetailLineKind::Body);
-        push(
-            "\u{2500}\u{2500} Files changed \u{2500}\u{2500}",
-            DetailLineKind::DiffHeader,
-        );
+        push(t!("github.files_changed"), DetailLineKind::DiffHeader);
         for line in diff.lines() {
             push(line, DetailLineKind::DiffLine);
         }

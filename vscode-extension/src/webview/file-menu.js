@@ -72,7 +72,9 @@ window.GitpaneFileMenu = function ({ document, window, postMessage, selection })
     menu = document.createElement('div');
     menu.className = 'file-context-menu';
     menu.setAttribute('role', 'menu');
-    menu.setAttribute('aria-label', current.kind === 'file' ? 'File actions' : current.kind === 'commit' ? 'Commit actions' : 'Repository actions');
+    const { t } = window.GitpaneI18n;
+    menu.setAttribute('aria-label', current.kind === 'file' ? t('view.menu.file_actions') :
+      current.kind === 'commit' ? t('view.menu.commit_actions') : t('view.menu.repository_actions'));
     for (const choice of value.choices) {
       if (typeof choice?.label !== 'string' || typeof choice.action !== 'string') continue;
       const button = document.createElement('button');

@@ -10,6 +10,7 @@
 //! The official desktop backend uses `herdr-app do` with explicit pane/space
 //! targets and program argv; herdr-core terminal IDs are never pane IDs.
 
+use crate::i18n::t;
 use crate::session::env::Multiplexer;
 
 mod shell;
@@ -602,14 +603,17 @@ pub(crate) fn tmux_windows() -> Vec<(String, String)> {
 /// "Right of"/"Below" each window. Each entry is `(label, placement-string)`,
 /// where the placement string is what `parse_placement`/`plan` consume.
 pub(crate) fn placement_choices(windows: &[(String, String)]) -> Vec<(String, String)> {
-    let mut out = vec![("New window".to_string(), "new-window".to_string())];
+    let mut out = vec![(
+        t!("placement.new_window").to_string(),
+        "new-window".to_string(),
+    )];
     for (label, target) in windows {
         out.push((
-            format!("Right of {label}"),
+            t!("placement.right_of", target = label),
             format!("split-window -h -t {target}"),
         ));
         out.push((
-            format!("Below {label}"),
+            t!("placement.below", target = label),
             format!("split-window -v -t {target}"),
         ));
     }
@@ -732,13 +736,16 @@ fn herdr_create_argv(
 /// herdr, so the picker resume path stays multiplexer-agnostic.
 pub(crate) fn herdr_placement_choices() -> Vec<(String, String)> {
     vec![
-        ("New tab".to_string(), "new-window".to_string()),
         (
-            "Right of current pane".to_string(),
+            t!("placement.new_tab").to_string(),
+            "new-window".to_string(),
+        ),
+        (
+            t!("placement.right_of_current").to_string(),
             "split-window -h".to_string(),
         ),
         (
-            "Below current pane".to_string(),
+            t!("placement.below_current").to_string(),
             "split-window -v".to_string(),
         ),
     ]

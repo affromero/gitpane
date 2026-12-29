@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { relativeFile } = require('./change-pager');
 const { isSha256Hex } = require('./shared');
+const { t } = require('./i18n');
 
 const MAX_BUSY_RETRIES = 4;
 
@@ -128,7 +129,7 @@ class SubmoduleDiscovery {
             }
             if (generation === this.generation && backendGeneration === tree.backendGeneration &&
                 run === this.refreshGeneration && !tree.disposed) {
-              const nextError = `Could not discover submodule ${target}: ${failure.message}`;
+              const nextError = t('submodule.discover_failed', { path: target, message: failure.message });
               changed = changed || this.error !== nextError;
               this.busyRetries = 0;
               this.error = nextError;
@@ -137,7 +138,7 @@ class SubmoduleDiscovery {
           }
           if (!['stale_target', 'outside_workspace', 'invalid_request'].includes(failure?.code) &&
               !(failure?.code === 'repository_error' && /not initialized or unavailable/i.test(failure?.message || ''))) {
-            error = `Could not discover submodule ${target}: ${failure?.message || String(failure)}`;
+            error = t('submodule.discover_failed', { path: target, message: failure?.message || String(failure) });
           }
         }
       }

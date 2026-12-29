@@ -3,6 +3,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { isSha256Hex } = require('./shared');
+const { t } = require('./i18n');
 
 const KINDS = {
   index: new Set(['index_modified', 'index_added', 'index_deleted', 'index_renamed', 'index_copied', 'index_type_changed']),
@@ -26,7 +27,7 @@ function scopedFile(root, relative) {
     try {
       const stat = fs.lstatSync(current);
       if (stat.isSymbolicLink() || !stat.isDirectory()) {
-        throw Object.assign(new Error('File has an unsafe ancestor.'), { code: 'unsafe_ancestor' });
+        throw Object.assign(new Error(t('change.unsafe_ancestor')), { code: 'unsafe_ancestor' });
       }
     } catch (error) {
       if (error.code === 'ENOENT') break;
@@ -139,8 +140,8 @@ class ChangePager {
         changed = true;
         state.phase = 'error';
         state.error = error.code === 'invalid_request' && error.message === 'unknown bridge method' ?
-          'The configured Gitpane backend does not support change paging. Update the backend and retry.' :
-          error.code === 'snapshot_stale' ? 'Changes expired. Retry to refresh.' : error.message || String(error);
+          t('change.paging_unsupported') :
+          error.code === 'snapshot_stale' ? t('change.expired_retry') : error.message || String(error);
         state.changes = [];
         state.snapshot = undefined;
         state.revision = undefined;
@@ -179,7 +180,7 @@ class ChangePager {
       } catch (error) {
         if (!current()) return;
         state.phase = 'error';
-        state.error = error.code === 'snapshot_stale' ? 'Changes expired. Retry to refresh.' : error.message || String(error);
+        state.error = error.code === 'snapshot_stale' ? t('change.expired_retry') : error.message || String(error);
         state.changes = [];
       } finally {
         if (this.entries.get(id) === state) { state.pending = undefined; this.changed(); }
@@ -208,7 +209,7 @@ class ChangePager {
       state.searchGeneration === generation && state.search?.query === query;
     if (!current()) return;
     if (state.phase !== 'ready' || !state.snapshot) {
-      state.search = { query, phase: 'error', error: state.error || 'Changes are unavailable. Refresh and try again.' };
+      state.search = { query, phase: 'error', error: state.error || t('change.unavailable') };
       this.changed();
       return;
     }
@@ -242,7 +243,7 @@ class ChangePager {
       } catch (error) {
         if (!current() || state.snapshot !== snapshot) return;
         state.search = { query, phase: 'error', error: error.code === 'snapshot_stale' ?
-          'Changes expired. Refresh and try again.' : error.message || String(error) };
+          t('change.expired_refresh') : error.message || String(error) };
       } finally {
         if (state.pending === pending) state.pending = undefined;
         if (this.entries.get(id) === state) this.changed();

@@ -12,6 +12,8 @@ class ComparisonPanels {
     for (const panel of this.panels) panel.configureView(preferences);
   }
 
+  relocalize() { for (const panel of this.panels) panel.relocalize(); }
+
   open(repo, guard, validate, persistent) {
     const graph = new this.GraphProvider(this.tree, this.backend, this.git, this.extensionUri, this.theme, this.links,
       { comparison: true });

@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const { relativeFile } = require('./change-pager');
+const { t } = require('./i18n');
 
 const STASH_OID = /^[a-f0-9]{40,64}$/;
 const REPO_IDENTITY = /^[a-f0-9]{64}$/;
@@ -58,14 +59,16 @@ function validateStashContent(value) {
 // Bridge errors stay actionable: a stale or missing saved object must never
 // look like an empty diff, and a dropped stash must ask for a refresh.
 function stashErrorMessage(error) {
-  if (error?.code === 'stale_target') return 'The repository changed while reading the stash. Refresh and try again.';
-  if (error?.code === 'content_not_found') return 'The saved stash or file is no longer available. Refresh and try again.';
+  if (error?.code === 'stale_target') return t('stash.stale');
+  if (error?.code === 'content_not_found') return t('stash.content_missing');
   return error?.message || String(error);
 }
 
 function stashFileLabel(file) {
   const renamed = file.status === 'R' ? `${file.old_path} → ${file.path}` : file.path;
-  return `${file.status} ${renamed}${file.binary ? ' (binary)' : ''}${file.gitlink ? ' (submodule)' : ''}`;
+  let label = `${file.status} ${renamed}`;
+  if (file.binary) label = t('stash.file_binary', { file: label });
+  return file.gitlink ? t('stash.file_submodule', { file: label }) : label;
 }
 
 function stashSides(file) {
@@ -76,7 +79,7 @@ function stashSides(file) {
 }
 
 function stashUnavailableMessage(file) {
-  if (file.binary) return `Gitpane cannot show a text diff for the saved binary file ${file.path}.`;
+  if (file.binary) return t('stash.binary_no_diff', { path: file.path });
   return undefined;
 }
 
@@ -94,20 +97,20 @@ async function openStashDiff(options) {
   const { vscode, links, repo, repoToken, identity, oid, index, file, contents, current } = options;
   if (!links || typeof links.createVerified !== 'function' || typeof links.validateStaticIdentity !== 'function' ||
       !REPO_IDENTITY.test(identity || '') || !isStashOid(oid) || !relativeFile(file?.path) || !contents) {
-    throw new Error('The configured Gitpane backend does not provide verified stash contents. Update the backend and try again.');
+    throw new Error(t('stash.contents_unsupported'));
   }
   const binary = [contents.old, contents.new].find(side => side?.kind === 'binary');
-  if (binary) throw new Error(`Gitpane cannot show a text diff for the saved binary file ${file.path}.`);
+  if (binary) throw new Error(t('stash.binary_no_diff', { path: file.path }));
   const repoPath = repo.rootUri.fsPath;
   const { left: leftPath, right: rightPath } = stashSides(file);
-  if (leftPath === null && rightPath === null) throw new Error('The saved stash file has no comparison sides.');
+  if (leftPath === null && rightPath === null) throw new Error(t('stash.no_sides'));
   const leftText = sideText(contents.old), rightText = sideText(contents.new);
   const display = vscode.Uri.file(stashFilePath(repoPath, rightPath || leftPath));
   const leftUri = leftPath === null ? display : vscode.Uri.file(stashFilePath(repoPath, leftPath));
   const empty = display.with({ scheme: 'gitpane-empty', query: '' });
-  if (!current()) throw new Error('The selected stash is no longer available. Refresh and try again.');
+  if (!current()) throw new Error(t('stash.unavailable'));
   if (!await links.validateStaticIdentity(repoPath, identity, current)) {
-    throw new Error('The repository changed since the stash was saved. Refresh and try again.');
+    throw new Error(t('stash.repository_changed'));
   }
   const guard = async () => {
     if (!current()) return false;
@@ -122,7 +125,7 @@ async function openStashDiff(options) {
   };
   const left = await side(leftPath === null ? null : leftUri, leftText, 'left');
   const right = await side(rightPath === null ? null : display, rightText, 'right');
-  if (!current()) throw new Error('The selected stash is no longer available. Refresh and try again.');
+  if (!current()) throw new Error(t('stash.unavailable'));
   await vscode.commands.executeCommand('vscode.diff', left, right, `${display.fsPath} (stash@{${index}})`);
 }
 

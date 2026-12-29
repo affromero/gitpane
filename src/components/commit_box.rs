@@ -16,6 +16,7 @@ use ratatui::{
 use ratatui_textarea::{CursorMove, TextArea, WrapMode};
 
 use crate::action::Action;
+use crate::i18n::{t, t_count};
 use crate::repo_id::RepoId;
 use crate::theme::Theme;
 
@@ -215,7 +216,7 @@ impl CommitBox {
         let id = self.target.as_ref()?.id.clone();
         let summary = self.summary_text();
         if summary.is_empty() {
-            self.error = Some("Write a summary first".to_string());
+            self.error = Some(t!("commit.summary_required").to_string());
             return None;
         }
         let description = self.description.lines().join("\n");
@@ -258,11 +259,15 @@ impl CommitBox {
         let hint = Style::default().fg(t.path_input_hint);
         let focus = self.focus;
         for (area, field, placeholder) in [
-            (&mut self.summary, Field::Summary, "Summary"),
+            (
+                &mut self.summary,
+                Field::Summary,
+                t!("commit.summary_placeholder"),
+            ),
             (
                 &mut self.description,
                 Field::Description,
-                "Description (optional)",
+                t!("commit.description_placeholder"),
             ),
         ] {
             area.set_cursor_line_style(Style::default());
@@ -294,9 +299,8 @@ impl CommitBox {
         frame.render_widget(Clear, rect);
 
         let staged = match target.staged {
-            0 => "nothing staged".to_string(),
-            1 => "1 staged file".to_string(),
-            n => format!("{n} staged files"),
+            0 => t!("commit.nothing_staged").to_string(),
+            n => t_count!("commit.staged_files", n),
         };
         let outer = Block::default()
             .borders(Borders::ALL)
@@ -305,7 +309,7 @@ impl CommitBox {
             } else {
                 t.path_input_border
             }))
-            .title(format!(" Commit {} · {staged} ", target.name));
+            .title(t!("commit.title", name = target.name, staged = staged));
         let inner = outer.inner(rect);
         frame.render_widget(outer, rect);
 
@@ -324,17 +328,20 @@ impl CommitBox {
         } else {
             t.path_input_hint
         };
-        let summary_block = self.field_block(Field::Summary, " Summary ").title(
-            Line::from(Span::styled(
-                format!(" {count}/{SUMMARY_LIMIT} "),
-                Style::default().fg(count_color),
-            ))
-            .right_aligned(),
-        );
+        let summary_block = self
+            .field_block(Field::Summary, t!("commit.summary_title"))
+            .title(
+                Line::from(Span::styled(
+                    format!(" {count}/{SUMMARY_LIMIT} "),
+                    Style::default().fg(count_color),
+                ))
+                .right_aligned(),
+            );
         frame.render_widget(&self.summary, summary_block.inner(summary_area));
         frame.render_widget(summary_block, summary_area);
 
-        let description_block = self.field_block(Field::Description, " Description ");
+        let description_block =
+            self.field_block(Field::Description, t!("commit.description_title"));
         frame.render_widget(&self.description, description_block.inner(description_area));
         frame.render_widget(description_block, description_area);
 
@@ -364,7 +371,7 @@ impl CommitBox {
         let t = &self.theme.overlay;
         let hint = Style::default().fg(t.path_input_hint);
         if self.busy {
-            return vec![Line::from(Span::styled("Committing…", hint))];
+            return vec![Line::from(Span::styled(t!("commit.committing"), hint))];
         }
         if let Some(error) = &self.error {
             let style = Style::default()
@@ -392,18 +399,18 @@ impl CommitBox {
         let mut spans = match self.focus {
             Field::Summary => vec![
                 key("Enter"),
-                desc(" commit · "),
+                desc(t!("commit.hint_commit")),
                 key("Tab"),
-                desc(" description · "),
+                desc(t!("commit.hint_description")),
             ],
             Field::Description => vec![
                 key("Ctrl+S"),
-                desc(" commit · "),
+                desc(t!("commit.hint_commit")),
                 key("Tab"),
-                desc(" summary · "),
+                desc(t!("commit.hint_summary")),
             ],
         };
-        spans.extend([key("Esc"), desc(" close")]);
+        spans.extend([key("Esc"), desc(t!("commit.hint_close"))]);
         vec![Line::from(spans)]
     }
 }
