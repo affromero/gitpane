@@ -294,6 +294,25 @@ async fn refreshes_do_not_overlap_and_wait_for_the_interval() {
 }
 
 #[tokio::test]
+async fn a_slow_refresh_cannot_restart_periodic_polling_in_doze() {
+    let mut s = setup();
+    s.app.power = crate::session::visibility::PowerState::Doze;
+    // Waking into Doze schedules a single local refresh.
+    s.app.poll_t3(false);
+    assert!(s.app.tasks.t3.in_flight());
+    s.app
+        .tasks
+        .t3
+        .elapse_poll_interval(std::time::Duration::from_secs(s.app.config.t3.poll_secs));
+    refresh(&mut s.app, &s.repo, Ok(Vec::new()));
+    assert!(!s.app.tasks.t3.in_flight(), "completion restarted polling");
+
+    s.app.power = crate::session::visibility::PowerState::Awake;
+    s.app.poll_t3(false);
+    assert!(s.app.tasks.t3.in_flight(), "the next timer can poll again");
+}
+
+#[tokio::test]
 async fn the_empty_message_waits_for_a_finished_empty_answer() {
     let mut s = setup();
     let text = panel_text(&mut s.app);
@@ -378,6 +397,8 @@ async fn a_late_answer_for_another_repository_keeps_the_selected_one() {
     s.app.repo_list.select_repo_row(0);
     listed(&mut s.app, &other, Vec::new());
     refresh(&mut s.app, &other, Ok(Vec::new()));
+    assert!(s.app.tasks.t3.in_flight(), "poll the new selection");
+    assert_eq!(s.app.tasks.t3.last_started_for(), Some(&RepoId(s.repo)));
     assert_eq!(cards(&s.app), before);
     assert_eq!(s.app.repo_list.t3_marker_count(), 1);
 }

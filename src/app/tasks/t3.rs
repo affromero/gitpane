@@ -60,6 +60,11 @@ impl T3Controller {
         self.in_flight.is_some()
     }
 
+    pub(super) fn elapse_poll_interval(&mut self, interval: Duration) {
+        let (_, started) = self.last_started.as_mut().expect("a poll was started");
+        *started -= interval;
+    }
+
     pub(super) fn last_started_for(&self) -> Option<&RepoId> {
         self.last_started.as_ref().map(|(id, _)| id)
     }
@@ -208,8 +213,11 @@ impl App {
             }
             // The answer was thrown away, so returning there must ask again.
             self.tasks.t3.last_started = None;
+            // A new selection may have settled while the old probe finished.
+            // Normal completions wait for the next timer, even if the probe
+            // outlasted its interval. Doze suspends that timer.
+            self.poll_t3(false);
         }
-        self.poll_t3(false);
     }
 
     fn show_t3_answer(&mut self, repo_id: RepoId, result: Result<Vec<T3Thread>, T3Error>) {
