@@ -266,4 +266,20 @@ fn worktree_submodule_and_stash_rows_explain_their_symbols() {
             .description
             .contains("stash@{0}")
     );
+
+    // A long branch must yield enough room for a wide task id. Locate
+    // the actual glyph in the buffer, including wide continuation cells.
+    let wt = &mut list.repos[0].status.as_mut().unwrap().worktree_info[0];
+    wt.branch = "feature/改進工作區的顯示方式".into();
+    list.worktree_tasks.insert(
+        wt.path.clone(),
+        crate::tasks::binding::WorktreeTaskBadge {
+            id: "任務-7".into(),
+            readiness: crate::tasks::TaskReadiness::Ready,
+        },
+    );
+    let buf = render_and_find(&mut list, 40, 10);
+    let column = |glyph: &str| (0..40).find(|&x| buf[(x, 2)].symbol() == glyph).unwrap();
+    assert!(column("↑") < column("7"));
+    assert_eq!(list.hover_hint_at(column("↑"), 2).unwrap().glyph, "↑1");
 }

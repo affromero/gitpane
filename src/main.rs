@@ -10,6 +10,7 @@ mod hash;
 mod repo_id;
 mod session;
 mod tasks;
+mod text_width;
 mod theme;
 mod tui;
 mod update;

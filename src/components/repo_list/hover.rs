@@ -19,8 +19,7 @@ use super::item::live_indicator;
 use super::layout::{
     AttentionCell, RowLayout, attention_cells, default_branch_lag_label, row_layout_with_nested,
 };
-use super::render::repo_attention_start;
-use super::{DisplayRow, NESTED_CONNECTOR, RepoList, middle_ellipsize};
+use super::{DisplayRow, NESTED_CONNECTOR, RepoList};
 
 /// Symbol explanation displayed in the status bar while hovering a glyph.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,7 +161,7 @@ impl RepoList {
         }
 
         // Packed status tail (mirrors `RepoList::render_repo_item` exactly).
-        let mut x = repo_attention_start(self.is_repo_nested(repo_idx), entry, layout);
+        let mut x = layout.attention_x();
         let mut segments: Vec<(String, HoverHint)> = Vec::new();
 
         if let Some(status) = entry.status.as_ref() {
@@ -381,42 +380,19 @@ impl RepoList {
             .map(|lag| format!("{} ", default_branch_lag_label(lag)))
             .collect();
 
-        let branch_budget = if control_text.is_some() || !base_lag_texts.is_empty() {
-            let prefix_total = usize::from(x);
-            let control_w = control_text
-                .as_ref()
-                .map_or(0, |text| Span::raw(text.as_str()).width() + 1);
-            let status_w = if base_lag_texts.is_empty() {
-                0
-            } else {
-                base_lag_texts
-                    .iter()
-                    .map(|text| Span::raw(text.as_str()).width())
-                    .sum::<usize>()
-                    + if wt.ahead > 0 {
-                        format!("\u{2191}{} ", wt.ahead).chars().count()
-                    } else {
-                        0
-                    }
-                    + if wt.behind > 0 {
-                        format!("\u{2193}{} ", wt.behind).chars().count()
-                    } else {
-                        0
-                    }
-            };
-            usize::from(width).saturating_sub(prefix_total + control_w + status_w + 1)
-        } else {
-            usize::MAX
-        };
-        let mut branch = middle_ellipsize(&wt.branch, branch_budget);
-        let mut chars = branch.chars().count();
-        while Span::raw(branch.as_str()).width() > branch_budget {
-            chars -= 1;
-            branch = middle_ellipsize(&wt.branch, chars);
-        }
-        let branch_w = Span::raw(branch.as_str()).width();
-        let padding = 12_usize.min(branch_budget).saturating_sub(branch_w) + 1;
-        x = x.saturating_add((branch_w + padding) as u16);
+        let branch = self.worktree_branch(
+            wt,
+            width,
+            usize::from(x),
+            control_text
+                .as_deref()
+                .map_or(0, |text| crate::text_width::width(text) + 1),
+            base_lag_texts
+                .iter()
+                .map(|text| crate::text_width::width(text))
+                .sum(),
+        );
+        x = x.saturating_add(crate::text_width::cells(&branch));
 
         let has_control = control_text.is_some();
         if let Some(text) = control_text {

@@ -430,12 +430,12 @@ impl ContextMenu {
             .rows
             .iter()
             .filter_map(|r| match r {
-                MenuRow::Item(i) => Some(i.label.chars().count()),
+                MenuRow::Item(i) => Some(crate::text_width::cells(&i.label)),
                 MenuRow::Separator => None,
             })
             .max()
-            .unwrap_or(0) as u16;
-        (longest + 4).max(MENU_WIDTH) // +2 border, +2 list padding
+            .unwrap_or(0);
+        longest.saturating_add(4).max(MENU_WIDTH) // +2 border, +2 list padding
     }
 
     fn menu_rect(&self, terminal_area: Rect) -> Rect {

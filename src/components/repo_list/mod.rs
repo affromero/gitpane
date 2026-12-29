@@ -23,6 +23,7 @@ mod render;
 mod tests;
 
 pub(crate) use details::Details;
+use hierarchy::ellipsize_to_width as middle_ellipsize;
 pub(crate) use hover::HoverHint;
 use layout::*;
 
@@ -244,35 +245,6 @@ fn display_path(path: &Path, roots: &[PathBuf]) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| path.to_string_lossy().to_string())
-}
-
-/// Collapse an over-long path to "head/…/tail", keeping the top-level group
-/// and the repo basename visible while hiding the middle of deep paths.
-/// Falls back to "…/tail" / "head/…" and finally a hard tail-truncation.
-fn middle_ellipsize(s: &str, max: usize) -> String {
-    if max == 0 {
-        return String::new();
-    }
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    // Split on both separators: a native Windows path uses backslashes and
-    // would otherwise land here as a single part, hard-truncating and
-    // cutting off the tail (the repo basename) instead of middle-ellipsizing.
-    let parts: Vec<&str> = s.split(['/', '\\']).collect();
-    let head = parts.first().copied().unwrap_or(s);
-    let tail = parts.last().copied().unwrap_or(s);
-    let head_tail = format!("{head}/…/{tail}");
-    if head_tail.chars().count() <= max {
-        return head_tail;
-    }
-    let tail_only = format!("…/{tail}");
-    if tail_only.chars().count() <= max {
-        return tail_only;
-    }
-    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-    out.push('…');
-    out
 }
 
 impl RepoList {

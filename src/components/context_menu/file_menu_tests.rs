@@ -96,6 +96,28 @@ fn pinned_submodule_row_offers_remove_instead_of_add() {
 }
 
 #[test]
+fn menu_fits_a_wide_label_near_the_right_edge() {
+    let mut menu = show(false, true, false, false);
+    menu.position = (75, 0);
+    menu.rows = vec![MenuRow::Item(MenuItem {
+        label: format!("{}X", "選項".repeat(9)),
+        action: MenuAction::Open,
+    })];
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 5)).unwrap();
+    terminal
+        .draw(|frame| menu.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    assert!(
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .any(|cell| cell.symbol() == "X")
+    );
+}
+
+#[test]
 fn single_live_session_uses_readable_label_and_dispatches_exact_handle() {
     use crate::session::backends::{AgentStatus, LivePane};
     use crate::session::env::Multiplexer;

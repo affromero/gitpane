@@ -324,6 +324,31 @@ mod search_tests {
     }
 
     #[test]
+    fn search_prompt_keeps_wide_query_and_caret_visible() {
+        let mut list = FileList::new(Arc::new(Theme::default()));
+        list.set_files(
+            vec![entry("中文文件.txt")],
+            "r",
+            RepoId(PathBuf::from("/r")),
+        );
+        for ch in "/中文文件".chars() {
+            list.handle_key_event(KeyCode::Char(ch).into()).unwrap();
+        }
+        for (width, last, caret) in [(40, 9, 11), (10, 5, 7), (9, 3, 5)] {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 6)).unwrap();
+            terminal.draw(|f| list.draw(f, f.area()).unwrap()).unwrap();
+            let buf = terminal.backend().buffer();
+            assert_eq!(buf[(last, 5)].symbol(), "件");
+            assert_eq!(buf[(caret, 5)].symbol(), "▏");
+        }
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(5, 6)).unwrap();
+        terminal.draw(|f| list.draw(f, f.area()).unwrap()).unwrap();
+        assert_eq!(terminal.backend().buffer()[(1, 5)].symbol(), "▏");
+    }
+
+    #[test]
     fn search_opens_match_without_navigation_and_handles_refresh() {
         let mut fl = FileList::new(Arc::new(Theme::default()));
         let repo = RepoId(PathBuf::from("/r"));
