@@ -221,7 +221,9 @@ impl UsageBoard {
     /// `repo` is the one removing it, which is the one that will release it:
     /// two listed repositories can show the same worktree.
     pub(crate) fn hold(&mut self, repo: &Path, path: &Path) {
-        self.cancel(path);
+        // A failed removal can still delete files. Discard the old size
+        // and measure again if a fresh status lists this worktree.
+        self.forget(path);
         self.holds
             .entry(path.to_path_buf())
             .or_default()
@@ -435,6 +437,22 @@ mod tests {
         shared.insert(PathBuf::from("other"), other);
         board.retain(&shared);
         assert_eq!(last(&board, "a"), Some(done(1)));
+    }
+
+    #[test]
+    fn a_failed_removal_invalidates_a_completed_measurement() {
+        let mut board = UsageBoard::default();
+        let path = Path::new("a");
+        measured(&mut board, "a");
+        board.hold(Path::new("repo"), path);
+        board.release(Path::new("repo"));
+        board.retain(&listed(&[("a", 1)]));
+        assert_eq!(last(&board, "a"), None);
+        assert!(board.wants(path, Some(1)));
+        board.request(candidate("a"), false);
+        let job = board.start(1).remove(0);
+        board.complete(job.generation, done(2), 11);
+        assert_eq!(last(&board, "a"), Some(done(2)));
     }
 
     #[test]

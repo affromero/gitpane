@@ -233,6 +233,13 @@ class UsageScheduler {
   hold(path) {
     const entry = this.entries.get(path);
     if (entry?.job) this.cancel(entry.job);
+    // Even a failed removal can delete some files. The next snapshot may
+    // show the same registration with a different size.
+    if (entry) {
+      entry.attempted = false;
+      entry.result = undefined;
+      entry.failure = undefined;
+    }
     const holds = this.holds.get(path) ?? new Set();
     const token = Symbol();
     holds.add(token);

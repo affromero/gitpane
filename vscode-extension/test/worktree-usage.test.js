@@ -259,17 +259,28 @@ test('switching off, a removal hold and dispose kill running workers and start n
 });
 
 test('a removal hold ends with a new measurement only if the worktree survived', async () => {
-  for (const removed of [false, true]) {
+  for (const [removed, completed] of [[false, false], [true, false], [false, true], [true, true]]) {
     const f = fixture();
     const one = row('one');
     f.scheduler.sync([one]);
     await settle();
+    if (completed) {
+      f.jobs[0].resolve(measurement());
+      await settle();
+      assert.equal(f.scheduler.view(one.path).result.value.working_bytes, 4096);
+    }
     const release = f.scheduler.hold(one.path);
     if (removed) f.gone.add(one.path);
     await release();
     f.scheduler.sync([one]);
     await settle();
     assert.equal(f.jobs.length, removed ? 1 : 2);
+    assert.equal(f.scheduler.view(one.path).result, undefined);
+    if (!removed) {
+      f.jobs[1].resolve(measurement(8192));
+      await settle();
+      assert.equal(f.scheduler.view(one.path).result.value.working_bytes, 8192);
+    }
     f.scheduler.dispose();
   }
 });

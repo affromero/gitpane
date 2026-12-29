@@ -189,7 +189,7 @@ time_zone = "local"
 created_tolerance_secs = 60
 
 [disk_usage]
-auto_measure = true        # false: only measure when asked (`Z`)
+auto_measure = true        # Set to false to measure only on request (`Z`).
 time_budget_ms = 300000    # a longer scan reports a partial result
 max_entries = 5000000      # likewise for very large trees
 max_concurrent = 1         # scans running at once

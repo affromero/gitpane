@@ -12,7 +12,7 @@ Each section resizes and collapses independently. Hide **Changes** to show chang
 
 The view follows VS Code's Git repository discovery across single- and multi-root workspaces, refreshes local status while visible, shows linked worktrees with task badges, and fetches remotes every 30 seconds on macOS and Linux (or on demand via **Gitpane: Fetch Workspace**).
 
-Linked worktree rows can also show their creation time and estimated disk usage. Both are off by default: switch them with **Gitpane: Worktree Details…**, and measure again with **Gitpane: Recalculate Worktree Disk Usage**. A size is not the space removing the worktree would free. See [Worktree creation time and disk usage](worktree-details.md).
+Use **Gitpane: Worktree Details…** to show creation dates or estimated sizes for linked worktrees. Both start hidden. Run **Gitpane: Recalculate Worktree Disk Usage** to refresh sizes. [Worktree creation time and disk usage](worktree-details.md) explains what the estimate covers and how shared storage affects it.
 
 ## Install
 
