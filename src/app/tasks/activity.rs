@@ -27,13 +27,13 @@ const MAX_TAIL_PROBES: usize = 4;
 const UNKNOWN_BLOCK_PROBE_COOLDOWN: Duration = Duration::from_secs(10);
 const MAX_UNKNOWN_BLOCK_ENTRIES: usize = 128;
 
-struct MatchScope {
-    path: PathBuf,
-    canonical: PathBuf,
-    label: Option<String>,
+pub(super) struct MatchScope {
+    pub(super) path: PathBuf,
+    pub(super) canonical: PathBuf,
+    pub(super) label: Option<String>,
     branch: Option<String>,
     bound_task_id: Option<String>,
-    is_worktree: bool,
+    pub(super) is_worktree: bool,
 }
 
 enum FocusedRepoMatch {
@@ -175,7 +175,7 @@ impl App {
         }
     }
 
-    fn selected_repo_activity_scopes(&self, repo_id: &RepoId) -> Vec<MatchScope> {
+    pub(super) fn selected_repo_activity_scopes(&self, repo_id: &RepoId) -> Vec<MatchScope> {
         let mut scopes = Vec::new();
         let Some(idx) = self.repo_list.resolve_index(repo_id) else {
             return scopes;
@@ -236,7 +236,9 @@ impl App {
             .is_some_and(|cmd| cmd.eq_ignore_ascii_case("gitpane"))
     }
 
-    fn matching_live_activities(&self) -> (Option<RepoId>, Vec<LiveActivity>, Option<String>) {
+    pub(super) fn matching_live_activities(
+        &self,
+    ) -> (Option<RepoId>, Vec<LiveActivity>, Option<String>) {
         if !self.config.ui.show_liveness {
             return (None, Vec::new(), None);
         }
@@ -293,6 +295,8 @@ impl App {
             ));
         }
 
+        activities.extend(self.t3_activities(&repo_id, &scopes));
+
         // Highest-urgency agent states first (Blocked > Error > Working > Done > Idle > plain).
         activities.sort_by(|a, b| {
             let pa = a.state.map_or(0, |s| s.priority());
@@ -306,7 +310,11 @@ impl App {
     /// Number of non-self live panes currently matching the selected repo (and
     /// its worktrees). Drives auto-show of the 5th pane alongside active tasks.
     pub(super) fn selected_live_activity_count(&self) -> usize {
-        self.matching_live_activities().1.len()
+        self.matching_live_activities()
+            .1
+            .iter()
+            .filter(|activity| activity.is_live())
+            .count()
     }
 
     /// Push live process/agent activities for the selected repo into the 5th
@@ -321,7 +329,7 @@ impl App {
         if let Some(fh) = focused_handle.as_ref() {
             handles.push(fh.clone());
         }
-        for act in &activities {
+        for act in activities.iter().filter(|act| act.can_focus) {
             if handles.len() >= MAX_TAIL_PROBES {
                 break;
             }

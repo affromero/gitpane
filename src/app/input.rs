@@ -327,10 +327,14 @@ impl App {
             }
             KeyCode::Char('G') => {
                 if self.focus == FocusPanel::Tasks
-                    && let Some(handle) = self.tasks.panel.selected_activity_handle()
+                    && let Some(activity) = self.tasks.panel.selected_activity()
                 {
-                    self.action_tx
-                        .send(Action::GotoSession(handle.to_owned()))?;
+                    let action = if activity.can_focus {
+                        Action::GotoSession(activity.handle.clone())
+                    } else {
+                        Action::Error(format!("open {} to see this", activity.app))
+                    };
+                    self.action_tx.send(action)?;
                 } else {
                     self.action_tx.send(Action::GotoSessionSelected)?;
                 }

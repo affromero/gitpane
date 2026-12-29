@@ -26,6 +26,108 @@ Press `Enter` on an activity card to open the full vertical ASCII progress diagr
 - **Real-time Rex events:** Inside Rex, Gitpane subscribes to `rex --autostart=false events -s <block-id> --json` on a background thread. Pane focus switches (`session_view_changed`) run a single `rex session inspect` (~50ms), interactive-shell `cd` transitions (`process_changed`) apply immediately, transient non-shell foreground commands (`git -C ../other status`) are held briefly so they do not bounce repos, and OSC 7501 status updates (`program_status_changed`) trigger throttled refreshes. Event updates reconcile with periodic `PollLocal` snapshots so stale polls cannot revert newer events, and the watcher pauses during `DeepSleep`.
 - **Viewport-only mouse scrolling:** Scrolling the mouse wheel inside the Activity list moves only the viewport without changing the selected card. Keyboard navigation (`j`/`k`), clicking a card, or a Rex focus change re-engages auto-scroll to keep the selected card visible.
 
+## T3 Code Threads
+
+Gitpane can show [T3 Code](https://github.com/pingdotgg/t3code) threads in
+terminal Activity with or without a multiplexer. Install the `t3` CLI, start
+T3 Code and enable the integration in `config.toml`.
+
+```toml
+[t3]
+enabled = true
+# Set this only when the T3 project folder is your main Git checkout.
+project_roots = ["~/Code/demo-web"]
+```
+
+Keep `show_liveness = true` under `[ui]` for T3 polling, row markers and
+Activity cards. The panel also needs `enabled = true` under `[tasks]`. Both
+settings default to true. Press `T` to open the panel if it is closed.
+
+Gitpane checks for threads when you select a repository, when you press
+`r` and every 30 seconds by default. Automatic refresh pauses while Gitpane
+is hidden or dozing.
+
+| T3 Code reports | Gitpane shows |
+|-----------------|---------------|
+| A question or approval waiting for you | `▲` blocked |
+| `running`, `preparing`, `starting`, `queued`, or `waiting` on background work | `◐` working |
+| `failed` | `✕` error |
+| `idle`, `completed`, `interrupted`, `cancelled`, `rolled_back` | `◉` idle with the last result on the card |
+| Any other status | Card tagged `unknown`, no row glyph |
+
+### Identifying a thread
+
+Each card shows the provider, state, branch, thread title and project ID.
+
+```text
+◐ T3 Code · codex [working] · feature/search
+  Thread: Improve search results · project #5e6f7a8b (name unknown)
+  Now:  running
+```
+
+- A rename appears at the next refresh. Threads with identical titles or
+  missing names show a short ID. For IDs with a shared project prefix,
+  Gitpane uses the thread-specific part.
+- Scroll right for more text. Press `Enter` to see the title (up to 200
+  characters), full IDs and folder. Press `y` to copy the title. A grouped
+  card lists the individual threads in its details.
+- The CLI provides a project ID. Gitpane shows `name unknown` for the project
+  because a folder can have a different name.
+- Gitpane omits settled threads, snoozed idle threads and stale copies of
+  threads moved to another machine.
+
+### Matching threads to checkouts
+
+For a thread in a linked worktree, Gitpane finds the Git checkout containing
+the folder T3 reports. Only the selected repository and its known worktrees
+can receive markers. If T3 lists a second repository in the same project,
+its threads stay off the current cards and rows.
+
+For a thread in the project folder, T3 omits the path. Gitpane groups these
+threads on a card and leaves rows unmarked until it can verify a folder.
+If you opened the main checkout as a T3 project, list its exact path in
+`project_roots`. Gitpane checks that T3 associates that folder with the
+project and its parent with a different project or none. If the project
+spans several repositories, a checkout inside it cannot pass this check.
+Those threads stay on the project card.
+
+Gitpane looks up at most eight new or changed thread locations per refresh
+by default. It prioritizes waiting approvals and rotates through outstanding
+lookups. Deleted folders, failed lookups and locations beyond this limit
+appear on an unknown-location card. Selecting a different repository cancels
+pending lookups and clears the previous markers. Gitpane keeps lookup results
+for up to eight repositories in memory.
+
+### Loading and errors
+
+The first answer can take several seconds. `Loading threads…` means the list
+is pending. A `loading` card shows counts while Gitpane checks locations.
+Later refreshes keep the previous answer visible. A successful query with
+no active threads leaves no T3 card. An `unknown` card explains a failed
+query and does not open the panel automatically.
+
+| Message | What to do |
+|---------|------------|
+| `t3 command not found. Set [t3] command` | Install the T3 command-line tool or set its full path |
+| `T3 Code is not running` | Start T3 Code |
+| `t3 did not answer in time` | Raise `timeout_secs` |
+| `t3 thread command failed` | Run `t3 thread list --project <repo> --json` to see the error |
+| `t3 listed more thread data than gitpane reads (1 MiB)` | The response is too large. T3 lists settled threads too. |
+| `t3 returned output gitpane does not understand` | The installed T3 version uses a different format |
+
+### Privacy and limits
+
+Gitpane runs `t3 thread list` and `t3 thread show --messages 0`. It requests
+metadata only. Thread titles can contain words from the first message.
+Gitpane keeps them in memory for display and excludes them from logs. The CLI
+handles authentication. An interrupted CLI request may leave a session until
+the server expires it.
+
+A T3 card has no terminal pane to focus with `G` or to show live output.
+This integration is available in the terminal. See
+[configuration](configuration.md) for the command path, polling period,
+timeout and lookup limit.
+
 ## Agent Status Indicators and Attention Jump
 
 Multiplexers that expose structured OSC 7501 status (Rex and Orca) upgrade the generic `◉` live marker to a priority-ordered semantic glyph:

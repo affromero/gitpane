@@ -467,6 +467,24 @@ fn test_session_config_defaults_and_override() {
 }
 
 #[test]
+fn test_t3_is_opt_in_and_expands_project_roots() {
+    let defaults: Config = toml::from_str("").unwrap();
+    assert!(!defaults.t3.enabled);
+    assert_eq!(defaults.t3.command, "t3");
+    assert!(defaults.t3.project_roots.is_empty());
+
+    let mut config: Config =
+        toml::from_str("[t3]\nenabled = true\nproject_roots = [\"~/Code/app\"]\n").unwrap();
+    config.expand_tildes();
+    assert!(config.t3.enabled);
+    assert_eq!(config.t3.poll_secs, defaults.t3.poll_secs);
+    assert_eq!(
+        config.t3.project_roots,
+        [home_dir().unwrap().join("Code/app")]
+    );
+}
+
+#[test]
 fn test_worktree_dir_tilde_expanded() {
     if let Some(home) = home_dir() {
         let mut config = Config::default();

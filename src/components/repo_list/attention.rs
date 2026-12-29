@@ -47,7 +47,8 @@ impl<'a> AttentionWalker<'a> {
     }
 
     fn needs_attention(&self, path: &Path) -> bool {
-        crate::session::liveness::live_summary(path, &self.list.live_panes)
+        self.list
+            .live_summary_at(path)
             .is_some_and(|summary| summary.needs_attention())
     }
 

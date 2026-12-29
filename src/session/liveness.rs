@@ -155,21 +155,35 @@ pub(crate) fn bounded_output_with_timeout(
     command: &mut std::process::Command,
     timeout: std::time::Duration,
 ) -> std::io::Result<std::process::Output> {
+    cancellable_probe(command, timeout, &WORKER_CANCELLED)
+}
+
+#[cfg(unix)]
+pub(crate) fn cancellable_probe(
+    command: &mut std::process::Command,
+    timeout: std::time::Duration,
+    cancelled: &AtomicBool,
+) -> std::io::Result<std::process::Output> {
     use std::process::Stdio;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if worker_cancelled() {
+    if worker_cancelled() || cancelled.load(Ordering::Relaxed) {
         return Err(cancellation_error());
     }
     ensure_child_reaping_enabled()?;
     let mut child = crate::git::process::spawn_killable(command)?;
     let pid = child.id() as i32;
-    let result = capture_session_output(&mut child, timeout);
+    let result = capture_session_output(&mut child, timeout, cancelled);
     crate::git::process::unregister_killable_pid(pid);
     result
 }
+
+#[cfg(windows)]
+pub(crate) use super::windows_job::cancellable_probe;
+
+pub(super) const MAX_OUTPUT: usize = 1024 * 1024;
 
 /// Run a best-effort TUI multiplexer probe with a process-group timeout on Unix.
 pub(crate) fn probe_output(
@@ -206,9 +220,9 @@ fn ensure_child_reaping_enabled() -> std::io::Result<()> {
 fn capture_session_output(
     child: &mut std::process::Child,
     timeout: std::time::Duration,
+    cancelled: &AtomicBool,
 ) -> std::io::Result<std::process::Output> {
     use std::os::fd::AsRawFd;
-    const MAX_OUTPUT: usize = 1024 * 1024;
     let deadline = std::time::Instant::now() + timeout;
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
@@ -217,7 +231,7 @@ fn capture_session_output(
     let mut exited = false;
     let mut drain_deadline = None;
     loop {
-        if worker_cancelled() {
+        if worker_cancelled() || cancelled.load(Ordering::Relaxed) {
             cleanup_session_child(child);
             return Err(cancellation_error());
         }

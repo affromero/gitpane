@@ -88,6 +88,14 @@ provider = "auto"             # "auto" | "beads" | "markdown" | "github" | "cust
                               # "cmux", "zellij", "wezterm", "kitty", or "none"
 # emit_osc7501 = true         # Emit OSC 7501 status for git ops and unfocused errors
 
+[t3]
+enabled = false               # Show T3 Code threads for the selected repo (runs the `t3` command)
+command = "t3"                # Command name or full path
+poll_secs = 30                # Refresh interval (minimum 10)
+timeout_secs = 20             # Limit per t3 call, 1 to 120 seconds
+max_lookups = 8               # New or changed threads to locate per refresh, 1 to 64
+project_roots = []            # Main checkouts opened directly as T3 projects
+
 [open]
 # Command run by `o` on the selected repo or worktree (`{path}` expands to its directory).
 # Unset: opens a new split in the active multiplexer.

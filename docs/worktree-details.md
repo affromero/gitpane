@@ -17,7 +17,9 @@ Gitpane saves the two switches as `[ui] show_worktree_created` and
 `show_worktree_size`. If saving fails, the previous view stays in place.
 
 Press `i` to check the age, local changes, commits ahead or behind, submodule
-warnings, linked task and active sessions when available. A blank status line
+warnings, linked task and active sessions when available. The popup lists
+[T3 Code threads](activity-and-tasks.md#t3-code-threads) separately from
+terminal sessions. A blank status line
 does not guarantee that a worktree is safe to remove. Review the checkout
 before deleting it.
 

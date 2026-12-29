@@ -113,7 +113,7 @@ impl Component for RepoList {
                         let layout = row_layout_with_nested(
                             &self.repos,
                             &self.is_nested,
-                            &self.live_panes,
+                            |path| self.is_live_at(path),
                             inner_width,
                             &self.submodule_counts,
                         );
@@ -354,7 +354,7 @@ impl Component for RepoList {
         let layout = row_layout_with_nested(
             &self.repos,
             &self.is_nested,
-            &self.live_panes,
+            |path| self.is_live_at(path),
             inner_width,
             &self.submodule_counts,
         );

@@ -308,6 +308,14 @@ impl RepoList {
         if let Some(summary) = crate::session::liveness::live_summary(&wt.path, &self.live_panes) {
             lines.push(format!("Active sessions: {}", summary.count));
         }
+        let threads = self
+            .t3_panes
+            .iter()
+            .filter(|thread| thread.is_at(&wt.path))
+            .count();
+        if threads > 0 {
+            lines.push(format!("T3 Code threads: {threads}"));
+        }
         lines
     }
 

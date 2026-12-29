@@ -43,7 +43,7 @@ impl RepoList {
             spans.push(Span::raw("  "));
         }
 
-        let live = crate::session::liveness::live_summary(&entry.path, &self.live_panes);
+        let live = self.live_summary_at(&entry.path);
 
         // Name column: packed left, ellipsized to the shared width. `x`
         // tracks the current column so the aligned columns can fill up to

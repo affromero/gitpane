@@ -7,7 +7,7 @@ use ratatui::{
 };
 
 use crate::session::activity::{
-    LiveActivity, format_ascii_progress, format_vertical_ascii_diagram,
+    LiveActivity, ThreadLabel, format_ascii_progress, format_vertical_ascii_diagram,
 };
 use crate::session::backends::AgentState;
 use crate::theme::Theme;
@@ -37,6 +37,15 @@ fn state_glyph_and_color(state: Option<AgentState>, theme: &Theme) -> (&'static 
         Some(AgentState::Done) => ("\u{2713}", r.agent_done),       // ✓
         Some(AgentState::Idle) | None => ("\u{25c9}", r.live),      // ◉
     }
+}
+
+/// The thread's name shortened to `max_width` terminal columns. The id that
+/// tells same-named threads apart is kept.
+fn thread_name(thread: &ThreadLabel, max_width: usize) -> String {
+    let id = thread.id_tag();
+    let room = max_width.saturating_sub(crate::text_width::width(&id));
+    let name = crate::text_width::truncate(thread.name(), room);
+    format!("{name}{id}")
 }
 
 /// Render one live process/agent card (header, Goal, 1-2 Now lines, and
@@ -81,6 +90,26 @@ pub(super) fn render_activity_rows(
         owner,
         is_header: true,
     });
+
+    if let Some(thread) = &activity.thread {
+        const PREFIX: &str = "  Thread: ";
+        let name = thread_name(
+            thread,
+            max_width.saturating_sub(crate::text_width::width(PREFIX)),
+        );
+        rows.push(RenderedRow {
+            line: Line::from(vec![
+                Span::styled(PREFIX, Style::default().fg(r.branch)),
+                Span::styled(name, Style::default().fg(f.regular_path)),
+                Span::styled(
+                    format!(" \u{00b7} {}", thread.short_project()),
+                    Style::default().fg(g.time),
+                ),
+            ]),
+            owner,
+            is_header: false,
+        });
+    }
 
     if let Some(goal) = activity.goal.as_deref() {
         rows.push(RenderedRow {
@@ -142,6 +171,14 @@ pub(super) fn format_activity_detail(activity: &LiveActivity) -> (String, Vec<De
         kinds.push(kind);
     };
 
+    if let Some(thread) = &activity.thread {
+        push(
+            &format!("{}{}", thread.name(), thread.id_tag()),
+            DetailLineKind::Title,
+        );
+        has_lines = true;
+    }
+
     if let Some(goal) = activity.goal.as_deref() {
         push(&format!("Goal: {goal}"), DetailLineKind::Body);
         has_lines = true;
@@ -170,10 +207,12 @@ pub(super) fn format_activity_detail(activity: &LiveActivity) -> (String, Vec<De
         if has_lines {
             push("", DetailLineKind::Body);
         }
-        push(
-            "\u{2500}\u{2500} Live output \u{2500}\u{2500}",
-            DetailLineKind::SectionHeader,
-        );
+        let heading = if activity.can_focus {
+            "\u{2500}\u{2500} Live output \u{2500}\u{2500}"
+        } else {
+            "\u{2500}\u{2500} Reported status \u{2500}\u{2500}"
+        };
+        push(heading, DetailLineKind::SectionHeader);
         for line in output_lines {
             push(line, DetailLineKind::Body);
         }
@@ -194,12 +233,20 @@ pub(super) fn format_activity_detail(activity: &LiveActivity) -> (String, Vec<De
         ),
         DetailLineKind::Meta,
     );
+    if let Some(thread) = &activity.thread {
+        push(&thread.full_project(), DetailLineKind::Meta);
+        push(&format!("thread: {}", thread.id), DetailLineKind::Meta);
+    }
     push(
         &format!("cwd: {}", activity.cwd.display()),
         DetailLineKind::Meta,
     );
     push(
-        "Press G to jump to this pane \u{00b7} Esc to close",
+        if activity.can_focus {
+            "Press G to jump to this pane \u{00b7} Esc to close"
+        } else {
+            "Esc to close"
+        },
         DetailLineKind::CommentHeader,
     );
 

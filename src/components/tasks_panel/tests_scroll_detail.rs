@@ -196,6 +196,7 @@ fn split_mode_scrolls_activity_and_tasks_horizontally_independently() {
             handle: "block:a1".into(),
             location: "feat/long-branch-name".into(),
             app: "codex".into(),
+            thread: None,
             state: Some(AgentState::Working),
             state_tag: "working".into(),
             goal: Some("Very long activity goal extending past narrow viewport".into()),
@@ -203,6 +204,7 @@ fn split_mode_scrolls_activity_and_tasks_horizontally_independently() {
             steps: vec![],
             recent_tail: vec![],
             cwd: PathBuf::from("/repo"),
+            can_focus: true,
         }],
         Some("block:a1"),
     );

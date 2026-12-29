@@ -213,6 +213,7 @@ fn renders_live_activity_with_goal_now_lines_ascii_progress_and_detail() {
             handle: "block:agent-1".into(),
             location: "feat/five-pane".into(),
             app: "antigravity".into(),
+            thread: None,
             state: Some(AgentState::Working),
             state_tag: "working 60%".into(),
             goal: Some("gp-3aq: 5-pane live activity".into()),
@@ -239,6 +240,7 @@ fn renders_live_activity_with_goal_now_lines_ascii_progress_and_detail() {
                 "Running 1200 unit tests".into(),
             ],
             cwd: PathBuf::from("/repo"),
+            can_focus: true,
         }],
         None,
     );
@@ -328,6 +330,7 @@ fn focused_pane_auto_selects_activity_updates_open_detail_and_dims_others() {
         handle: handle.into(),
         location: "main".into(),
         app: "antigravity".into(),
+        thread: None,
         state: Some(state),
         state_tag: tag.into(),
         goal: Some(goal.into()),
@@ -335,6 +338,7 @@ fn focused_pane_auto_selects_activity_updates_open_detail_and_dims_others() {
         steps: vec![],
         recent_tail: vec![format!("Tail for {handle}")],
         cwd: PathBuf::from("/repo"),
+        can_focus: true,
     };
     let activities = vec![
         make_act("block:a1", "Alpha task", AgentState::Working, "working"),
@@ -408,6 +412,7 @@ fn mouse_wheel_scrolls_activity_viewport_without_moving_selection() {
         handle: handle.into(),
         location: "main".into(),
         app: "antigravity".into(),
+        thread: None,
         state: Some(AgentState::Working),
         state_tag: "working".into(),
         goal: Some(goal.into()),
@@ -415,6 +420,7 @@ fn mouse_wheel_scrolls_activity_viewport_without_moving_selection() {
         steps: vec![],
         recent_tail: vec![],
         cwd: PathBuf::from("/repo"),
+        can_focus: true,
     };
     let activities = vec![
         make_act("block:a1", "Alpha task"),
@@ -585,6 +591,7 @@ fn activity_cards_render_delimiters_between_cards_only_and_ignore_divider_clicks
         handle: handle.into(),
         location: "main".into(),
         app: "codex".into(),
+        thread: None,
         state: Some(AgentState::Working),
         state_tag: "working".into(),
         goal: Some(goal.into()),
@@ -592,6 +599,7 @@ fn activity_cards_render_delimiters_between_cards_only_and_ignore_divider_clicks
         steps: vec![],
         recent_tail: vec![],
         cwd: PathBuf::from("/repo"),
+        can_focus: true,
     };
 
     let mut panel = TasksPanel::new(Arc::new(Theme::default()));
@@ -662,6 +670,7 @@ fn activity_and_tasks_split_vertically_with_independent_scroll_click_and_selecti
         handle: handle.into(),
         location: "main".into(),
         app: "codex".into(),
+        thread: None,
         state: Some(AgentState::Working),
         state_tag: "working".into(),
         goal: Some(goal.into()),
@@ -669,6 +678,7 @@ fn activity_and_tasks_split_vertically_with_independent_scroll_click_and_selecti
         steps: vec![],
         recent_tail: vec![],
         cwd: PathBuf::from("/repo"),
+        can_focus: true,
     };
     let activities = vec![
         make_act("block:a1", "Alpha work"),
