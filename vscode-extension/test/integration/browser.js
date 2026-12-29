@@ -1157,13 +1157,13 @@ const scenario = String.raw`
         check('detail line shows the date and size at ' + width, line.children[0].textContent.startsWith('created ') &&
           line.children[1].textContent === 'disk 1.8 GiB');
         check('detail tooltip explains the estimate at ' + width,
-          line.children[1].title.includes('not the space removing the worktree would free'));
+          line.children[1].title.includes('may free less space than shown'));
       }
     }
     check('detail values are part of the accessible label', items().filter(item =>
       item.getAttribute('aria-label').includes('disk 1.8 GiB') && item.getAttribute('aria-label').includes('created ')).length === 2);
     check('detail explanations are described without a pointer', items().filter(item =>
-      item.getAttribute('aria-description')?.includes('not the space removing the worktree would free')).length === 2);
+      item.getAttribute('aria-description')?.includes('may free less space than shown')).length === 2);
     // Once per time the switch comes on: the plain snapshots above turned it off.
     check('listed worktree rows are reported', reports().length === 2 && reports().every(report =>
       JSON.stringify(report.ids) === JSON.stringify(['detail-inside', 'detail-outside'])));

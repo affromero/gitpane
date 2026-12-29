@@ -72,8 +72,9 @@ show_worktree_size = false
 # changes; `s` still cycles the order.
 sort = "alphabetical"
 
-# Interface language: "en" (default), "zh-TW", or "auto" to follow LC_ALL,
-# LC_MESSAGES, or LANG. `L` switches it in the app; --lang overrides one run.
+# Choose "en" (default), "zh-TW", or "auto". The first nonempty variable
+# among LC_ALL, LC_MESSAGES and LANG sets the language for "auto".
+# Press `L` to save a choice or use --lang for one run.
 language = "en"
 
 [graph]
@@ -148,14 +149,15 @@ provider = "auto"
 
 [t3]
 # Show T3 Code threads for the selected repository in Activity and on its rows.
-# Off by default because every refresh runs the `t3` command several times.
+# Each refresh runs `t3 thread list`. New or changed threads may also need
+# a `t3 thread show --messages 0` lookup.
 # enabled = true
 # command = "t3"          # command name or full path
 # poll_secs = 30          # refresh interval, minimum 10
 # timeout_secs = 20       # limit per t3 call, 1 to 120 seconds
 # max_lookups = 8         # new or changed threads to locate per refresh, 1 to 64
-# T3 does not report where a project folder is. List yours here so threads that
-# run directly in it, not in a worktree, can be matched to the repository.
+# If the T3 project folder is your main checkout, list that path here to
+# match threads that run directly in the project folder.
 # project_roots = ["~/Code/demo-web"]
 
 [open]
@@ -195,8 +197,8 @@ provider = "auto"
 # Automatically run [open] after creating a new worktree (default: false).
 # You can also trigger this once from the context menu ("New worktree & open…").
 # open_on_create = false
-# How creation dates are written (strftime), and in which time zone: "local"
-# follows the system, or name an IANA zone such as "Asia/Taipei".
+# Format creation dates with strftime. Set time_zone to "local" to follow
+# the system or use an IANA zone such as "Asia/Taipei".
 date_format = "%Y-%m-%d %H:%M"
 date_format_short = "%y-%m-%d %H:%M"
 time_zone = "local"

@@ -62,7 +62,7 @@ update_position = "top-right" # "top-right" or "top-left"
 expand_worktrees = true       # Show linked worktrees on startup (`w` toggles)
 sort = "alphabetical"         # "alphabetical", "reverse", or "dirty" (`s` cycles)
 show_liveness = true          # Show live multiplexer/agent indicators and Activity auto-follow
-language = "en"               # "en", "zh-TW", or "auto" (terminal locale); `L` switches
+language = "en"               # Press `L` to choose "en", "zh-TW", or "auto" (terminal locale)
 show_worktree_created = false # Creation date under worktree rows (`D` toggles)
 show_worktree_size = false    # Disk size under worktree rows (`z` toggles)
 
@@ -95,7 +95,7 @@ command = "t3"                # Command name or full path
 poll_secs = 30                # Refresh interval (minimum 10)
 timeout_secs = 20             # Limit per t3 call, 1 to 120 seconds
 max_lookups = 8               # New or changed threads to locate per refresh, 1 to 64
-project_roots = []            # T3 project folders, for threads that run outside a worktree
+project_roots = []            # Main checkouts opened directly as T3 projects
 
 [open]
 # Command run by `o` on the selected repo or worktree (`{path}` expands to its directory).

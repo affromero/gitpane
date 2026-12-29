@@ -89,6 +89,7 @@ fn attach_hint_needs_a_multiplexer_pane() {
     }]);
     let hint = hint_for(&mut list, "solo-repo", "\u{25d0}").expect("repo is marked");
     assert!(hint.contains("G attaches the terminal pane"), "{hint}");
+    assert!(hint.contains("Open T3 Code"), "{hint}");
 
     list.set_t3_panes(Vec::new());
     let hint = hint_for(&mut list, "solo-repo", "\u{25c9}").expect("repo is marked");

@@ -424,7 +424,7 @@ right_of_current = "Right of current pane"
 below_current = "Below current pane"
 
 [repos]
-live_attach_mixed = "{subject} (G attaches the terminal pane, not T3 Code)"
+live_attach_mixed = "{subject} (G attaches the terminal pane. Open T3 Code for threads.)"
 submodule_uninitialized = "Submodule {path} is not initialized"
 root_missing = "root does not exist: {names}"
 title = "Repositories"

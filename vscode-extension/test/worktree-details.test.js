@@ -269,6 +269,7 @@ test('worktree commands and fresh webviews follow the language without translati
   assert.equal(size.text, '磁碟 1.8 GiB（部分）');
   assert.match(size.title, /測量不完整：3 項無法讀取，已達時間上限/);
   assert.match(size.title, /包含另一個工作目錄 \/demo\/feature/);
+  assert.match(size.title, /實際釋出的空間可能少於估計用量/);
 });
 
 test('sizes use the binary units of the terminal interface', () => {
@@ -307,8 +308,8 @@ test('disk wording never shows a failure as a size', () => {
   const disk = value => describe({ disk: value }, options)[0];
   const measured = disk({ state: 'measured', value: measurement() });
   assert.equal(measured.text, 'disk 1.8 GiB');
-  for (const expected of [/Plus 2\.0 KiB private Git data/, /not the space removing the worktree would free/,
-    /clones, hard links, snapshots and shared Git data/, /Not counted: shared Git data, link targets/,
+  for (const expected of [/Plus 2\.0 KiB private Git data/, /may free less space than shown/,
+    /file clones, hard links and snapshots/, /Not counted: shared Git data, link targets/,
     /Measured 2 days ago, 15 Nov 2023/]) {
     assert.match(measured.title, expected);
   }

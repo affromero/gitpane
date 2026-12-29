@@ -36,14 +36,21 @@ Git data, paths and user text retain their original values.
 
 ## Adding a language
 
-1. Copy `src/i18n/locales/en.toml` to `<tag>.toml`, translate the values and
-   add the tag, display name and aliases to `LOCALES` in `src/i18n/mod.rs`.
+1. Copy `src/i18n/locales/en.toml` to `<tag>.toml` in the same directory.
+   Translate the values and add the tag, display name and aliases to
+   `LOCALES` in `src/i18n/mod.rs`.
 2. In `vscode-extension/src/i18n/locales/`, copy `en.json` to `<tag>.json`
-   and `views/en.json` to `views/<tag>.json`. Register the tag in the
-   `gitpane.language` setting in `package.json` and in `ALIASES`
-   in `src/i18n/index.js`. Use an empty list for a tag without aliases.
-3. Translate `vscode-extension/package.nls.json` into a file with a lowercase
-   locale name such as `package.nls.zh-tw.json` for VS Code menus.
+   and `views/en.json` to `views/<tag>.json`. Translate both files.
+3. Add the tag and aliases to `ALIASES` in `vscode-extension/src/i18n/index.js`.
+   Both interfaces match a tag exactly. Use lowercase aliases for regional
+   variants. For example, adding `fr` as an alias in both places lets
+   `auto` select French for `fr-FR` and `fr-CA`.
+4. In `vscode-extension/package.json`, add the same choice to `enum`,
+   `enumItemLabels` and `enumDescriptions` under `gitpane.language`.
+   Keep the entries in the same order. Add the description key
+   `setting.language.<tag>` to each `package.nls*.json` file.
+5. Translate `vscode-extension/package.nls.json` for VS Code menus. Use a
+   lowercase locale in the filename, such as `package.nls.zh-tw.json`.
 
 Keep `{placeholder}` names unchanged. You can reorder them. Languages with
 a singular form use `.one` and `.other`. Other languages use only `.other`.
