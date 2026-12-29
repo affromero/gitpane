@@ -320,36 +320,55 @@ fn clipped_submodule_disclosure_does_not_turn_the_name_into_a_toggle() {
     list.repos[2].gitlink = true;
     list.repos[1].status = Some(empty_status("feature/long-branch"));
     list.rebuild_display_rows();
-    let (width, column) = (8..40)
-        .find_map(|width| {
-            let mut terminal = Terminal::new(TestBackend::new(width, 8)).unwrap();
-            terminal
-                .draw(|frame| list.draw(frame, frame.area()).unwrap())
-                .unwrap();
-            let layout = row_layout(
-                &list.repos,
-                &[],
-                width - 2,
-                &hierarchy::child_counts(&list.repos),
-            );
-            let column = 1 + layout.attention_x();
-            (column < width - 1 && terminal.backend().buffer()[(column, 2)].symbol() != "▾")
-                .then_some((width, column))
-        })
-        .expect("a clipped nested row must expose the old hit-test position");
-    assert!(column < width - 1);
-    let click = MouseEvent {
+    let mut narrow = Terminal::new(TestBackend::new(8, 8)).unwrap();
+    narrow
+        .draw(|frame| list.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    assert!((1..7).all(|x| narrow.backend().buffer()[(x, 2)].symbol() != "▾"));
+    list.handle_mouse_event(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column,
+        column: 6,
         row: 2,
         modifiers: KeyModifiers::NONE,
-    };
-    list.handle_mouse_event(click).unwrap();
+    })
+    .unwrap();
     assert!(
         text_rows(&mut list)
             .iter()
             .any(|row| row.contains("└ grandchild"))
     );
+    let mut terminal = Terminal::new(TestBackend::new(24, 8)).unwrap();
+    terminal
+        .draw(|frame| list.draw(frame, frame.area()).unwrap())
+        .unwrap();
+    let symbol_column = |symbol: &str| {
+        (1..23)
+            .find(|&x| terminal.backend().buffer()[(x, 2)].symbol() == symbol)
+            .unwrap_or_else(|| panic!("missing {symbol} in {:?}", terminal.backend().buffer()))
+    };
+    let name = symbol_column("界");
+    let clipped = symbol_column("…");
+    let arrow = symbol_column("▾");
+    assert!(name < clipped && clipped < arrow);
+    for (column, expanded) in [(name, true), (clipped, true), (arrow, false)] {
+        terminal
+            .draw(|frame| list.draw(frame, frame.area()).unwrap())
+            .unwrap();
+        list.handle_mouse_event(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        })
+        .unwrap();
+        assert_eq!(
+            text_rows(&mut list)
+                .iter()
+                .any(|row| row.contains("└ grandchild")),
+            expanded,
+            "column {column}"
+        );
+    }
 }
 
 #[test]

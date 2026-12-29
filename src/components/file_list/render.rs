@@ -93,7 +93,7 @@ impl FileList {
                 .unwrap_or(common);
             let pair = format!("{} → {}", &old[..length], &new[..length]);
             let detail = format!(" Recorded commit: {pair} ");
-            let label = if detail.chars().count() + 2 <= usize::from(area.width) {
+            let label = if crate::text_width::width(&detail) + 2 <= usize::from(area.width) {
                 detail
             } else {
                 pair
@@ -229,10 +229,9 @@ impl FileList {
         self.right_arrow = None;
 
         let search_input = (recorded.is_none() && (self.searching || self.filter.is_active()))
-            .then(|| format!(" /{}▏ ", self.filter.query()));
+            .then(|| crate::text_width::search_prompt(self.filter.query(), inner.width));
         if let Some(ref input) = search_input {
-            bottom_left_width =
-                u16::try_from(Line::from(input.as_str()).width()).unwrap_or(u16::MAX);
+            bottom_left_width = crate::text_width::cells(input);
         }
 
         if max_h_scroll > 0 && area.height >= 2 {
@@ -323,7 +322,7 @@ impl FileList {
             let over = Rect::new(
                 area.x + 1,
                 area.y + area.height.saturating_sub(1),
-                (area.width.saturating_sub(2)).min(input.chars().count() as u16),
+                inner.width.min(bottom_left_width),
                 1,
             );
             frame.render_widget(

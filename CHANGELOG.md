@@ -2,6 +2,11 @@
 
 All notable changes to gitpane are documented here.
 
+## [Unreleased]
+
+### Fixed
+- Keep wide search text and the cursor visible in Changes. Align menu labels, branch filters, repository columns and mouse targets with the cells they occupy. Preserve whole graphemes when shortening names.
+
 ## [0.24.0] - 2026-12-21
 
 ### Added
