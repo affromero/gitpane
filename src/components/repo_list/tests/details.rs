@@ -76,7 +76,7 @@ fn switches_add_and_remove_lines_under_worktree_rows() {
     let recorded = line_of(&dated, "created 2001-09-09 01:46");
     assert_eq!(recorded, line_of(&plain, "recorded") + 1);
     assert_eq!(line_of(&dated, "created unknown"), recorded + 2);
-    assert!(!dated.iter().any(|line| line.contains("disk")));
+    assert!(!dated.iter().any(|line| line.contains("not measured")));
 
     list.details = details(true, true);
     let both = screen(&mut list, 80, 16);
@@ -184,8 +184,13 @@ fn worktree_rows_and_open_details_follow_language_changes() {
     }
     list.details.popup = None;
     let rows = screen(&mut list, 76, 11).join("\n");
+    let size = if cfg!(unix) {
+        "磁碟 尚未測量"
+    } else {
+        "檔案 尚未測量"
+    };
     assert!(
-        rows.contains("建立時間不明") && rows.contains("磁碟 尚未測量"),
+        rows.contains("建立時間不明") && rows.contains(size),
         "{rows}"
     );
 }
