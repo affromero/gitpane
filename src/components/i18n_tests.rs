@@ -174,7 +174,7 @@ fn panels_render_traditional_chinese_without_breaking_borders() {
     let mut tasks = TasksPanel::new(theme());
     tasks.set_data("beads", Vec::new(), "示範", "active");
     check(
-        &["任務（beads · 未關閉", "沒有符合的任務"],
+        &["任務（beads · 未關閉 · 就緒 0/進行中 0", "沒有符合的任務"],
         |f| tasks.draw(f, f.area()).unwrap(),
     );
 }

@@ -186,7 +186,13 @@ async fn language_switch_relabels_cached_threads_without_changing_titles_or_path
     let translated = crate::components::test_screen(100, 12, |frame| {
         s.app.tasks.panel.draw(frame, frame.area()).unwrap();
     });
-    for phrase in ["[受阻]", "feature", "對話串：name of demo", "等待你輸入"] {
+    for phrase in [
+        "活動（1 項",
+        "[受阻]",
+        "feature",
+        "對話串：name of demo",
+        "等待你輸入",
+    ] {
         assert!(translated.contains(phrase), "{translated}");
     }
     assert!(!translated.contains("waiting for your input"));
