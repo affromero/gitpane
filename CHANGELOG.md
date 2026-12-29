@@ -4,13 +4,21 @@ All notable changes to gitpane are documented here.
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-29
+
 ### Added
-- Choose Traditional Chinese (`zh-TW`) or follow the system language in the terminal and VS Code. English remains the default. See [interface languages](docs/translations.md).
-- Show [T3 Code threads](docs/activity-and-tasks.md#t3-code-threads) in terminal Activity and mark confirmed checkouts. Set `[t3] enabled = true` to turn it on.
-- Show [worktree age and disk usage](docs/worktree-details.md) in the terminal and VS Code. Both are off by default. Press `i` in the terminal to review a worktree's local changes, linked task and active sessions.
+- See [worktree creation dates and disk usage](https://github.com/affromero/gitpane/blob/v0.25.0/docs/worktree-details.md) in the terminal and VS Code. Both columns start hidden. In the terminal, press `D` for dates, `z` for sizes and `i` to inspect a worktree. In VS Code, run `Gitpane: Worktree Details…`. ([#409](https://github.com/affromero/gitpane/pull/409), closes [#405](https://github.com/affromero/gitpane/issues/405))
+- Follow [T3 Code threads](https://github.com/affromero/gitpane/blob/v0.25.0/docs/activity-and-tasks.md#t3-code-threads) in terminal Activity and see which ones need input. To turn this on, set `enabled = true` under `[t3]` in `config.toml`. ([#410](https://github.com/affromero/gitpane/pull/410), closes [#406](https://github.com/affromero/gitpane/issues/406))
+- Choose [Traditional Chinese](https://github.com/affromero/gitpane/blob/v0.25.0/docs/translations.md) (`zh-TW`) or use `auto` to follow your system language. Press `L` in the terminal or set `gitpane.language` in VS Code. English remains the default. ([#411](https://github.com/affromero/gitpane/pull/411), closes [#407](https://github.com/affromero/gitpane/issues/407))
 
 ### Fixed
-- Keep wide search text and the cursor visible in Changes. Align menu labels, branch filters, repository columns and mouse targets with the cells they occupy. Preserve whole graphemes when shortening names.
+- Keep wide characters and the cursor visible when searching in Changes. Menu labels, branch filters and repository controls now line up with their mouse targets. Shortening a name keeps accented characters and joined emoji intact. ([#408](https://github.com/affromero/gitpane/pull/408), closes [#404](https://github.com/affromero/gitpane/issues/404))
+
+### Maintenance
+- Update Rust dependencies and GitHub Actions. ([#401](https://github.com/affromero/gitpane/pull/401), [#402](https://github.com/affromero/gitpane/pull/402))
+- Move worktree tests to the end of their module to fix a Clippy failure. ([#403](https://github.com/affromero/gitpane/pull/403))
+
+Thanks to [@kevintw-arch](https://github.com/kevintw-arch) for prototyping worktree details, T3 Code activity, Traditional Chinese support and Unicode width fixes in [wethink-weforge-labs/gitpane](https://github.com/wethink-weforge-labs/gitpane).
 
 ## [0.24.0] - 2026-12-21
 
