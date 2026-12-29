@@ -13,7 +13,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
 };
 
 use windows_sys::Win32::System::JobObjects::{
@@ -90,7 +90,9 @@ fn resume(child: &Child) -> io::Result<()> {
     // SAFETY: the snapshot is alive and entry has its size set for each call.
     let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) };
     while more != 0 {
-        if entry.th32OwnerProcessID == child.id() {
+        // Tool Help can return a shorter entry than the structure we passed.
+        let owner_end = std::mem::offset_of!(THREADENTRY32, th32OwnerProcessID) + size_of::<u32>();
+        if entry.dwSize as usize >= owner_end && entry.th32OwnerProcessID == child.id() {
             // SAFETY: request only resume access to our suspended child.
             let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
             if thread.is_null() {
@@ -204,7 +206,7 @@ pub(crate) fn cancellable_probe(
     }
     let job = Job::new()?;
     let mut child = command
-        .creation_flags(CREATE_SUSPENDED)
+        .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

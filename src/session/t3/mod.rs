@@ -27,6 +27,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use crate::repo_id::boundary_path;
 use crate::session::backends::{AgentState, AgentStatus, LivePane, types::clean_single_line};
 use crate::session::liveness;
 
@@ -131,7 +132,8 @@ impl T3Thread {
                 }),
                 focused: false,
             },
-            reported: reported.clone(),
+            // Git may list the same checkout without the Windows verbatim prefix.
+            reported: boundary_path(reported).into_owned(),
         })
     }
 }
@@ -305,6 +307,7 @@ fn list(
     run: &impl Fn(&[&str]) -> std::io::Result<Output>,
     folder: &Path,
 ) -> Result<Vec<ThreadRow>, T3Error> {
+    let folder = boundary_path(folder);
     let folder = folder.to_str().ok_or(T3Error::CommandFailed)?;
     match checked(run, &["thread", "list", "--project", folder, "--json"])? {
         Some(stdout) => {
