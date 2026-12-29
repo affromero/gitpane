@@ -163,6 +163,10 @@ test('changing the language setting switches text and reloads open views', t => 
   change('zh-TW');
   assert.equal(i18n.language(), 'zh-TW');
   assert.notEqual(i18n.t('graph.select_repository'), englishText);
+  const active = i18n.t('tasks.filter_active');
+  assert.notEqual(active, i18n.t('tasks.readiness_in_progress'));
+  assert.equal(i18n.t('view.activity.filter_active'), active);
+  assert.equal(i18n.t('view.unified.filter_active'), active);
   assert.deepEqual(reloaded, ['views', 'graph']);
 
   change('auto');

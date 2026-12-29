@@ -182,6 +182,10 @@ fn switching_languages_changes_text_and_unknown_languages_use_english() {
     assert!(set_language("zh-TW"));
     assert_eq!(text("language.title"), "語言");
     assert_eq!(t!("language.changed", name = "X"), "語言：X");
+    // The active filter includes ready and blocked tasks as well.
+    let active = text("tasks.filter_active");
+    assert_ne!(active, text("tasks.readiness_in_progress"));
+    assert!(text("help.cycle_task_state").contains(active));
     assert!(!set_language("xx"));
     assert_eq!(active_tag(), "en");
     assert_eq!(text("language.title"), "Language");
