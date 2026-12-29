@@ -188,12 +188,15 @@ impl App {
                 // parent repo row — the fresh list has no statuses yet).
                 let keep = self.repo_list.selected_row_id();
                 let repo_paths = scanner::discover_repos(&self.config);
+                // Keeps the view switches and finished measurements.
+                let details = std::mem::take(&mut self.repo_list.details);
                 self.repo_list = RepoList::new(
                     repo_paths,
                     self.config.effective_root_dirs().into_owned(),
                     self.config.ui.expand_worktrees,
                     self.theme.clone(),
                 );
+                self.repo_list.details = details;
                 self.repo_list.collapsed_submodules = self.config.ui.collapsed_submodules.clone();
                 self.repo_list
                     .register_action_handler(self.action_tx.clone())?;

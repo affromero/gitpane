@@ -89,6 +89,10 @@ impl Component for RepoList {
                 self.focus_mode = !self.focus_mode;
                 Ok(None)
             }
+            KeyCode::Char('D') => Ok(Some(Action::ToggleWorktreeCreated)),
+            KeyCode::Char('z') => Ok(Some(Action::ToggleWorktreeSize)),
+            KeyCode::Char('i') => Ok(Some(Action::ShowWorktreeDetails(None))),
+            KeyCode::Char('Z') => Ok(self.selected_checkout_path().map(Action::MeasureWorktrees)),
             _ => Ok(None),
         }
     }
@@ -102,10 +106,8 @@ impl Component for RepoList {
                     && mouse.row >= content_y
                     && mouse.row < self.render_area.y + self.render_area.height.saturating_sub(1)
                 {
-                    let visual_row = (mouse.row - content_y) as usize;
-                    let idx = visual_row + self.state.offset();
                     self.ensure_display_rows();
-                    if idx < self.display_rows.len() {
+                    if let Some((idx, line)) = self.row_at_line((mouse.row - content_y) as usize) {
                         let base_x = self.render_area.x + 1;
                         let inner_width = self.render_area.width.saturating_sub(2);
                         let layout = row_layout_with_nested(
@@ -115,7 +117,8 @@ impl Component for RepoList {
                             inner_width,
                             &self.submodule_counts,
                         );
-                        let owner = match self.display_rows.get(idx) {
+                        // Disclosure markers sit on a row's first line only.
+                        let owner = match self.display_rows.get(idx).filter(|_| line == 0) {
                             Some(DisplayRow::Repo(i)) => {
                                 let entry = &self.repos[*i];
                                 let owner = hierarchy::Parent::Repo(*i);
@@ -200,34 +203,31 @@ impl Component for RepoList {
                 if mouse.column >= self.render_area.x
                     && mouse.column < self.render_area.x + self.render_area.width
                     && mouse.row >= content_y
+                    && let Some((idx, _)) = self.row_at_line((mouse.row - content_y) as usize)
                 {
-                    let visual_row = (mouse.row - content_y) as usize;
-                    let idx = visual_row + self.state.offset();
-                    if idx < self.display_rows.len() {
-                        self.manual_viewport = false;
-                        self.state.select(Some(idx));
-                        // Repo and worktree rows get a context menu. A worktree
-                        // menu targets the worktree's own path so pull/push act
-                        // on it directly. Stash rows have no menu.
-                        let menu = match self.display_rows.get(idx) {
-                            Some(DisplayRow::Repo(i)) => {
-                                Some((RepoId(self.repos[*i].path.clone()), false))
-                            }
-                            Some(DisplayRow::Worktree(ri, wi)) => self.repos[*ri]
-                                .status
-                                .as_ref()
-                                .and_then(|s| s.worktree_info.get(*wi))
-                                .map(|wt| (RepoId(wt.path.clone()), true)),
-                            _ => None,
-                        };
-                        if let Some((id, is_worktree)) = menu {
-                            return Ok(Some(Action::ShowContextMenu {
-                                id,
-                                row: mouse.row,
-                                col: mouse.column,
-                                is_worktree,
-                            }));
+                    self.manual_viewport = false;
+                    self.state.select(Some(idx));
+                    // Repo and worktree rows get a context menu. A worktree
+                    // menu targets the worktree's own path so pull/push act
+                    // on it directly. Stash rows have no menu.
+                    let menu = match self.display_rows.get(idx) {
+                        Some(DisplayRow::Repo(i)) => {
+                            Some((RepoId(self.repos[*i].path.clone()), false))
                         }
+                        Some(DisplayRow::Worktree(ri, wi)) => self.repos[*ri]
+                            .status
+                            .as_ref()
+                            .and_then(|s| s.worktree_info.get(*wi))
+                            .map(|wt| (RepoId(wt.path.clone()), true)),
+                        _ => None,
+                    };
+                    if let Some((id, is_worktree)) = menu {
+                        return Ok(Some(Action::ShowContextMenu {
+                            id,
+                            row: mouse.row,
+                            col: mouse.column,
+                            is_worktree,
+                        }));
                     }
                 }
                 Ok(None)
@@ -322,7 +322,17 @@ impl Component for RepoList {
         let list_inner = block.inner(list_area);
         let (visible_range, mut local_state) = if self.manual_viewport {
             let offset = self.state.offset().min(self.max_viewport_offset());
-            let end = offset + usize::from(list_area.height.saturating_sub(2));
+            // A selection scrolled out of view must not pull the viewport back.
+            let mut remaining = usize::from(list_area.height.saturating_sub(2));
+            let mut end = offset;
+            while end < self.display_rows.len() {
+                let height = self.row_height(end, list_inner.width);
+                if height > remaining {
+                    break;
+                }
+                remaining -= height;
+                end += 1;
+            }
             let selected = self
                 .state
                 .selected()
@@ -330,19 +340,14 @@ impl Component for RepoList {
             let mut viewport = ratatui::widgets::ListState::default()
                 .with_offset(offset)
                 .with_selected(selected);
-            let window = crate::components::list_viewport_window(
-                self.display_rows.len(),
-                list_inner,
-                &mut viewport,
-            );
+            let window = self.window(list_inner, list_inner.width, &mut viewport);
             *self.state.offset_mut() = viewport.offset();
             window
         } else {
-            crate::components::list_viewport_window(
-                self.display_rows.len(),
-                list_inner,
-                &mut self.state,
-            )
+            let mut state = std::mem::take(&mut self.state);
+            let window = self.window(list_inner, list_inner.width, &mut state);
+            self.state = state;
+            window
         };
 
         let inner_width = area.width.saturating_sub(2);
@@ -423,6 +428,6 @@ impl RepoList {
             .render_area
             .height
             .saturating_sub(2 + u16::from(!self.missing_roots.is_empty()));
-        self.display_rows.len().saturating_sub(usize::from(height))
+        self.last_offset(usize::from(height))
     }
 }

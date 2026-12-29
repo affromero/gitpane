@@ -402,7 +402,7 @@ pub(super) fn inspect(
         &initial.child,
         scope,
         sub_cfg,
-        true,
+        Some(0),
         input.summary_only,
         &[],
     )?;

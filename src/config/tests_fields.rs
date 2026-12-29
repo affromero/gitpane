@@ -604,3 +604,51 @@ fn test_expand_worktrees_defaults_on_for_configs_without_the_key() {
     let config: Config = toml::from_str("[ui]\nexpand_worktrees = false\n").unwrap();
     assert!(!config.ui.expand_worktrees);
 }
+
+#[test]
+fn worktree_detail_settings_default_to_hidden_and_roundtrip() {
+    let config: Config = toml::from_str("").unwrap();
+    assert!(!config.ui.show_worktree_created);
+    assert!(!config.ui.show_worktree_size);
+    assert_eq!(config.worktree.date_format, "%Y-%m-%d %H:%M");
+    assert_eq!(config.worktree.date_format_short, "%y-%m-%d %H:%M");
+    assert_eq!(config.worktree.time_zone, "local");
+    assert_eq!(config.worktree.created_tolerance_secs, 60);
+    assert!(config.disk_usage.auto_measure);
+    assert_eq!(config.disk_usage.time_budget_ms, 300_000);
+    assert_eq!(config.disk_usage.max_entries, 5_000_000);
+    assert_eq!(config.disk_usage.max_concurrent, 1);
+    assert_eq!(config.disk_usage.response_grace_ms, 5_000);
+    assert_eq!(config.disk_usage.invalid_key(), None);
+
+    // A partial section keeps the other defaults and survives a save.
+    let edited: Config = toml::from_str(
+        "[ui]\nshow_worktree_size = true\n\
+         [worktree]\ntime_zone = \"Asia/Taipei\"\n\
+         [disk_usage]\nauto_measure = false\n",
+    )
+    .unwrap();
+    let loaded: Config = toml::from_str(&toml::to_string(&edited).unwrap()).unwrap();
+    assert!(loaded.ui.show_worktree_size);
+    assert!(!loaded.ui.show_worktree_created);
+    assert_eq!(loaded.worktree.time_zone, "Asia/Taipei");
+    assert_eq!(loaded.worktree.date_format, "%Y-%m-%d %H:%M");
+    assert!(!loaded.disk_usage.auto_measure);
+    assert_eq!(loaded.disk_usage.max_concurrent, 1);
+}
+
+#[test]
+fn a_zero_disk_usage_limit_names_the_setting() {
+    for key in [
+        "time_budget_ms",
+        "max_entries",
+        "max_concurrent",
+        "response_grace_ms",
+    ] {
+        let config: Config = toml::from_str(&format!("[disk_usage]\n{key} = 0\n")).unwrap();
+        assert_eq!(
+            config.disk_usage.invalid_key(),
+            Some(format!("disk_usage.{key}").as_str())
+        );
+    }
+}

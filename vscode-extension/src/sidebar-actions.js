@@ -111,6 +111,7 @@ class SidebarActions {
     this.unpinSubmodule = options.unpinSubmodule;
     this.previewFileAction = options.previewFileAction;
     this.previewWorktreeRemoval = options.previewWorktreeRemoval;
+    this.holdWorktree = options.holdWorktree;
     this.planWorktree = options.planWorktree;
     this.validateExternalWorktree = options.validateExternalWorktree;
     this.inspectExternalWorktree = options.inspectExternalWorktree;
@@ -462,6 +463,8 @@ class SidebarActions {
       if (!current()) return;
       const reveal = method === 'worktree_create' ? this.captureWorktreeReveal?.(message.id) : undefined;
       let actionError;
+      // Nothing may keep reading a worktree while it is being removed.
+      const release = method === 'worktree_remove' ? this.holdWorktree?.(params.path) : undefined;
       try {
         const result = await this.mutations.execute(method, params, {
           lockKey,
@@ -494,7 +497,7 @@ class SidebarActions {
         await this.refresh();
       } catch (error) {
         if (!actionError) throw error;
-      }
+      } finally { await release?.(); }
       if (actionError) throw actionError;
     } catch (error) {
       await this.report(error);

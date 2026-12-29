@@ -460,6 +460,23 @@ test('worktree creation and removal use current opaque targets and confirm remov
     expected_repo_identity: 'a'.repeat(64), expected_worktree_identity: 'b'.repeat(64) }, f.commonDir]);
 });
 
+test('removing a worktree holds its measurement until the refresh after the removal', async () => {
+  for (const failure of [undefined, new Error('removal failed')]) {
+    const f = fixture();
+    f.actions.holdWorktree = target => {
+      f.calls.push(['hold', target]);
+      return () => f.calls.push(['release']);
+    };
+    f.confirm(button => button);
+    f.pick(choices => choices.find(choice => choice.action === 'removeWorktree'));
+    f.setFailure(failure);
+    await f.actions.showMenu('worktree', 'worktree');
+    // The first call is the confirmation.
+    assert.deepEqual(f.calls.slice(1).map(call => call[0]), ['hold', 'mutation', 'refresh', 'release']);
+    assert.equal(f.calls[1][1], f.getWorktree().path);
+  }
+});
+
 test('an unavailable configured worktree location is shown and can be replaced', async () => {
   const f = fixture();
   const outside = path.resolve('outside/repo-topic');

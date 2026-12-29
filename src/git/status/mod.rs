@@ -198,6 +198,10 @@ pub(crate) struct WorktreeEntry {
     )]
     pub name: String,
     pub path: PathBuf,
+    /// `<common>/worktrees/<id>`, as enumerated from the common directory.
+    pub admin_dir: PathBuf,
+    /// What is known about when this worktree was created.
+    pub creation: crate::worktree_details::created::CreationFacts,
     pub branch: String,
     pub ahead: usize,
     pub behind: usize,

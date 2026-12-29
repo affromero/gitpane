@@ -9,6 +9,7 @@ use crate::git::status::{
     FileEntry, FileStatus, query_status_scoped, submodule_registrations,
     validate_initialized_submodule_repo, watched_file, watched_symlinks,
 };
+use crate::worktree_details::created::{Created, CreationFacts, epoch_secs};
 
 use super::{
     BridgeError,
@@ -40,11 +41,28 @@ fn file_json(file: &FileEntry) -> Result<Value, BridgeError> {
     }))
 }
 
+/// The `created` value of a linked worktree row. Classification happens here
+/// so both interfaces show the same answer.
+pub(super) fn created_value(facts: &CreationFacts, tolerance_secs: u64) -> Value {
+    let now = epoch_secs(std::time::SystemTime::now()).unwrap_or_default();
+    let mut value = match facts.classify(tolerance_secs, now) {
+        Created::Recorded(at) => json!({"state": "recorded", "at": at}),
+        Created::Estimated(at) => json!({"state": "estimated", "at": at}),
+        Created::Uncertain { log, file } => {
+            json!({"state": "uncertain", "log_at": log, "file_at": file})
+        }
+        Created::Unknown => json!({"state": "unknown"}),
+    };
+    value["folder_at"] = json!(facts.folder_time);
+    value["registration"] = json!(facts.registration.map(|stamp| stamp.to_string()));
+    value
+}
+
 pub(super) fn query(
     repo: &Path,
     scope: &Scope,
     sub_cfg: &SubmoduleConfig,
-    include_worktrees: bool,
+    worktrees: Option<u64>,
     summary_only: bool,
     watched_paths: &[PathBuf],
 ) -> Result<Value, BridgeError> {
@@ -60,7 +78,7 @@ pub(super) fn query(
         &common_repo,
         scope,
         sub_cfg,
-        include_worktrees,
+        worktrees,
         summary_only,
         watched_paths,
     )
@@ -71,7 +89,7 @@ pub(super) fn query_opened(
     common_repo: &crate::git::RepoHandle,
     scope: &Scope,
     sub_cfg: &SubmoduleConfig,
-    include_worktrees: bool,
+    worktrees: Option<u64>,
     summary_only: bool,
     watched_paths: &[PathBuf],
 ) -> Result<Value, BridgeError> {
@@ -138,7 +156,9 @@ pub(super) fn query_opened(
             false
         }
     };
-    let result = query_status_scoped(repo, sub_cfg, &allow_worktree, include_worktrees);
+    // Worktree rows exist only when asked for, each with this tolerance.
+    let tolerance_secs = worktrees.unwrap_or_default();
+    let result = query_status_scoped(repo, sub_cfg, &allow_worktree, worktrees.is_some());
     if let Some(error) = failure.into_inner() {
         return Err(error);
     }
@@ -260,6 +280,7 @@ pub(super) fn query_opened(
                 "bound_task_id": worktree.bound_task_id,
                 "is_dirty": worktree.is_dirty,
                 "file_count": worktree.file_count,
+                "created": created_value(&worktree.creation, tolerance_secs),
             }))
         })
         .collect::<Result<Vec<_>, BridgeError>>()?;
@@ -359,6 +380,7 @@ fn validate_submodules_opened(
 
 #[cfg(test)]
 mod tests {
+    const TOLERANCE: u64 = 60;
     use std::path::{Path, PathBuf};
 
     use gix::index::entry::Mode;
@@ -386,7 +408,7 @@ mod tests {
             repo,
             scope,
             &SubmoduleConfig::default(),
-            false,
+            None,
             true,
             watched,
         )
@@ -469,14 +491,23 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let query_full =
-            || query(&repo, &scope, &SubmoduleConfig::default(), true, false, &[]).unwrap();
+        let query_full = || {
+            query(
+                &repo,
+                &scope,
+                &SubmoduleConfig::default(),
+                Some(TOLERANCE),
+                false,
+                &[],
+            )
+            .unwrap()
+        };
         let before = query_full();
         let before_linked = query(
             &linked,
             &scope,
             &SubmoduleConfig::default(),
-            false,
+            None,
             true,
             &[],
         )
@@ -502,7 +533,7 @@ mod tests {
             &linked,
             &scope,
             &SubmoduleConfig::default(),
-            false,
+            None,
             true,
             &[],
         )
@@ -530,15 +561,7 @@ mod tests {
         assert_eq!(compact["files"].as_array().unwrap().len(), 1);
         assert_eq!(compact["files"][0]["path"], "first");
         assert_eq!(compact["files"][0]["status"], "untracked");
-        let legacy = query(
-            &repo,
-            &scope,
-            &SubmoduleConfig::default(),
-            false,
-            false,
-            &[],
-        )
-        .unwrap();
+        let legacy = query(&repo, &scope, &SubmoduleConfig::default(), None, false, &[]).unwrap();
         assert_eq!(legacy["files"].as_array().unwrap().len(), 2);
         assert!(legacy.get("file_count_lower_bound").is_none());
     }
@@ -686,7 +709,7 @@ mod tests {
                 &repo,
                 &scope,
                 &SubmoduleConfig::default(),
-                false,
+                None,
                 compact,
                 &[],
             )
@@ -709,7 +732,7 @@ mod tests {
                 &repo,
                 &scope,
                 &SubmoduleConfig::default(),
-                false,
+                None,
                 true,
                 &watched,
             )
@@ -726,15 +749,7 @@ mod tests {
         for index in 0..60_000 {
             std::fs::File::create(repo.join(format!("{index:06}-{suffix}"))).unwrap();
         }
-        let legacy = query(
-            &repo,
-            &scope,
-            &SubmoduleConfig::default(),
-            false,
-            false,
-            &[],
-        )
-        .unwrap();
+        let legacy = query(&repo, &scope, &SubmoduleConfig::default(), None, false, &[]).unwrap();
         assert!(serde_json::to_vec(&legacy).unwrap().len() > 16 * 1024 * 1024);
         let watched = [PathBuf::from(format!("{:06}-{suffix}", 59_999))];
         let compact = status(&repo, &scope, &watched);
@@ -778,8 +793,15 @@ mod tests {
         .unwrap();
 
         let scope = Scope::new(vec![repo.clone(), linked.clone()]).unwrap();
-        let main_status =
-            query(&repo, &scope, &SubmoduleConfig::default(), true, true, &[]).unwrap();
+        let main_status = query(
+            &repo,
+            &scope,
+            &SubmoduleConfig::default(),
+            Some(TOLERANCE),
+            true,
+            &[],
+        )
+        .unwrap();
         let worktrees = main_status["worktrees"].as_array().unwrap();
         assert_eq!(worktrees.len(), 1);
         assert_eq!(worktrees[0]["branch"], "(no branch)");
@@ -792,7 +814,7 @@ mod tests {
             &linked,
             &scope,
             &SubmoduleConfig::default(),
-            false,
+            None,
             true,
             &watched,
         )
@@ -814,7 +836,7 @@ mod tests {
             &linked,
             &scope,
             &SubmoduleConfig::default(),
-            false,
+            None,
             true,
             &[],
         )
@@ -836,7 +858,15 @@ mod tests {
         std::fs::remove_dir_all(&linked).unwrap();
 
         let scope = Scope::new(vec![workspace]).unwrap();
-        let response = query(&repo, &scope, &SubmoduleConfig::default(), true, true, &[]).unwrap();
+        let response = query(
+            &repo,
+            &scope,
+            &SubmoduleConfig::default(),
+            Some(TOLERANCE),
+            true,
+            &[],
+        )
+        .unwrap();
         assert_eq!(response["worktrees"], serde_json::json!([]));
         assert_eq!(response["is_dirty"], false);
 
@@ -844,8 +874,15 @@ mod tests {
         {
             // A dangling symlink at the missing worktree path must still fail closed.
             std::os::unix::fs::symlink(repo.parent().unwrap().join("nowhere"), &linked).unwrap();
-            let err =
-                query(&repo, &scope, &SubmoduleConfig::default(), true, true, &[]).unwrap_err();
+            let err = query(
+                &repo,
+                &scope,
+                &SubmoduleConfig::default(),
+                Some(TOLERANCE),
+                true,
+                &[],
+            )
+            .unwrap_err();
             assert_eq!(err.code, "outside_workspace");
         }
     }
