@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 use super::super::App;
 use crate::action::Action;
 use crate::config::UiConfig;
+use crate::i18n::t;
 use crate::worktree_details::board::{Candidate, Job};
 use crate::worktree_details::created::epoch_secs;
 use crate::worktree_details::usage::{Limits, Measurement, Unavailable, measure};
@@ -78,7 +79,7 @@ impl App {
                 self.config = config;
             }
             Err(err) => {
-                self.error_message = Some((format!("save failed: {err}"), Instant::now()));
+                self.error_message = Some((t!("common.save_failed", error = err), Instant::now()));
             }
         }
     }

@@ -13,12 +13,25 @@ use std::time::Instant;
 use crate::app::{FocusPanel, SortOrder};
 use crate::components::Component;
 use crate::components::repo_list::HoverHint;
+use crate::i18n::t;
 use crate::theme::{RepoListTheme, StatusBarTheme, Theme};
 
 const STATUS_WHEEL_STEP: u16 = 6;
 const STATUS_ARROW_STEP: u16 = 12;
 
+#[derive(PartialEq, Eq)]
+struct HintKey {
+    language: &'static str,
+    focus: FocusPanel,
+    sort_order: SortOrder,
+    intro: bool,
+    overlay: Option<String>,
+}
+
 pub(crate) struct StatusBar {
+    // Keep formatted translations between frames. The theme setter also
+    // invalidates these spans because they contain the current colors.
+    hints: Option<(HintKey, Vec<Span<'static>>, u16)>,
     started_at: Instant,
     pub focus: FocusPanel,
     pub sort_order: SortOrder,
@@ -43,6 +56,7 @@ pub(crate) struct StatusBar {
 impl StatusBar {
     pub fn new(theme: Arc<Theme>) -> Self {
         Self {
+            hints: None,
             started_at: Instant::now(),
             focus: FocusPanel::Repos,
             sort_order: SortOrder::Alphabetical,
@@ -62,6 +76,7 @@ impl StatusBar {
     }
 
     pub fn set_theme(&mut self, theme: Arc<Theme>) {
+        self.hints = None;
         self.theme = theme;
     }
 
@@ -150,13 +165,13 @@ fn pulse_on(elapsed_ms: u128) -> bool {
 
 /// Toast line with the pulse applied: while the pulse is on, the message
 /// swaps fg/bg (REVERSED), which flashes it in the accent color.
-fn toast_line<'a>(
-    label: &'a str,
+fn toast_line(
+    label: String,
     label_style: Style,
     msg: String,
     msg_style: Style,
     when: Instant,
-) -> Line<'a> {
+) -> Line<'static> {
     let msg_style = if pulse_on(when.elapsed().as_millis()) {
         msg_style.add_modifier(Modifier::REVERSED | Modifier::BOLD)
     } else {
@@ -176,10 +191,11 @@ impl Component for StatusBar {
         let version_text = format!("v{} ", gitpane::VERSION);
         let version_len = version_text.len() as u16;
         let inbox = self.inbox_hint.map(|count| {
+            let inbox = t!("status.inbox");
             let label = match count {
-                0 => "F6 Inbox  ".to_owned(),
-                50.. => "🔔 50+  F6 Inbox  ".to_owned(),
-                count => format!("🔔 {count}  F6 Inbox  "),
+                0 => format!("{inbox}  "),
+                50.. => format!("🔔 50+  {inbox}  "),
+                count => format!("🔔 {count}  {inbox}  "),
             };
             Line::styled(
                 label,
@@ -208,7 +224,7 @@ impl Component for StatusBar {
         if let Some((ref msg, when)) = self.error {
             if when.elapsed().as_secs() < 5 {
                 let error_bar = Paragraph::new(toast_line(
-                    " ERROR ",
+                    format!(" {} ", t!("status.error_label")),
                     Style::default()
                         .fg(s.error_label_fg)
                         .bg(s.error_label_bg)
@@ -227,7 +243,7 @@ impl Component for StatusBar {
         if let Some((ref msg, when)) = self.success {
             if when.elapsed().as_secs() < 3 {
                 let success_bar = Paragraph::new(toast_line(
-                    " OK ",
+                    format!(" {} ", t!("status.ok_label")),
                     Style::default()
                         .fg(s.success_label_fg)
                         .bg(s.success_label_bg)
@@ -264,98 +280,25 @@ impl Component for StatusBar {
             return Ok(());
         }
 
-        let elapsed = self.started_at.elapsed().as_secs();
-
-        let spans: Vec<Span<'_>> = if let Some(hint) = self.overlay_hint.as_deref() {
-            // Modal (e.g. graph filter picker) is open: replace the repo
-            // legend with the picker hint, independent of the 60s legend
-            // window so it never vanishes mid-filtering.
-            let mut v = vec![
-                Span::styled(hint.to_string(), Style::default().fg(s.legend_text)),
-                dim_sep(s),
-            ];
-            v.extend(key_hint_spans(s, self.sort_order.label()));
-            v
-        } else if elapsed < 60 {
-            let mut v: Vec<Span<'_>> = vec![
-                key_span("p", s),
-                Span::raw(" Pull  "),
-                key_span("P", s),
-                Span::raw(" Push  "),
-                key_span("?", s),
-                Span::raw(" Help  "),
-                dim_sep(s),
-            ];
-            v.extend(symbol_legend_spans(r, s));
-            v.push(dim_sep(s));
-            v.extend(key_hint_spans(s, self.sort_order.label()));
-            v
-        } else {
-            let focus_label = match self.focus {
-                FocusPanel::Repos => "Repos",
-                FocusPanel::Changes => "Changes",
-                FocusPanel::Graph => "Graph",
-                FocusPanel::GitHub => "GitHub",
-                FocusPanel::Tasks => "Tasks",
-            };
-            let mut v = vec![
-                Span::styled(
-                    format!(" {} ", focus_label),
-                    Style::default()
-                        .fg(s.focus_label_fg)
-                        .bg(s.focus_label_bg)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw("  "),
-                key_span("p", s),
-                Span::raw(" Pull  "),
-                key_span("P", s),
-                Span::raw(" Push  "),
-                key_span("?", s),
-                Span::raw(" Help  "),
-                dim_sep(s),
-            ];
-            v.extend(symbol_legend_spans(r, s));
-            v.push(dim_sep(s));
-            v.extend([
-                key_span("Tab", s),
-                Span::raw(" Switch  "),
-                key_span("Enter", s),
-                Span::raw(" Diff  "),
-                key_span("g", s),
-                Span::raw(" Graph  "),
-                key_span("=", s),
-                Span::raw(" GitHub  "),
-                key_span("T", s),
-                Span::raw(" Tasks  "),
-                key_span("r", s),
-                Span::raw(" Refresh  "),
-                key_span("R", s),
-                Span::raw(" Rescan  "),
-                key_span("a", s),
-                Span::raw(" Add  "),
-                key_span("d", s),
-                Span::raw(" Remove  "),
-                key_span("y", s),
-                Span::raw(" Copy  "),
-                key_span("s", s),
-                Span::raw(format!(" Sort ({})  ", self.sort_order.label())),
-                key_span("w", s),
-                Span::raw(" Worktrees  "),
-                key_span("m", s),
-                Span::raw(" Submodules  "),
-                key_span("S", s),
-                Span::raw(" Stash  "),
-                key_span("t", s),
-                Span::raw(" Theme  "),
-                key_span("q", s),
-                Span::raw(" Quit"),
-            ]);
-            v
+        let key = HintKey {
+            language: crate::i18n::active_tag(),
+            focus: self.focus,
+            sort_order: self.sort_order,
+            intro: self.started_at.elapsed().as_secs() < 60,
+            overlay: self.overlay_hint.clone(),
         };
-
-        let line = Line::from(spans);
-        let line_width = line.width() as u16;
+        self.hints.take_if(|(current, _, _)| *current != key);
+        let (_, spans, width) = self.hints.get_or_insert_with(|| {
+            let spans = hint_spans(&key, r, s);
+            let width = spans.iter().map(Span::width).sum::<usize>() as u16;
+            (key, spans, width)
+        });
+        let line_width = *width;
+        let line = Line::from_iter(
+            spans
+                .iter()
+                .map(|span| Span::styled(span.content.as_ref(), span.style)),
+        );
         self.content_area = content_area;
 
         if line_width <= content_area.width || content_area.width < 3 {
@@ -402,9 +345,10 @@ impl Component for StatusBar {
             .width
             .saturating_sub(u16::from(show_left) + u16::from(show_right));
         let inner_rect = Rect::new(inner_x, content_area.y, inner_w, 1);
+        let offset = char_boundary(&line, self.scroll_x);
         let bar = Paragraph::new(line)
             .style(Style::default().fg(s.bar_default))
-            .scroll((0, self.scroll_x));
+            .scroll((0, offset));
         frame.render_widget(bar, inner_rect);
         Ok(())
     }
@@ -418,71 +362,177 @@ impl StatusBar {
     }
 }
 
+/// First column at or after `column` where a character starts. Scrolling into
+/// the middle of a two-cell character would push the end of the line out of view.
+fn char_boundary(line: &Line<'_>, column: u16) -> u16 {
+    let mut at = 0;
+    for grapheme in line.styled_graphemes(Style::default()) {
+        if at >= column {
+            break;
+        }
+        at += crate::text_width::width(grapheme.symbol) as u16;
+    }
+    at
+}
+
+fn hint_spans(key: &HintKey, r: &RepoListTheme, s: &StatusBarTheme) -> Vec<Span<'static>> {
+    if let Some(hint) = key.overlay.as_deref() {
+        // Modal (e.g. graph filter picker) is open: replace the repo
+        // legend with the picker hint, independent of the 60s legend
+        // window so it never vanishes mid-filtering.
+        let mut v = vec![
+            Span::styled(hint.to_string(), Style::default().fg(s.legend_text)),
+            dim_sep(s),
+        ];
+        v.extend(key_hint_spans(s, key.sort_order.label()));
+        v
+    } else if key.intro {
+        let mut v: Vec<Span<'_>> = vec![
+            key_span("p", s),
+            Span::raw(format!(" {}  ", t!("status.pull"))),
+            key_span("P", s),
+            Span::raw(format!(" {}  ", t!("status.push"))),
+            key_span("?", s),
+            Span::raw(format!(" {}  ", t!("status.help"))),
+            dim_sep(s),
+        ];
+        v.extend(symbol_legend_spans(r, s));
+        v.push(dim_sep(s));
+        v.extend(key_hint_spans(s, key.sort_order.label()));
+        v
+    } else {
+        let focus_label = match key.focus {
+            FocusPanel::Repos => t!("panel.repos"),
+            FocusPanel::Changes => t!("panel.changes"),
+            FocusPanel::Graph => t!("panel.graph"),
+            FocusPanel::GitHub => t!("panel.github"),
+            FocusPanel::Tasks => t!("panel.tasks"),
+        };
+        let mut v = vec![
+            Span::styled(
+                format!(" {} ", focus_label),
+                Style::default()
+                    .fg(s.focus_label_fg)
+                    .bg(s.focus_label_bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  "),
+            key_span("p", s),
+            Span::raw(format!(" {}  ", t!("status.pull"))),
+            key_span("P", s),
+            Span::raw(format!(" {}  ", t!("status.push"))),
+            key_span("?", s),
+            Span::raw(format!(" {}  ", t!("status.help"))),
+            dim_sep(s),
+        ];
+        v.extend(symbol_legend_spans(r, s));
+        v.push(dim_sep(s));
+        v.extend([
+            key_span("Tab", s),
+            Span::raw(format!(" {}  ", t!("status.switch"))),
+            key_span("Enter", s),
+            Span::raw(format!(" {}  ", t!("status.diff"))),
+            key_span("g", s),
+            Span::raw(format!(" {}  ", t!("panel.graph"))),
+            key_span("=", s),
+            Span::raw(format!(" {}  ", t!("panel.github"))),
+            key_span("T", s),
+            Span::raw(format!(" {}  ", t!("panel.tasks"))),
+            key_span("r", s),
+            Span::raw(format!(" {}  ", t!("status.refresh"))),
+            key_span("R", s),
+            Span::raw(format!(" {}  ", t!("status.rescan"))),
+            key_span("a", s),
+            Span::raw(format!(" {}  ", t!("status.add"))),
+            key_span("d", s),
+            Span::raw(format!(" {}  ", t!("status.remove"))),
+            key_span("y", s),
+            Span::raw(format!(" {}  ", t!("status.copy"))),
+            key_span("s", s),
+            Span::raw(format!(
+                " {}  ",
+                t!("status.sort", order = key.sort_order.label())
+            )),
+            key_span("w", s),
+            Span::raw(format!(" {}  ", t!("status.worktrees"))),
+            key_span("m", s),
+            Span::raw(format!(" {}  ", t!("status.submodules"))),
+            key_span("S", s),
+            Span::raw(format!(" {}  ", t!("status.stash"))),
+            key_span("t", s),
+            Span::raw(format!(" {}  ", t!("status.theme"))),
+            key_span("q", s),
+            Span::raw(format!(" {}", t!("status.quit"))),
+        ]);
+        v
+    }
+}
+
 /// Compact symbol legend included in the scrollable status bar so every glyph
 /// can be inspected directly by panning on narrow terminals.
-fn symbol_legend_spans<'a>(r: &'a RepoListTheme, s: &'a StatusBarTheme) -> Vec<Span<'a>> {
-    let label = |text: &'static str| Span::styled(text, Style::default().fg(s.legend_text));
+fn symbol_legend_spans(r: &RepoListTheme, s: &StatusBarTheme) -> Vec<Span<'static>> {
+    let label = |text: String| Span::styled(text, Style::default().fg(s.legend_text));
     vec![
         Span::styled("*", Style::default().fg(r.dirty_marker)),
-        label(" dirty "),
+        label(format!(" {} ", t!("status.legend_dirty"))),
         Span::styled("\u{2191}", Style::default().fg(r.ahead)),
-        label("push "),
+        label(format!("{} ", t!("status.legend_push"))),
         Span::styled("\u{2193}", Style::default().fg(r.behind)),
-        label("pull "),
+        label(format!("{} ", t!("status.legend_pull"))),
         Span::styled("\u{25b2}", Style::default().fg(r.agent_blocked)),
-        label(" blocked "),
+        label(format!(" {} ", t!("status.legend_blocked"))),
         Span::styled("\u{2715}", Style::default().fg(r.agent_error)),
-        label(" err "),
+        label(format!(" {} ", t!("status.legend_error"))),
         Span::styled("\u{25d0}", Style::default().fg(r.agent_working)),
-        label(" work "),
+        label(format!(" {} ", t!("status.legend_working"))),
         Span::styled("\u{2713}", Style::default().fg(r.agent_done)),
-        label(" done "),
+        label(format!(" {} ", t!("status.legend_done"))),
         Span::styled("\u{25c9}", Style::default().fg(r.live)),
-        label(" live "),
+        label(format!(" {} ", t!("status.legend_live"))),
         Span::styled("\u{25bc}", Style::default().fg(r.worktree_count)),
-        label(" wt "),
+        label(format!(" {} ", t!("status.legend_worktree"))),
         Span::styled("\u{25c8}", Style::default().fg(r.dirty_submodule)),
-        label(" sub "),
+        label(format!(" {} ", t!("status.legend_submodule"))),
         Span::styled("\u{21e1}", Style::default().fg(r.unpushed_submodule)),
-        label(" sub\u{2191} "),
+        label(format!(" {} ", t!("status.legend_unpushed"))),
         Span::styled("$", Style::default().fg(r.stash)),
-        label(" stash "),
+        label(format!(" {} ", t!("status.legend_stash"))),
         Span::styled("\u{26a0}", Style::default().fg(r.fetch_failed)),
-        label(" fetch "),
+        label(format!(" {} ", t!("status.legend_fetch"))),
         Span::styled("[n]", Style::default().fg(r.file_count)),
-        label(" files  "),
+        label(format!(" {}  ", t!("status.legend_files"))),
     ]
 }
 
 /// The always-on key help tail shared by the status bar variants.
-fn key_hint_spans<'a>(s: &'a StatusBarTheme, sort_label: &'a str) -> Vec<Span<'a>> {
+fn key_hint_spans(s: &StatusBarTheme, sort_label: &str) -> Vec<Span<'static>> {
     vec![
         key_span("Tab", s),
-        Span::raw(" switch  "),
+        Span::raw(format!(" {}  ", t!("status.hint_switch"))),
         key_span("Enter", s),
-        Span::raw(" diff  "),
+        Span::raw(format!(" {}  ", t!("status.hint_diff"))),
         key_span("g", s),
-        Span::raw(" reload graph  "),
+        Span::raw(format!(" {}  ", t!("status.hint_reload_graph"))),
         key_span("r", s),
-        Span::raw(" refresh  "),
+        Span::raw(format!(" {}  ", t!("status.hint_refresh"))),
         key_span("R", s),
-        Span::raw(" rescan  "),
+        Span::raw(format!(" {}  ", t!("status.hint_rescan"))),
         key_span("a", s),
-        Span::raw(" add  "),
+        Span::raw(format!(" {}  ", t!("status.hint_add"))),
         key_span("d", s),
-        Span::raw(" remove  "),
+        Span::raw(format!(" {}  ", t!("status.hint_remove"))),
         key_span("y", s),
-        Span::raw(" copy  "),
+        Span::raw(format!(" {}  ", t!("status.hint_copy"))),
         key_span("s", s),
-        Span::raw(format!(" sort ({})  ", sort_label)),
+        Span::raw(format!(" {}  ", t!("status.hint_sort", order = sort_label))),
         key_span("w", s),
-        Span::raw(" worktrees  "),
+        Span::raw(format!(" {}  ", t!("status.hint_worktrees"))),
         key_span("S", s),
-        Span::raw(" stash list  "),
+        Span::raw(format!(" {}  ", t!("status.hint_stash_list"))),
         key_span("t", s),
-        Span::raw(" theme  "),
+        Span::raw(format!(" {}  ", t!("status.hint_theme"))),
         key_span("q", s),
-        Span::raw(" quit"),
+        Span::raw(format!(" {}", t!("status.hint_quit"))),
     ]
 }
 
@@ -490,7 +540,7 @@ fn dim_sep(theme: &StatusBarTheme) -> Span<'static> {
     Span::styled("│ ", Style::default().fg(theme.dim_separator))
 }
 
-fn key_span<'a>(key: &'a str, theme: &StatusBarTheme) -> Span<'a> {
+fn key_span(key: &str, theme: &StatusBarTheme) -> Span<'static> {
     Span::styled(
         format!(" {} ", key),
         Style::default().fg(theme.key_hint_fg).bg(theme.key_hint_bg),
@@ -714,5 +764,53 @@ mod tests {
             .draw(|frame| bar.draw(frame, frame.area()).unwrap())
             .unwrap();
         assert_eq!(bar.scroll_x(), saved_scroll);
+    }
+    #[test]
+    fn traditional_chinese_hints_scroll_to_the_end_on_narrow_terminals() {
+        crate::i18n::set_language("zh-TW");
+        let mut bar = StatusBar::new(Arc::new(Theme::default()));
+        bar.inbox_hint = Some(3);
+        for width in [400, 45, 46] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+            let mut render = |bar: &mut StatusBar| -> String {
+                terminal
+                    .draw(|frame| bar.draw(frame, frame.area()).unwrap())
+                    .unwrap();
+                let buffer = terminal.backend().buffer();
+                let mut line = String::new();
+                let mut x = 0;
+                while x < width {
+                    let symbol = buffer[(x, 0)].symbol();
+                    line.push_str(symbol);
+                    x += crate::text_width::width(symbol).max(1) as u16;
+                }
+                line
+            };
+            crate::i18n::set_language("en");
+            assert!(render(&mut bar).contains("p  Pull  "));
+            crate::i18n::set_language("zh-TW");
+            let line = render(&mut bar);
+            assert!(line.contains("p  拉取  "), "{line}");
+            assert!(line.contains("F6 收件匣"), "{line}");
+            bar.scroll_right(u16::MAX);
+            let end = render(&mut bar);
+            assert!(end.contains("結束"), "{end}");
+            assert!(
+                end.contains(concat!("v", env!("CARGO_PKG_VERSION"))),
+                "{end}"
+            );
+            bar.scroll_left(u16::MAX);
+            if width == 400 {
+                bar.sort_order = crate::app::SortOrder::ReverseAlphabetical;
+                assert!(render(&mut bar).contains("排序（Z-A）"));
+                bar.started_at = Instant::now() - Duration::from_secs(61);
+                bar.focus = crate::app::FocusPanel::Changes;
+                assert!(render(&mut bar).contains("變更"));
+                bar.overlay_hint = Some("Choose a filter".into());
+                assert!(render(&mut bar).contains("Choose a filter"));
+                bar.overlay_hint = None;
+                bar.started_at = Instant::now();
+            }
+        }
     }
 }

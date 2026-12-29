@@ -3,10 +3,11 @@
 const path = require('node:path');
 const { BridgeError } = require('./bridge-client');
 const { isSha256Hex } = require('./shared');
+const { t } = require('./i18n');
 
 async function openPinValidationSession(manager) {
   if (manager.pinValidationActive || manager.pinValidationClient) {
-    throw new BridgeError('busy', 'A pinned submodule check is already running.');
+    throw new BridgeError('busy', t('backend.pin_check_running'));
   }
   manager.pinValidationActive = true;
   const epoch = manager.validationEpoch;
@@ -28,9 +29,9 @@ async function openPinValidationSession(manager) {
   try {
     const snapshot = await manager.mutationSnapshot();
     if (manager.disposed || epoch !== manager.validationEpoch || pinEpoch !== manager.pinValidationEpoch) {
-      throw new BridgeError('workspace_changed', 'Submodule pin validation was cancelled.');
+      throw new BridgeError('workspace_changed', t('backend.pin_cancelled'));
     }
-    if (manager.pinValidationClient) throw new BridgeError('busy', 'A pinned submodule check is already running.');
+    if (manager.pinValidationClient) throw new BridgeError('busy', t('backend.pin_check_running'));
     let failure;
     client = manager.createClient(snapshot.executable, {
       onStderr: chunk => manager.output?.append(chunk),
@@ -41,7 +42,7 @@ async function openPinValidationSession(manager) {
     await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
     const current = () => !closing && !manager.disposed && epoch === manager.validationEpoch && pinEpoch === manager.pinValidationEpoch &&
       client === manager.pinValidationClient && snapshot.generation === manager.generation;
-    if (!current()) throw new BridgeError('workspace_changed', 'Submodule pin validation was cancelled.');
+    if (!current()) throw new BridgeError('workspace_changed', t('backend.pin_cancelled'));
     if (failure) throw failure;
     return {
       close,
@@ -51,18 +52,18 @@ async function openPinValidationSession(manager) {
         }
         const resolved = await manager.realpath(root);
         if (!current() || !manager.isCurrentMutation(snapshot, resolved)) {
-          throw new BridgeError('workspace_changed', 'Workspace changed before validating the submodule pin.');
+          throw new BridgeError('workspace_changed', t('backend.changed_before_pin'));
         }
         if (failure) throw failure;
         let result;
         try { result = await client.validateSubmodulePin(root, chain); }
         catch (error) {
-          if (!current()) throw new BridgeError('workspace_changed', 'Submodule pin validation was cancelled.');
+          if (!current()) throw new BridgeError('workspace_changed', t('backend.pin_cancelled'));
           throw error;
         }
         const after = await manager.realpath(root);
         if (!current() || !manager.isCurrentMutation(snapshot, resolved) || after !== resolved) {
-          throw new BridgeError('workspace_changed', 'Workspace changed while validating the submodule pin.');
+          throw new BridgeError('workspace_changed', t('backend.changed_while_pin'));
         }
         return result;
       }
@@ -70,7 +71,7 @@ async function openPinValidationSession(manager) {
   } catch (error) {
     await close();
     if (manager.disposed || epoch !== manager.validationEpoch || pinEpoch !== manager.pinValidationEpoch) {
-      throw new BridgeError('workspace_changed', 'Submodule pin validation was cancelled.');
+      throw new BridgeError('workspace_changed', t('backend.pin_cancelled'));
     }
     throw error;
   }
@@ -85,7 +86,7 @@ function validatePointerBatch(manager, repo, identity, snapshots) {
   const existing = manager.pointerChecks.get(key);
   if (existing) return existing;
   if (manager.activePointerChecks >= 2) {
-    return Promise.reject(new BridgeError('busy', 'Too many submodule pointer checks are running. Try again.'));
+    return Promise.reject(new BridgeError('busy', t('backend.too_many_pointer_checks')));
   }
   manager.activePointerChecks++;
   const epoch = manager.pointerEpoch;
@@ -95,18 +96,18 @@ function validatePointerBatch(manager, repo, identity, snapshots) {
       const snapshot = await manager.mutationSnapshot();
       const resolved = await manager.realpath(repo);
       if (manager.disposed || epoch !== manager.pointerEpoch || !manager.isCurrentMutation(snapshot, resolved)) {
-        throw new BridgeError('workspace_changed', 'Workspace changed before checking submodule pointers.');
+        throw new BridgeError('workspace_changed', t('backend.changed_before_pointers'));
       }
       client = manager.createClient(snapshot.executable, { onStderr: chunk => manager.output?.append(chunk), timeoutMs: 30000 });
       manager.pointerClients.add(client);
       await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
       if (manager.disposed || epoch !== manager.pointerEpoch || !manager.isCurrentMutation(snapshot, resolved)) {
-        throw new BridgeError('workspace_changed', 'Workspace changed before checking submodule pointers.');
+        throw new BridgeError('workspace_changed', t('backend.changed_before_pointers'));
       }
       const result = await client.submodulePointerValidateBatch(repo, identity, snapshots);
       if (manager.disposed || epoch !== manager.pointerEpoch || !manager.isCurrentMutation(snapshot, resolved) ||
           await manager.realpath(repo) !== resolved || !manager.isCurrentMutation(snapshot, resolved)) {
-        throw new BridgeError('workspace_changed', 'Workspace changed while checking submodule pointers.');
+        throw new BridgeError('workspace_changed', t('backend.changed_while_pointers'));
       }
       if (!result || !Array.isArray(result.results) || result.results.length !== snapshots.length ||
           result.results.some(item => !item || typeof item.valid !== 'boolean' ||
@@ -116,7 +117,7 @@ function validatePointerBatch(manager, repo, identity, snapshots) {
       return result;
     } catch (error) {
       if (manager.disposed || epoch !== manager.pointerEpoch) {
-        throw new BridgeError('workspace_changed', 'Submodule pointer check was cancelled.');
+        throw new BridgeError('workspace_changed', t('backend.pointer_cancelled'));
       }
       throw error;
     } finally {
@@ -154,7 +155,7 @@ async function openPreviewFetchSession(manager) {
   try {
     await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
     if (manager.disposed || snapshot.generation !== manager.generation) {
-      throw new BridgeError('workspace_changed', 'Workspace changed before checking fetch.');
+      throw new BridgeError('workspace_changed', t('backend.changed_before_fetch'));
     }
     if (failure) throw failure;
     return {
@@ -162,13 +163,13 @@ async function openPreviewFetchSession(manager) {
       preview: async repo => {
         const repoPath = await manager.realpath(repo);
         if (closing || !manager.isCurrentMutation(snapshot, repoPath)) {
-          throw new BridgeError('workspace_changed', 'Workspace changed before checking fetch.');
+          throw new BridgeError('workspace_changed', t('backend.changed_before_fetch'));
         }
         if (failure) throw failure;
         const result = await client.previewFetch(repoPath);
         const currentPath = await manager.realpath(repo);
         if (closing || !manager.isCurrentMutation(snapshot, repoPath) || currentPath !== repoPath) {
-          throw new BridgeError('workspace_changed', 'Workspace changed while checking fetch.');
+          throw new BridgeError('workspace_changed', t('backend.changed_while_fetch'));
         }
         return result;
       }
@@ -181,23 +182,23 @@ async function openPreviewFetchSession(manager) {
 
 async function readExternalStatus(manager, repo, selection, current) {
   const snapshot = await manager.mutationSnapshot();
-  if (manager.externalStatusClients.size >= 4) throw new BridgeError('busy', 'Too many worktree checks are running. Try again.');
+  if (manager.externalStatusClients.size >= 4) throw new BridgeError('busy', t('backend.too_many_worktree_checks'));
   const client = manager.createClient(snapshot.executable, { onStderr: chunk => manager.output?.append(chunk), abortOnTimeout: true });
   manager.externalStatusClients.add(client);
   try {
     await client.initialize(snapshot.roots, snapshot.rootIdentities, snapshot.rootSources);
     if (snapshot.generation !== manager.generation || !current()) {
-      throw new BridgeError('stale_target', 'Worktree is no longer available.');
+      throw new BridgeError('stale_target', t('backend.worktree_unavailable'));
     }
     const result = await client.request('external_worktree_read', { selection, method: 'status',
       params: { repo, include_worktrees: false, summary_only: true, watched_paths: [] } });
     if (snapshot.generation !== manager.generation || !current()) {
-      throw new BridgeError('stale_target', 'Worktree is no longer available.');
+      throw new BridgeError('stale_target', t('backend.worktree_unavailable'));
     }
     return result;
   } catch (error) {
     if (manager.disposed || snapshot.generation !== manager.generation || !current()) {
-      throw new BridgeError('stale_target', 'Worktree is no longer available.');
+      throw new BridgeError('stale_target', t('backend.worktree_unavailable'));
     }
     throw error;
   } finally {

@@ -1,6 +1,21 @@
 'use strict';
 
 window.GitpaneActivity = post => {
+  const { t } = window.GitpaneI18n;
+  const filters = {
+    active: () => t('view.activity.filter_active'),
+    ready: () => t('view.activity.filter_ready'),
+    all: () => t('view.activity.filter_all'),
+    closed: () => t('view.activity.filter_closed')
+  };
+  const readiness = {
+    ready: () => t('view.activity.readiness_ready'),
+    in_progress: () => t('view.activity.readiness_in_progress'),
+    blocked: () => t('view.activity.readiness_blocked'),
+    deferred: () => t('view.activity.readiness_deferred'),
+    closed: () => t('view.activity.readiness_closed'),
+    open: () => t('view.activity.readiness_open')
+  };
   const get = id => document.getElementById(id);
   const cards = get('cards'), tasks = get('tasks');
   let frame, expanded, focused;
@@ -25,18 +40,18 @@ window.GitpaneActivity = post => {
   function cardRow(card, active) {
     const article = add(cards, 'article', card.focused ? 'focused' : active ? 'dim' : '');
     article.dataset.id = card.handle;
-    button(article, 'action', 'Jump', 'Focus terminal (G)', () => send('goto', card.handle));
+    button(article, 'action', t('view.activity.jump'), t('view.activity.jump_title'), () => send('goto', card.handle));
     const glyph = { working:'◐', blocked:'▲', error:'✕', done:'✓' }[card.state] || '◉';
     const label = [glyph, card.app, card.tag, card.location].filter(Boolean).join(' ');
-    const title = button(article, 'title ' + (card.state || ''), label, 'Show progress and output (Enter)', () => {
+    const title = button(article, 'title ' + (card.state || ''), label, t('view.activity.card_title'), () => {
       expanded = expanded === card.handle ? undefined : card.handle;
       render();
     });
     title.setAttribute('aria-expanded', String(expanded === card.handle));
-    if (card.goal) add(article, 'div', '', 'Goal  ' + card.goal);
+    if (card.goal) add(article, 'div', '', t('view.activity.goal', { goal: card.goal }));
     if (expanded === card.handle) {
       if (card.diagram.length) add(article, 'div', 'working', card.diagram.join('\n'));
-      add(article, 'div', 'muted', card.tail.join('\n') || 'No recent output');
+      add(article, 'div', 'muted', card.tail.join('\n') || t('view.activity.no_output'));
     } else {
       for (const line of card.now) add(article, 'div', 'muted', line);
       if (card.progress) add(article, 'div', 'working', card.progress);
@@ -47,11 +62,11 @@ window.GitpaneActivity = post => {
     const article = add(tasks, 'article', '');
     article.dataset.id = task.id;
     if (task.readiness !== 'closed' && !frame.taskError) {
-      button(article, 'action', task.worktree ? 'Resume' : 'Start', 'Open worktree and launch (w)', () => send('work', task.id));
+      button(article, 'action', task.worktree ? t('view.activity.resume') : t('view.activity.start'), t('view.activity.work_title'), () => send('work', task.id));
     }
     const label = [task.glyph, Number.isInteger(task.priority) ? 'P' + task.priority : '', task.id, task.title];
-    button(article, 'title ' + task.readiness, label.filter(Boolean).join(' '), 'View task details (Enter)', () => send('detail', task.id));
-    const details = [task.readiness.replaceAll('_',' '), task.assignee && '@' + task.assignee,
+    button(article, 'title ' + task.readiness, label.filter(Boolean).join(' '), t('view.activity.detail_title'), () => send('detail', task.id));
+    const details = [readiness[task.readiness]?.() ?? task.readiness.replaceAll('_',' '), task.assignee && '@' + task.assignee,
       task.blocked_by.length && '← ' + task.blocked_by.join(', '), task.worktree && '⎇ ' + task.worktree];
     add(article, 'div', 'muted', details.filter(Boolean).join(' · '));
   }
@@ -66,16 +81,16 @@ window.GitpaneActivity = post => {
     get('activity-pane').hidden = !frame?.showActivity;
     get('tasks-pane').hidden = !frame?.showTasks;
     if (!frame) return;
-    get('filter').textContent = frame.filter;
+    get('filter').textContent = filters[frame.filter]?.() ?? frame.filter;
     get('provider').textContent = clean(frame.provider);
     if (frame.activityError) add(cards, 'div', 'error', frame.activityError);
     if (frame.taskError) add(tasks, 'div', 'error', frame.taskError);
     const focus = frame.cards.find(card => card.focused)?.handle;
     for (const card of frame.cards) cardRow(card, focus);
-    if (frame.omitted) add(cards, 'div', 'muted', frame.omitted + ' more panes');
-    if (!frame.cards.length && !frame.activityError) add(cards, 'div', 'muted', 'No live agents');
+    if (frame.omitted) add(cards, 'div', 'muted', t('view.activity.more_panes', { count: frame.omitted }));
+    if (!frame.cards.length && !frame.activityError) add(cards, 'div', 'muted', t('view.activity.no_agents'));
     for (const task of frame.tasks) taskRow(task);
-    if (!frame.tasks.length && !frame.taskError) add(tasks, 'div', 'muted', frame.provider ? 'No matching tasks' : 'No task store');
+    if (!frame.tasks.length && !frame.taskError) add(tasks, 'div', 'muted', frame.provider ? t('view.activity.no_matching_tasks') : t('view.activity.no_task_store'));
     if (feed) {
       const row = [...feed.children].find(el => el.dataset.id === previous.dataset.id);
       row?.querySelector(active.classList.contains('action') ? '.action' : '.title')?.focus({ preventScroll:true });

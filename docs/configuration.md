@@ -62,6 +62,7 @@ update_position = "top-right" # "top-right" or "top-left"
 expand_worktrees = true       # Show linked worktrees on startup (`w` toggles)
 sort = "alphabetical"         # "alphabetical", "reverse", or "dirty" (`s` cycles)
 show_liveness = true          # Show live multiplexer/agent indicators and Activity auto-follow
+language = "en"               # Press `L` to choose "en", "zh-TW", or "auto" (terminal locale)
 show_worktree_created = false # Creation date under worktree rows (`D` toggles)
 show_worktree_size = false    # Disk size under worktree rows (`z` toggles)
 

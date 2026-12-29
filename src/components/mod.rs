@@ -5,6 +5,8 @@ pub(crate) mod file_list;
 pub(crate) mod git_graph;
 pub(crate) mod github_panel;
 pub(crate) mod graph_menu;
+#[cfg(test)]
+mod i18n_tests;
 pub(crate) mod path_input;
 pub(crate) mod picker;
 pub(crate) mod repo_list;
@@ -22,6 +24,28 @@ use ratatui::text::Span;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::action::Action;
+
+/// Rendered rows. The cell covered by a wide character is dropped, and every
+/// row is checked to still occupy exactly `width` cells.
+#[cfg(test)]
+pub(crate) fn test_screen(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> String {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(draw).unwrap();
+    let buffer = terminal.backend().buffer();
+    let mut text = String::new();
+    for y in 0..height {
+        let mut x = 0;
+        while x < width {
+            let symbol = buffer[(x, y)].symbol();
+            text.push_str(symbol);
+            x += crate::text_width::width(symbol).max(1) as u16;
+        }
+        assert_eq!(x, width, "a wide character crosses the edge in row {y}");
+        text.push('\n');
+    }
+    text
+}
 
 pub(crate) trait Component {
     fn register_action_handler(&mut self, _tx: UnboundedSender<Action>) -> Result<()> {
@@ -51,6 +75,16 @@ pub(crate) trait Component {
     /// that started it is never delivered to that panel and would otherwise stay
     /// armed for the next drag that wanders in.
     fn cancel_drag(&mut self) {}
+}
+
+/// Popup width: `base`, widened when text with wide (East Asian) characters
+/// needs more. `chrome` is the cells taken by borders and padding.
+pub(crate) fn fit_wide_text(base: u16, text: &str, chrome: u16) -> u16 {
+    let cells = crate::text_width::width(text);
+    if cells == text.chars().count() {
+        return base;
+    }
+    base.max(u16::try_from(cells).map_or(u16::MAX, |cells| cells.saturating_add(chrome)))
 }
 
 /// Case-insensitive substring filter over a list of item strings.

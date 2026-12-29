@@ -27,6 +27,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use crate::i18n::t;
 use crate::repo_id::boundary_path;
 use crate::session::backends::{AgentState, AgentStatus, LivePane, types::clean_single_line};
 use crate::session::liveness;
@@ -52,14 +53,14 @@ pub(crate) enum T3Error {
 }
 
 impl T3Error {
-    pub(crate) const fn reason(self) -> &'static str {
+    pub(crate) fn reason(self) -> &'static str {
         match self {
-            Self::NotInstalled => "t3 command not found. Set [t3] command",
-            Self::NotRunning => "T3 Code is not running",
-            Self::TimedOut => "t3 did not answer in time",
-            Self::CommandFailed => "t3 thread command failed",
-            Self::TooMuchOutput => "t3 listed more thread data than gitpane reads (1 MiB)",
-            Self::UnexpectedOutput => "t3 returned output gitpane does not understand",
+            Self::NotInstalled => t!("t3.missing"),
+            Self::NotRunning => t!("t3.offline"),
+            Self::TimedOut => t!("t3.timeout"),
+            Self::CommandFailed => t!("t3.command_failed"),
+            Self::TooMuchOutput => t!("t3.limit"),
+            Self::UnexpectedOutput => t!("t3.unexpected"),
         }
     }
 }
@@ -123,11 +124,11 @@ impl T3Thread {
                 cwd: root.clone(),
                 label: None,
                 status: Some(AgentStatus {
-                    state: self.status.state?,
+                    state: self.status.state()?,
                     kind: None,
                     app: Some(self.app.clone()),
                     title: None,
-                    message: Some(self.status.label.to_owned()),
+                    message: Some(self.status.label().to_owned()),
                     progress: None,
                 }),
                 focused: false,
@@ -205,7 +206,7 @@ fn probe_with(
     rows.retain(ThreadRow::is_current);
     // Spend lookups on the states people act on first; the sort is stable, so
     // T3's newest-first order survives within each state.
-    rows.sort_by_key(|row| std::cmp::Reverse(row.status().state.map_or(0, AgentState::priority)));
+    rows.sort_by_key(|row| std::cmp::Reverse(row.status().state().map_or(0, AgentState::priority)));
 
     let mut folders = HashMap::new();
     let mut pending = Vec::new();

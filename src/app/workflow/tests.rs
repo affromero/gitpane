@@ -371,3 +371,71 @@ fn inbox_scope_controls_shortcut_badge_title_and_help_entry() {
     assert!(modal_screen.contains("PR inbox · alpha · Review requests"));
     assert!(modal_screen.contains("org/alpha #42"));
 }
+
+/// Renders the overlay and returns its text, checking that both side borders
+/// of the popup survive wide characters on every row.
+fn zh_overlay(app: &App, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| app.draw_workflow(frame, frame.area()))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let popup = width.min(86);
+    let left = (width - popup) / 2;
+    let top = (height - height.min(18)) / 2;
+    for y in top + 1..top + height.min(18) - 1 {
+        for x in [left, left + popup - 1] {
+            assert_eq!(buffer[(x, y)].symbol(), "│", "row {y} column {x}");
+        }
+    }
+    let mut text = String::new();
+    for y in 0..height {
+        let mut x = 0;
+        while x < width {
+            let symbol = buffer[(x, y)].symbol();
+            text.push_str(symbol);
+            x += crate::text_width::width(symbol).max(1) as u16;
+        }
+        text.push('\n');
+    }
+    text
+}
+
+#[test]
+fn zh_tw_inbox_list_and_preview_keep_borders_and_columns() {
+    crate::i18n::set_language("zh-TW");
+    let mut app = App::new(Config {
+        root_dirs: vec![],
+        ..Config::default()
+    })
+    .unwrap();
+    app.workflow.open = true;
+    app.workflow.key = Some(InboxKey::Local);
+    app.workflow.rows = Some(Ok(InboxList::PullRequests(vec![sample_pr(
+        "owner/repo",
+        7,
+        &"修正中文標題".repeat(10),
+    )])));
+    for (width, height) in [(100, 24), (41, 10)] {
+        let text = zh_overlay(&app, width, height);
+        assert!(text.contains("PR 收件匣 · 審查請求"), "{text}");
+        assert!(text.contains("owner/repo #7"), "{text}");
+    }
+
+    app.mux = crate::session::env::Multiplexer::None;
+    app.workflow.detail = true;
+    app.workflow.complete_preview(
+        0,
+        Ok(Preview {
+            title: "中文預覽".into(),
+            body: String::new(),
+            targets: vec![(PathBuf::from("/work/功能"), vec!["agent".into()])],
+        }),
+    );
+    for (width, height) in [(100, 24), (41, 12)] {
+        let text = zh_overlay(&app, width, height);
+        assert!(text.contains("工作樹    功能"), "{text}");
+        // The session row starts in the same column as the worktree name.
+        assert!(text.contains("工作階段  agent"), "{text}");
+    }
+}

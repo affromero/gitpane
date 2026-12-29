@@ -6,6 +6,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::action::Action;
 use crate::git::status::RepoStatus;
+use crate::i18n::t;
 use crate::repo_id::RepoId;
 use crate::session::backends::{LivePane, LiveSummary};
 use crate::session::t3::T3Pane;
@@ -729,9 +730,9 @@ impl RepoList {
                 let entry = self.repos.get(*ri)?;
                 let (parent, submodule) = self.submodule_at(*ri, *wi, *si)?;
                 if submodule.state == Some(crate::git::status::SubmoduleState::Uninitialized) {
-                    return Some(Action::Error(format!(
-                        "Submodule {} is not initialized",
-                        submodule.path.display()
+                    return Some(Action::Error(t!(
+                        "repos.submodule_uninitialized",
+                        path = submodule.path.display()
                     )));
                 }
                 Some(Action::SelectWorktree {

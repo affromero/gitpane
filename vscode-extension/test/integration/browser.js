@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const i18nClient = require('./i18n-client');
 const { spawnSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 
@@ -1156,13 +1157,13 @@ const scenario = String.raw`
         check('detail line shows the date and size at ' + width, line.children[0].textContent.startsWith('created ') &&
           line.children[1].textContent === 'disk 1.8 GiB');
         check('detail tooltip explains the estimate at ' + width,
-          line.children[1].title.includes('not the space removing the worktree would free'));
+          line.children[1].title.includes('may free less space than shown'));
       }
     }
     check('detail values are part of the accessible label', items().filter(item =>
       item.getAttribute('aria-label').includes('disk 1.8 GiB') && item.getAttribute('aria-label').includes('created ')).length === 2);
     check('detail explanations are described without a pointer', items().filter(item =>
-      item.getAttribute('aria-description')?.includes('not the space removing the worktree would free')).length === 2);
+      item.getAttribute('aria-description')?.includes('may free less space than shown')).length === 2);
     // Once per time the switch comes on: the plain snapshots above turned it off.
     check('listed worktree rows are reported', reports().length === 2 && reports().every(report =>
       JSON.stringify(report.ids) === JSON.stringify(['detail-inside', 'detail-outside'])));
@@ -1244,7 +1245,7 @@ function documentFor(theme, restored = false) {
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-gitpane-test'; script-src 'nonce-gitpane-test'"><style nonce="gitpane-test">:root {${colors}}\n${stylesheet}</style></head>
 <body class="vscode-${theme}"><div id="messages" aria-live="polite"></div><div class="search-toolbar"><button id="start-search" type="button">⌕</button><div id="search-box" hidden><input id="file-search" type="search"><button id="search-prev" type="button" disabled>↑</button><button id="search-next" type="button" disabled>↓</button><div id="search-status" role="status"></div></div></div><div id="repositories" role="tree" aria-label="Gitpane repositories"></div>
 <script nonce="gitpane-test">window.posted=[];window.ackStates=[];window.savedState=${restored ? JSON.stringify({ expanded: ['repo:restored', 'worktree:restored-child'], worktreeVisibility: [['d'.repeat(64), false]], appliedWorktreeReveals: ['already-revealed'] }) : '{}'};window.acquireVsCodeApi=()=>({postMessage:m=>{window.posted.push(m);if(m.type==='ackWorktreeReveal')window.ackStates.push(structuredClone(window.savedState));},getState:()=>window.savedState,setState:s=>window.savedState=s});</script>
-<script nonce="gitpane-test">${themeClient}</script><script nonce="gitpane-test">${fileMenuClient}</script><script nonce="gitpane-test">${repositoryLabel}</script><script nonce="gitpane-test">${detailsClient}</script><script nonce="gitpane-test">${rowsClient}</script><script nonce="gitpane-test">${columnResize}</script><script nonce="gitpane-test">${client}</script><script nonce="gitpane-test">${restored ? restoreScenario : scenario.replace('SNAPSHOT_BASE64', encodedSnapshot)}</script></body></html>`;
+${i18nClient('gitpane-test')}<script nonce="gitpane-test">${themeClient}</script><script nonce="gitpane-test">${fileMenuClient}</script><script nonce="gitpane-test">${repositoryLabel}</script><script nonce="gitpane-test">${detailsClient}</script><script nonce="gitpane-test">${rowsClient}</script><script nonce="gitpane-test">${columnResize}</script><script nonce="gitpane-test">${client}</script><script nonce="gitpane-test">${restored ? restoreScenario : scenario.replace('SNAPSHOT_BASE64', encodedSnapshot)}</script></body></html>`;
 }
 
 function run(theme, restored = false) {

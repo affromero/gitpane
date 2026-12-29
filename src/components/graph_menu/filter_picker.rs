@@ -14,6 +14,7 @@ use ratatui::{
 use crate::action::Action;
 use crate::components::ListFilter;
 use crate::git::graph::GraphFilters;
+use crate::i18n::t;
 use crate::theme::Theme;
 
 #[derive(Clone, Copy)]
@@ -24,8 +25,19 @@ enum Category {
     Views,
 }
 
-const REF_CHOICES: [&str; 4] = ["Local branches", "Remote branches", "Tags", "Stashes"];
-const VIEW_CHOICES: [&str; 1] = ["First-parent only"];
+/// Ref rows, in the order `toggle_choice` indexes them.
+fn ref_choices() -> [&'static str; 4] {
+    [
+        t!("graph.ref_local"),
+        t!("graph.ref_remote"),
+        t!("graph.ref_tags"),
+        t!("graph.ref_stashes"),
+    ]
+}
+
+fn view_choices() -> [&'static str; 1] {
+    [t!("graph.view_first_parent")]
+}
 
 /// Modal multi-select picker for graph branches and authors.
 pub(crate) struct GraphFilterPicker {
@@ -84,9 +96,9 @@ impl GraphFilterPicker {
             Category::Refs => Some(self.hint_for_list().to_string()),
             Category::Views => Some(
                 if self.searching {
-                    " type to filter · ↑↓ move · Space toggle · Esc clear · ← back "
+                    t!("graph.hint_searching")
                 } else {
-                    " ↑↓ move · Space toggle · ← back "
+                    t!("graph.hint_views")
                 }
                 .to_string(),
             ),
@@ -95,9 +107,9 @@ impl GraphFilterPicker {
 
     fn hint_for_list(&self) -> &'static str {
         if self.searching {
-            " type to filter · ↑↓ move · Space toggle · Esc clear · ← back "
+            t!("graph.hint_searching")
         } else {
-            " ↑↓ move · Space toggle · / filter · a all · x none · i invert · ← back "
+            t!("graph.hint_list")
         }
     }
 
@@ -133,8 +145,8 @@ impl GraphFilterPicker {
         match self.category {
             Some(Category::Branches) => self.branches.clone(),
             Some(Category::Authors) => self.authors.clone(),
-            Some(Category::Refs) => REF_CHOICES.iter().map(ToString::to_string).collect(),
-            Some(Category::Views) => VIEW_CHOICES.iter().map(ToString::to_string).collect(),
+            Some(Category::Refs) => ref_choices().iter().map(ToString::to_string).collect(),
+            Some(Category::Views) => view_choices().iter().map(ToString::to_string).collect(),
             None => Vec::new(),
         }
     }
@@ -168,7 +180,7 @@ impl GraphFilterPicker {
 
     fn selection_summary(values: Option<&BTreeSet<String>>, total: usize) -> String {
         match values {
-            None => "all".to_string(),
+            None => t!("graph.summary_all").to_string(),
             Some(values) => format!("{}/{}", values.len(), total),
         }
     }
@@ -412,10 +424,10 @@ impl GraphFilterPicker {
         let choices = &self.choices_cache;
         let (title, items, height, longest) = if let Some(category) = self.category {
             let category_name = match category {
-                Category::Branches => "Branches",
-                Category::Authors => "Authors",
-                Category::Refs => "Refs",
-                Category::Views => "Views",
+                Category::Branches => t!("graph.category_branches"),
+                Category::Authors => t!("graph.category_authors"),
+                Category::Refs => t!("graph.category_refs"),
+                Category::Views => t!("graph.category_views"),
             };
             let visible_n = if self.filter.is_active() {
                 self.filter.count()
@@ -428,12 +440,12 @@ impl GraphFilterPicker {
                 .max()
                 .unwrap_or(0);
             let mut items: Vec<ListItem<'_>> = vec![
-                ListItem::new(" ├─ All "),
-                ListItem::new(" ├─ None "),
-                ListItem::new(" ├─ Invert "),
+                ListItem::new(t!("graph.row_all")),
+                ListItem::new(t!("graph.row_none")),
+                ListItem::new(t!("graph.row_invert")),
             ];
             if visible_n == 0 {
-                items.push(ListItem::new(" └─ No matches "));
+                items.push(ListItem::new(t!("graph.row_no_matches")));
             } else {
                 for fpos in 0..visible_n {
                     let Some(real) = self.filter.visible_at(fpos) else {
@@ -484,7 +496,11 @@ impl GraphFilterPicker {
                 String::new()
             };
             (
-                format!(" Graph filters / {category_name}{query_tail}"),
+                t!(
+                    "graph.filters_category_title",
+                    category = category_name,
+                    query = query_tail
+                ),
                 items,
                 visible_n.max(1) as u16 + 5,
                 longest,
@@ -492,17 +508,21 @@ impl GraphFilterPicker {
         } else {
             let longest = 0;
             let items: Vec<ListItem<'_>> = vec![
-                ListItem::new(format!(
-                    " ├─ Branches ({}) ",
-                    Self::selection_summary(self.filters.branches.as_ref(), self.branches.len())
+                ListItem::new(t!(
+                    "graph.row_branches",
+                    summary = Self::selection_summary(
+                        self.filters.branches.as_ref(),
+                        self.branches.len()
+                    )
                 )),
-                ListItem::new(format!(
-                    " ├─ Authors ({}) ",
-                    Self::selection_summary(self.filters.authors.as_ref(), self.authors.len())
+                ListItem::new(t!(
+                    "graph.row_authors",
+                    summary =
+                        Self::selection_summary(self.filters.authors.as_ref(), self.authors.len())
                 )),
-                ListItem::new(format!(
-                    " ├─ Refs ({}/4) ",
-                    [
+                ListItem::new(t!(
+                    "graph.row_refs",
+                    count = [
                         self.filters.refs.local,
                         self.filters.refs.remote,
                         self.filters.refs.tags,
@@ -512,17 +532,17 @@ impl GraphFilterPicker {
                     .filter(|enabled| *enabled)
                     .count()
                 )),
-                ListItem::new(format!(
-                    " ├─ Views ({}) ",
-                    if self.first_parent {
-                        "1 active"
+                ListItem::new(t!(
+                    "graph.row_views",
+                    summary = if self.first_parent {
+                        t!("graph.summary_one_active")
                     } else {
-                        "default"
+                        t!("graph.summary_default")
                     }
                 )),
-                ListItem::new(" └─ Reset filters "),
+                ListItem::new(t!("graph.row_reset")),
             ];
-            (" Graph filters ".to_string(), items, 7, longest)
+            (t!("graph.filters_title").to_string(), items, 7, longest)
         };
         let height = height.min(area.height.saturating_sub(4)).max(5);
         // Width follows the longest visible choice so long branch/author names

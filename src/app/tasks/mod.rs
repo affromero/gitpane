@@ -22,6 +22,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::action::{Action, TasksAction};
 use crate::components::tasks_panel::{TaskFetchState, TasksPanel};
+use crate::i18n::t;
 use crate::repo_id::RepoId;
 use crate::tasks::binding::{
     resolve_worktree_task, set_branch_task_id, task_branch_name, worktree_for_task,
@@ -154,10 +155,7 @@ impl App {
     /// Manual `T` toggle: show or hide the Tasks panel independently of GitHub.
     pub(in crate::app) fn toggle_tasks_panel(&mut self) {
         if !self.config.tasks.enabled {
-            self.error_message = Some((
-                "Tasks panel disabled ([tasks] enabled = false)".to_string(),
-                Instant::now(),
-            ));
+            self.error_message = Some((t!("task.disabled").to_string(), Instant::now()));
             return;
         }
         if self.wants_tasks_panel() {
@@ -394,7 +392,7 @@ impl App {
                 let Some(provider) = tasks::resolve_provider(&repo_id.0, &self.config.tasks) else {
                     self.tasks.panel.set_detail_loaded(
                         generation,
-                        Err("No task provider configured for this repository".to_owned()),
+                        Err(t!("task.no_provider_configured").to_owned()),
                     );
                     return Ok(());
                 };
@@ -456,7 +454,7 @@ impl App {
                     }
                     self.launch_task(worktree_path, task_id.clone(), task_title, tui)?;
                     self.success_message = Some((
-                        format!("Started {task_id} in worktree '{branch}'"),
+                        t!("task.started", id = task_id, branch = branch),
                         Instant::now(),
                     ));
                 }
@@ -501,7 +499,7 @@ impl App {
     ) -> Result<()> {
         if readiness == TaskReadiness::Closed {
             self.action_tx
-                .send(Action::Error(format!("Task {task_id} is already closed")))?;
+                .send(Action::Error(t!("task.closed", id = task_id)))?;
             return Ok(());
         }
         let repo_path = repo_id.0.clone();
@@ -519,17 +517,13 @@ impl App {
                 worktree_branch: existing_branch,
             })?;
             self.launch_task(existing_path, task_id.clone(), task_title, tui)?;
-            self.success_message = Some((
-                format!("Opened existing worktree for {task_id}"),
-                Instant::now(),
-            ));
+            self.success_message = Some((t!("task.opened_existing", id = task_id), Instant::now()));
             return Ok(());
         }
 
         let Some(provider) = tasks::resolve_provider(&repo_path, &self.config.tasks) else {
-            self.action_tx.send(Action::Error(
-                "No task provider detected for this repository".to_owned(),
-            ))?;
+            self.action_tx
+                .send(Action::Error(t!("task.no_provider_detected").to_owned()))?;
             return Ok(());
         };
         let branch = task_branch_name(&task_id, &task_title);
@@ -551,15 +545,15 @@ impl App {
                 }
                 let args = crate::git::worktree_ops::create_arguments(&bg_branch, &bg_wt_path);
                 let output = crate::git::process::run_git_op_capturing(&repo_path, &args)
-                    .map_err(|error| format!("git worktree add failed: {error}"))?;
+                    .map_err(|error| t!("gitop.worktree_add_failed", error = error))?;
                 if !output.status.success() {
                     let stderr = String::from_utf8_lossy(&output.stderr);
                     let first = stderr
                         .lines()
                         .find(|line| !line.trim().is_empty())
-                        .unwrap_or("unknown error")
+                        .unwrap_or(t!("gitop.unknown_error"))
                         .trim();
-                    return Err(format!("git worktree add failed: {first}"));
+                    return Err(t!("gitop.worktree_add_failed", error = first));
                 }
                 set_branch_task_id(&repo_path, &bg_branch, &bg_task_id)?;
                 Ok(())
@@ -637,7 +631,7 @@ impl App {
                     let _ = self.tx.send(Action::Tasks(TasksAction::Fetched {
                         repo_id: self.repo_id.clone(),
                         generation: self.generation,
-                        result: Err("Task fetch aborted".to_owned()),
+                        result: Err(t!("task.aborted").to_owned()),
                     }));
                 }
             }

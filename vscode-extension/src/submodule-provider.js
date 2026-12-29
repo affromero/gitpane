@@ -9,6 +9,7 @@ const { relativeFile: safeRelative, scopedFile, validRecord, validatePage } = re
 const { isPointerComparison, openPointerDiff } = require('./submodule-pointer-diff');
 const { openGitlinkDiff } = require('./gitlink-diff');
 const { createLiveGitSide } = require('./git-side-documents');
+const { t } = require('./i18n');
 
 class SubmoduleProvider {
   constructor(tree, backend, git, options = {}) {
@@ -79,7 +80,7 @@ class SubmoduleProvider {
         failed = true;
         watch.retryAt = Date.now() + 5000;
         if (this.graphWatch === watch && !this.disposed && watch.current() && error?.code !== 'workspace_changed') {
-          await this.vscode.window.showErrorMessage(`Gitpane submodule: ${error.message}`);
+          await this.vscode.window.showErrorMessage(t('submodule.provider_failed', { message: error.message }));
         }
       } finally {
         watch.pending = false;
@@ -131,17 +132,17 @@ class SubmoduleProvider {
     try {
       await this.openLevel(selected, generation, [], pinDirect);
     } catch (error) {
-      if (guard()) await this.vscode.window.showErrorMessage(`Gitpane submodule: ${error.message}`);
+      if (guard()) await this.vscode.window.showErrorMessage(t('submodule.provider_failed', { message: error.message }));
     } finally { if (this.generation === generation) this.openingGuard = undefined; }
   }
 
   async openLevel(selected, generation, ancestors, pinDirect = false) {
       const parentToken = selected?.repo && this.tree.repositoryToken(selected.repo);
       const currentNode = ancestors.length ? selected : this.current(selected, generation, parentToken);
-      if (!currentNode) throw new Error('The submodule is no longer in the workspace.');
+      if (!currentNode) throw new Error(t('submodule.not_in_workspace'));
       const node = currentNode.record ? { ...currentNode, record: structuredClone(currentNode.record) } : currentNode;
-      if (ancestors.length >= 32) throw new Error('The submodule nesting limit was reached.');
-      if (!validRecord(node.record)) throw new Error('The selected submodule change is invalid.');
+      if (ancestors.length >= 32) throw new Error(t('submodule.nesting_limit'));
+      if (!validRecord(node.record)) throw new Error(t('submodule.change_invalid'));
       const checkFrames = async (frames, persistent = false) => {
         const current = () => frames.every(frame => persistent ? frame.currentLink() : frame.current());
         if (!current()) return false;
@@ -154,15 +155,15 @@ class SubmoduleProvider {
       const selectedPath = path.join(node.repo.rootUri.fsPath, ...relative.split('/'));
       if (!safeRelative(relative) || path.relative(selectedPath, node.change.uri.fsPath) || !(node.record?.is_submodule ||
         isSubmodule(node.repo.rootUri.fsPath, node.change.uri.fsPath, node.repo.state.submodules))) {
-        throw new Error('The selected change is not a current submodule.');
+        throw new Error(t('submodule.not_current'));
       }
       const group = node.record?.group || node.group;
       const originalPath = node.record?.kind === 'index_renamed' ? node.record.original_path : undefined;
-      if (originalPath !== undefined && !safeRelative(originalPath)) throw new Error('The submodule has an invalid original path.');
+      if (originalPath !== undefined && !safeRelative(originalPath)) throw new Error(t('submodule.original_path_invalid'));
       const result = await this.backend.inspectSubmodule(node.repo.rootUri.fsPath, relative, group, originalPath);
       const validOid = value => value === null || (typeof value === 'string' && /^[a-f0-9]{40,64}$/.test(value));
       if (result && (!Object.hasOwn(result, 'parent_identity') || !Object.hasOwn(result, 'child_identity'))) {
-        throw new Error('The configured Gitpane backend does not support submodule identity checks. Update the backend and try again.');
+        throw new Error(t('submodule.identity_unsupported'));
       }
       if (!result || typeof result.repo !== 'string' || !path.isAbsolute(result.repo) ||
         !validOid(result.base_oid) || !validOid(result.head_oid) ||
@@ -172,7 +173,7 @@ class SubmoduleProvider {
         !Array.isArray(result.pointer_files)) {
         throw new Error('Gitpane returned invalid submodule details.');
       }
-      if (!this.childCurrent(node, generation, result.repo, parentToken)) throw new Error('The submodule is no longer in the workspace.');
+      if (!this.childCurrent(node, generation, result.repo, parentToken)) throw new Error(t('submodule.not_in_workspace'));
       const childUri = this.vscode.Uri.file(result.repo);
       const revision = this.tree.repositoryRevision(childUri);
       const matchesChild = repo => this.childCurrent(node, generation, result.repo, parentToken, repo, this.tree.repositoryToken(repo));
@@ -183,7 +184,7 @@ class SubmoduleProvider {
         child_head_oid: result.child_head_oid, parent_identity: result.parent_identity, child_identity: result.child_identity };
       const preFrame = { link, current: () => this.childCurrent(node, generation, result.repo, parentToken),
         currentLink: () => this.childCurrent(node, generation, result.repo, parentToken, undefined, undefined, true) };
-      if (!await checkFrames([...ancestors, preFrame])) throw new Error('The submodule changed; refresh and try again.');
+      if (!await checkFrames([...ancestors, preFrame])) throw new Error(t('submodule.changed_refresh'));
       const opened = await this.git.openRepository(childUri);
       const expectedRevision = revision + (existingToken === undefined ? 1 : 0);
       const child = this.git.repositories.find(matchesChild);
@@ -192,16 +193,16 @@ class SubmoduleProvider {
           this.tree.repositoryRevision(childUri) !== expectedRevision ||
           (existingToken !== undefined && existingToken !== childToken) ||
           !this.childCurrent(node, generation, result.repo, parentToken, child, childToken)) {
-        throw new Error('The submodule is unavailable or no longer in the workspace.');
+        throw new Error(t('submodule.unavailable'));
       }
-      const fixedChoices = [{ label: 'Open Commit Graph', kind: 'graph' }];
-      if (this.pins) fixedChoices.push({ label: 'Pin Submodule in Gitpane', kind: 'pin' });
+      const fixedChoices = [{ label: t('menu.open_graph'), kind: 'graph' }];
+      if (this.pins) fixedChoices.push({ label: t('submodule.pin_in_gitpane'), kind: 'pin' });
       for (const file of result.pointer_files) {
         if (!file || !safeRelative(file.path) || !['A', 'D', 'M', 'R', '?'].includes(file.status) ||
           (file.status === 'R' && !safeRelative(file.old_path)) || typeof file.is_submodule !== 'boolean') {
           throw new Error('Gitpane returned an invalid submodule change.');
         }
-        fixedChoices.push({ label: file.path, description: `Committed ${file.status}`, kind: 'pointer', file });
+        fixedChoices.push({ label: file.path, description: t('submodule.committed', { status: file.status }), kind: 'pointer', file });
       }
       const ownCurrent = persistent => this.childCurrent(node, generation, result.repo, parentToken, child, childToken, persistent);
       const currentChild = () => ancestors.every(ancestor => ancestor.current()) && ownCurrent(false);
@@ -213,16 +214,16 @@ class SubmoduleProvider {
         childToken, currentChild, currentLink, checkHead,
         ancestorKey: JSON.stringify([...ancestors, frame].map(item => item.link)), contextKey };
       const pin = async () => {
-        if (!this.pins) throw new Error('Submodule pins are unavailable.');
+        if (!this.pins) throw new Error(t('submodule.pins_unavailable'));
         const links = [...ancestors, frame].map(item => item.link);
         await this.pins.pin(links[0].repo, links, currentChild, checkHead);
       };
-      if (!await checkHead()) throw new Error('The submodule HEAD changed; refresh and try again.');
-      const initialChoices = [...fixedChoices, { label: 'Browse working changes', kind: 'browse' }];
+      if (!await checkHead()) throw new Error(t('submodule.head_changed'));
+      const initialChoices = [...fixedChoices, { label: t('submodule.browse_working'), kind: 'browse' }];
       const initial = pinDirect ? initialChoices.find(choice => choice.kind === 'pin') :
-        await this.vscode.window.showQuickPick(initialChoices, { placeHolder: `Inspect ${relative}`, matchOnDescription: true });
+        await this.vscode.window.showQuickPick(initialChoices, { placeHolder: t('submodule.inspect_placeholder', { path: relative }), matchOnDescription: true });
       if (!initial || !initialChoices.includes(initial)) return;
-      if (!await checkHead()) throw new Error('The submodule changed; refresh and try again.');
+      if (!await checkHead()) throw new Error(t('submodule.changed_refresh'));
       if (initial.kind === 'pin') return await pin();
       const graphContext = { current: currentLink, verifyAncestors: () => checkHead(true),
         ancestorKey: pointerOptions.ancestorKey, contextKey };
@@ -236,21 +237,22 @@ class SubmoduleProvider {
         let page = validatePage(await session.begin(), undefined, 0);
         let chosen;
         for (;;) {
-          if (!await checkHead()) throw new Error('The submodule changed; refresh and try again.');
-          const labels = { merge: 'Conflicts', index: 'Staged', working: 'Unstaged', untracked: 'Untracked' };
+          if (!await checkHead()) throw new Error(t('submodule.changed_refresh'));
+          const labels = { merge: t('change.group_conflicts'), index: t('change.group_staged'),
+            working: t('change.group_unstaged'), untracked: t('change.group_untracked') };
           const choices = [...fixedChoices, ...page.changes.map(record => ({
             label: record.kind === 'untracked_directory' ? `${record.path}/` : record.path,
             description: labels[record.group], kind: 'change', record
           }))];
-          if (page.previous_cursor !== null) choices.push({ label: 'Previous changes', kind: 'previous' });
-          if (page.next_cursor !== null) choices.push({ label: 'Next changes', kind: 'next' });
-          chosen = await this.vscode.window.showQuickPick(choices, { placeHolder: `Inspect ${relative}`, matchOnDescription: true });
+          if (page.previous_cursor !== null) choices.push({ label: t('submodule.previous_changes'), kind: 'previous' });
+          if (page.next_cursor !== null) choices.push({ label: t('submodule.next_changes'), kind: 'next' });
+          chosen = await this.vscode.window.showQuickPick(choices, { placeHolder: t('submodule.inspect_placeholder', { path: relative }), matchOnDescription: true });
           if (!chosen || !choices.includes(chosen)) return;
-          if (!await checkHead()) throw new Error('The submodule changed; refresh and try again.');
+          if (!await checkHead()) throw new Error(t('submodule.changed_refresh'));
           if (!['previous', 'next'].includes(chosen.kind)) break;
           const cursor = chosen.kind === 'previous' ? page.previous_cursor : page.next_cursor;
           const next = validatePage(await session.next(page.snapshot, cursor), page.snapshot, cursor);
-          if (next.revision !== page.revision) throw new Error('The submodule changed; refresh and try again.');
+          if (next.revision !== page.revision) throw new Error(t('submodule.changed_refresh'));
           page = next;
         }
         if (chosen.kind === 'graph') return await this.openGuardedGraph(child, node, currentChild, checkHead, graphContext);
@@ -263,10 +265,10 @@ class SubmoduleProvider {
           return await this.openPointer(child, result, chosen.file, pointerOptions);
         }
         const record = structuredClone(chosen.record);
-        if (record.kind === 'untracked_directory') throw new Error('Open the nested repository to inspect its changes.');
+        if (record.kind === 'untracked_directory') throw new Error(t('submodule.open_nested'));
         const checked = await this.backend.verifyChanges(child.rootUri.fsPath, record);
         if (!await checkHead() || !validRecord(checked?.change) || JSON.stringify(checked.change) !== JSON.stringify(record)) {
-          throw new Error('The submodule change is no longer available.');
+          throw new Error(t('submodule.change_unavailable'));
         }
         // This URI identifies the Git record; it is not read from the filesystem.
         // A changed file or link is checked separately before it is opened.
@@ -276,7 +278,7 @@ class SubmoduleProvider {
           session.close();
           sessionClosed = true;
           if (isPointerComparison(record)) {
-            if (!this.linkDocuments) throw new Error('Submodule pointer diffs are unavailable.');
+            if (!this.linkDocuments) throw new Error(t('submodule.pointer_unavailable'));
             const nested = { repo: child, repoToken: childToken, group: record.group, record, change: { uri }, fileId: record.path };
             const pointerProvider = {
               currentChange: () => currentChild() ? nested : undefined,
@@ -300,7 +302,7 @@ class SubmoduleProvider {
             });
           }
           if (record.group === 'working' && record.kind === 'working_renamed') {
-            throw new Error('Working submodule renames cannot be compared yet.');
+            throw new Error(t('submodule.renames_unsupported'));
           }
           const nested = { repo: child, group: record.group, record, change: { uri } };
           return await this.openLevel(nested, generation, [...ancestors, frame]);
@@ -317,10 +319,10 @@ class SubmoduleProvider {
           const sideUri = this.vscode.Uri.file(target);
           const stat = fs.lstatSync(target);
           if (!stat.isSymbolicLink()) {
-            if (!stat.isFile()) throw new Error('The changed file is unavailable.');
+            if (!stat.isFile()) throw new Error(t('change.file_unavailable'));
             return sideUri;
           }
-          if (!this.linkDocuments) throw new Error('Symlink diffs are unavailable.');
+          if (!this.linkDocuments) throw new Error(t('submodule.symlink_unavailable'));
           const verify = async () => {
             if (!await checkHead(true)) return false;
             const current = await this.backend.verifyChanges(child.rootUri.fsPath, record);
@@ -331,10 +333,10 @@ class SubmoduleProvider {
           return this.linkDocuments.create(sideUri, child.rootUri.fsPath, side.filePath, currentLink, verify, revision);
         };
         const [left, right] = await Promise.all([resolve(plan.left), resolve(plan.right)]);
-        if (!await checkHead()) throw new Error('The submodule changed; refresh and try again.');
+        if (!await checkHead()) throw new Error(t('submodule.changed_refresh'));
         const finalRecord = await this.backend.verifyChanges(child.rootUri.fsPath, record);
         if (!validRecord(finalRecord?.change) || JSON.stringify(finalRecord.change) !== JSON.stringify(record) || !currentChild()) {
-          throw new Error('The submodule changed; refresh and try again.');
+          throw new Error(t('submodule.changed_refresh'));
         }
         await this.vscode.commands.executeCommand('vscode.diff', left, right, richDiffTitle(uri.fsPath, record.group, plan));
       } finally { if (!sessionClosed) session.close(); }
@@ -360,7 +362,7 @@ class SubmoduleProvider {
         readHistorical: (commit, relative, oid, mode) => this.backend.submoduleHistoricalContent(repo.rootUri.fsPath,
           result.child_identity, commit, relative, oid, mode),
         verifyAncestors: () => options.checkHead(true), ancestorKey: options.ancestorKey, contextKey: options.contextKey,
-        title: `${path.join(repo.rootUri.fsPath, file.path)} (submodule)` });
+        title: t('submodule.diff_title', { path: path.join(repo.rootUri.fsPath, file.path) }) });
     }
     const uri = this.vscode.Uri.file(path.join(repo.rootUri.fsPath, file.path));
     const old = file.status === 'R' ? this.vscode.Uri.file(path.join(repo.rootUri.fsPath, file.old_path)) : uri;
@@ -375,8 +377,8 @@ class SubmoduleProvider {
       file.status === 'A' || !result.base_oid ? empty : makeSide(old, result.base_oid),
       file.status === 'D' || !result.head_oid ? empty : makeSide(uri, result.head_oid)
     ]);
-    if (!options.currentChild() || !await options.checkHead()) throw new Error('The submodule changed; refresh and try again.');
-    await this.vscode.commands.executeCommand('vscode.diff', left, right, `${uri.fsPath} (submodule)`);
+    if (!options.currentChild() || !await options.checkHead()) throw new Error(t('submodule.changed_refresh'));
+    await this.vscode.commands.executeCommand('vscode.diff', left, right, t('submodule.diff_title', { path: uri.fsPath }));
   }
 
   dispose() { this.disposed = true; this.generation++; this.clearGraphWatch(); this.graphSubscription?.dispose(); }

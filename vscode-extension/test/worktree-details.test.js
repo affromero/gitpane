@@ -234,12 +234,43 @@ test('recalculate explains why there is nothing to do', async () => {
   assert.equal(host.registered.size, 0);
 });
 
+const i18n = require('../src/i18n');
+const { createTranslator } = require('../src/i18n/runtime');
+
 function wording() {
-  const window = {};
+  const data = i18n.viewMessagesTag().match(/>(.*)<\/script>/)[1];
+  const { language, messages } = JSON.parse(data);
+  const window = { GitpaneI18n: createTranslator(language, [messages]) };
   const source = fs.readFileSync(path.join(__dirname, '../src/webview/worktree-details.js'), 'utf8');
   new Function('window', source)(window);
   return window.GitpaneWorktreeDetails;
 }
+
+test('worktree commands and fresh webviews follow the language without translating Git paths', async t => {
+  const { host, details } = commandFixture();
+  t.after(() => {
+    i18n.setLanguage('en');
+    details.dispose();
+  });
+  const choose = host.registered.get('gitpane.worktreeDetails');
+  await choose();
+  assert.equal(host.log.picks[0].items[0].label, 'Creation time');
+  i18n.setLanguage('zh-TW');
+  await choose();
+  assert.deepEqual(host.log.picks[1].items.map(item => item.label), ['建立時間', '磁碟用量']);
+  const { describe } = wording();
+  const [created, size] = describe({
+    created: { state: 'estimated', at: 1_700_000_000, folder_at: null },
+    disk: { state: 'measured', value: measurement({ partial: true, nested_worktrees: ['/demo/feature'],
+      issues: { unreadable: 3, time_limit: true } }) }
+  }, { timeZone: 'UTC', locale: 'zh-TW', now: 1_700_000_000 + 2 * 86400 });
+  assert.match(created.text, /^建立於 ≈/);
+  assert.match(created.title, /資料夾建立時間：不明/);
+  assert.equal(size.text, '磁碟 1.8 GiB（部分）');
+  assert.match(size.title, /測量不完整：3 項無法讀取，已達時間上限/);
+  assert.match(size.title, /包含另一個工作目錄 \/demo\/feature/);
+  assert.match(size.title, /實際釋出的空間可能少於估計用量/);
+});
 
 test('sizes use the binary units of the terminal interface', () => {
   const { bytes } = wording();
@@ -277,8 +308,8 @@ test('disk wording never shows a failure as a size', () => {
   const disk = value => describe({ disk: value }, options)[0];
   const measured = disk({ state: 'measured', value: measurement() });
   assert.equal(measured.text, 'disk 1.8 GiB');
-  for (const expected of [/Plus 2\.0 KiB private Git data/, /not the space removing the worktree would free/,
-    /clones, hard links, snapshots and shared Git data/, /Not counted: shared Git data, link targets/,
+  for (const expected of [/Plus 2\.0 KiB private Git data/, /may free less space than shown/,
+    /file clones, hard links and snapshots/, /Not counted: shared Git data, link targets/,
     /Measured 2 days ago, 15 Nov 2023/]) {
     assert.match(measured.title, expected);
   }

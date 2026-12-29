@@ -7,6 +7,7 @@ mod diagnostic;
 mod event;
 mod git;
 mod hash;
+mod i18n;
 mod repo_id;
 mod session;
 mod tasks;
@@ -37,6 +38,11 @@ struct Cli {
     /// Override the active theme for this run (does not modify config.toml)
     #[arg(long)]
     theme: Option<String>,
+
+    /// Override the interface language for this run, such as `en`, `zh-TW`, or
+    /// `auto` (does not modify config.toml). Unsupported languages use English
+    #[arg(long, value_name = "LANGUAGE")]
+    lang: Option<String>,
 
     /// UI frame rate (deprecated — rendering is now on-demand)
     #[arg(long, default_value_t = 10, hide = true)]
@@ -193,11 +199,22 @@ fn main() -> Result<()> {
     }
 }
 
+/// Activate the `--lang` language, or the configured one without it. A language
+/// Gitpane does not bundle starts the interface in English.
+fn activate_language(config: &mut config::Config, cli: Option<String>) {
+    config.runtime_language_override = cli;
+    let requested = config.effective_language();
+    if !i18n::set_language(requested) {
+        tracing::warn!(language = %requested, "unsupported interface language, using English");
+    }
+}
+
 async fn run(cli: Cli) -> Result<()> {
     install_tracing()?;
 
     let mut config = config::Config::load()?;
     config.runtime_no_sync_repos = cli.no_sync_repos;
+    activate_language(&mut config, cli.lang);
 
     if let Some(root) = cli.root {
         config.override_root(root);
@@ -326,6 +343,25 @@ fn self_update(options: update::UpdateOptions) -> Result<()> {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn an_unsupported_language_option_starts_in_english() {
+        for (option, configured, expected) in [
+            (Some("fr"), "en", "en"),
+            // The option still decides, so the configured language is not used.
+            (Some("fr"), "zh-TW", "en"),
+            (Some(""), "zh-TW", "en"),
+            (Some("zh-TW"), "en", "zh-TW"),
+            (Some("en"), "zh-TW", "en"),
+            (None, "zh-TW", "zh-TW"),
+            (None, "fr", "en"),
+        ] {
+            let mut config = config::Config::default();
+            config.ui.language = configured.into();
+            activate_language(&mut config, option.map(str::to_owned));
+            assert_eq!(i18n::active_tag(), expected, "{option:?} {configured}");
+        }
+    }
 
     #[test]
     fn cwd_is_optional() {

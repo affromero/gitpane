@@ -260,6 +260,14 @@ impl GithubPanel {
         }
     }
 
+    /// Rebuild cached detail text after the interface language changes.
+    pub(crate) fn relocalize(&mut self) {
+        if let Some(detail) = self.detail.as_ref() {
+            self.detail_text = Some(render::format_detail(detail));
+            self.detail_rows = None;
+        }
+    }
+
     /// Begin loading the selected item's detail: bump the generation, mark the
     /// pane loading, and return the fetch action for `App` to run.
     pub(super) fn open_selected_detail(&mut self) -> Option<Action> {

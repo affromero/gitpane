@@ -5,6 +5,7 @@ const { openGitlinkDiff } = require('./gitlink-diff');
 const { createLiveGitSide } = require('./git-side-documents');
 const { relativeFile } = require('./change-pager');
 const { isOidHex } = require('./shared');
+const { t } = require('./i18n');
 
 class BranchReviewProvider {
   constructor(tree, backend, git, options = {}) {
@@ -28,12 +29,12 @@ class BranchReviewProvider {
     const token = repo && this.tree.repositoryToken(repo);
     const currentGuard = () => guard() && this.tree.isCurrentRepository(repo, token);
     if (!repo || !this.current(repo, generation, undefined, currentGuard)) {
-      await this.vscode.window.showErrorMessage('Gitpane branch review: repository is no longer in the workspace.');
+      await this.vscode.window.showErrorMessage(t('review.repository_gone'));
       return;
     }
     try {
       const result = await this.backend.branchReview(repo.rootUri.fsPath);
-      if (!this.current(repo, generation, result?.head_oid, currentGuard)) throw new Error('Repository or HEAD changed; refresh and try again.');
+      if (!this.current(repo, generation, result?.head_oid, currentGuard)) throw new Error(t('review.head_changed'));
       if (!result || typeof result.base_ref !== 'string' || !isOidHex(result.base_oid) ||
         !isOidHex(result.head_oid) || !Array.isArray(result.files)) {
         throw new Error('Gitpane returned an invalid branch review.');
@@ -46,15 +47,15 @@ class BranchReviewProvider {
         return { label: file.path, description: file.status, file };
       });
       if (!choices.length) {
-        await this.vscode.window.showInformationMessage(`No committed changes since ${result.base_ref}.`);
+        await this.vscode.window.showInformationMessage(t('review.no_changes', { base: result.base_ref }));
         return;
       }
       const selected = await this.vscode.window.showQuickPick(choices, {
-        placeHolder: `Review changes since ${result.base_ref}`,
+        placeHolder: t('review.placeholder', { base: result.base_ref }),
         matchOnDescription: true
       });
       if (!selected || !choices.includes(selected)) return;
-      if (!this.current(repo, generation, result.head_oid, currentGuard)) throw new Error('Repository or HEAD changed; refresh and try again.');
+      if (!this.current(repo, generation, result.head_oid, currentGuard)) throw new Error(t('review.head_changed'));
       const file = selected.file;
       if (file.is_submodule) {
         const current = () => this.tree.isCurrentRepository(repo, token) && this.tree.git.repositories.some(item =>
@@ -87,10 +88,10 @@ class BranchReviewProvider {
         file.status === 'A' ? empty : makeSide(file.status === 'R' ? file.old_path : file.path, result.base_oid),
         file.status === 'D' ? empty : makeSide(file.path, result.head_oid)
       ]);
-      if (!this.current(repo, generation, result.head_oid, currentGuard)) throw new Error('Repository or HEAD changed; refresh and try again.');
+      if (!this.current(repo, generation, result.head_oid, currentGuard)) throw new Error(t('review.head_changed'));
       await this.vscode.commands.executeCommand('vscode.diff', left, right, `${uri.fsPath} (${result.base_ref}...HEAD)`);
     } catch (error) {
-      await this.vscode.window.showErrorMessage(`Gitpane branch review: ${error.message}`);
+      await this.vscode.window.showErrorMessage(t('review.failed', { error: error.message }));
     }
   }
 

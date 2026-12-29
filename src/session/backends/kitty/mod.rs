@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::i18n::t;
 use crate::session::backends::types::clean_single_line;
 use crate::session::backends::{FocusError, LivePane, canonicalize_panes_best_effort};
 use crate::session::{launcher, liveness};
@@ -321,19 +322,19 @@ pub(crate) fn validate_placement(placement: &str) -> Result<(), String> {
 pub(crate) fn placement_choices() -> Result<Vec<(String, String)>, String> {
     let (_, _, windows) = list_local_windows()?;
     let mut out = vec![
-        ("New tab".into(), "new-window".into()),
-        ("New OS window".into(), "new-session".into()),
+        (t!("placement.new_tab").into(), "new-window".into()),
+        (t!("placement.new_os_window").into(), "new-session".into()),
     ];
     for win in windows {
         let label = win
             .label
             .unwrap_or_else(|| format!("window {}", win.window_id));
         out.push((
-            format!("Right of {label}"),
+            t!("placement.right_of", target = label),
             format!("split-window -h -t {}", win.window_id),
         ));
         out.push((
-            format!("Below {label}"),
+            t!("placement.below", target = label),
             format!("split-window -v -t {}", win.window_id),
         ));
     }

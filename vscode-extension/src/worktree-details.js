@@ -5,12 +5,13 @@
 // values; the webview words them in the viewer's locale and time zone.
 
 const { UsageScheduler } = require('./worktree-usage');
+const { t } = require('./i18n');
 
-const CHOICES = [
-  { setting: 'worktrees.showCreationTime', label: 'Creation time',
-    description: 'When each linked worktree was added' },
-  { setting: 'worktrees.showDiskUsage', label: 'Disk usage',
-    description: 'Estimated size of each linked worktree' }
+const choices = () => [
+  { setting: 'worktrees.showCreationTime', label: t('worktree.created_label'),
+    description: t('worktree.created_description') },
+  { setting: 'worktrees.showDiskUsage', label: t('worktree.usage_label'),
+    description: t('worktree.usage_description') }
 ];
 
 class WorktreeDetails {
@@ -112,10 +113,10 @@ class WorktreeDetails {
   async choose() {
     try {
       const configuration = this.vscode.workspace.getConfiguration('gitpane');
-      const items = CHOICES.map(choice => ({ ...choice,
+      const items = choices().map(choice => ({ ...choice,
         picked: configuration.get(choice.setting, false) === true }));
       const selected = await this.vscode.window.showQuickPick(items, { canPickMany: true,
-        title: 'Gitpane: Worktree Details', placeHolder: 'Choose what to show under each linked worktree' });
+        title: t('worktree.details_title'), placeHolder: t('worktree.choose_details') });
       if (!selected) return;
       const chosen = new Set(selected.map(item => item.setting));
       for (const item of items) {
@@ -127,22 +128,22 @@ class WorktreeDetails {
         await configuration.update(item.setting, value, target);
       }
     } catch (error) {
-      await this.vscode.window.showErrorMessage(`Gitpane could not save the worktree details: ${error.message}`);
+      await this.vscode.window.showErrorMessage(t('worktree.save_details', { message: error.message }));
     }
   }
 
   async recalculate() {
     const window = this.vscode.window;
     if (!this.showDiskUsage) {
-      return window.showInformationMessage('Turn on disk usage with Gitpane: Worktree Details… first.');
+      return window.showInformationMessage(t('worktree.enable_usage'));
     }
     if (this.backend.usageWorker === false) {
-      return window.showErrorMessage('The configured Gitpane backend cannot measure disk usage. Update the backend and try again.');
+      return window.showErrorMessage(t('worktree.update_backend'));
     }
     const invalid = this.display.diskUsage?.invalid_key;
-    if (invalid) return window.showErrorMessage(`Gitpane cannot measure disk usage: fix ${invalid} in Gitpane's configuration.`);
+    if (invalid) return window.showErrorMessage(t('worktree.invalid_usage', { setting: invalid }));
     if (!this.scheduler.recalculate()) {
-      return window.showInformationMessage('No worktree rows are shown in Gitpane to measure.');
+      return window.showInformationMessage(t('worktree.no_worktrees'));
     }
     return undefined;
   }

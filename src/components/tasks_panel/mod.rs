@@ -1,5 +1,6 @@
 mod activity;
 mod detail;
+pub(super) use detail::readiness_caption;
 mod render;
 #[cfg(test)]
 mod tests;
@@ -243,6 +244,16 @@ impl TasksPanel {
                 self.detail_rows = None;
                 self.detail_generation = self.detail_generation.wrapping_add(1);
             }
+        }
+    }
+
+    /// Rebuild cached detail text after the interface language changes. Open
+    /// live-activity details are rebuilt by the next `set_live_activities`.
+    pub(crate) fn relocalize(&mut self) {
+        if let Some(detail) = self.detail.as_ref() {
+            let branch = self.linked_branch_for(&detail.id);
+            self.detail_text = Some(format_detail(detail, branch));
+            self.detail_rows = None;
         }
     }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::t;
 
 impl App {
     pub(super) fn refresh_shared_membership(&mut self) -> Result<()> {
@@ -12,7 +13,7 @@ impl App {
 
     pub(super) fn sync_shared_config(&mut self) {
         if let Err(e) = self.refresh_shared_membership() {
-            self.error_message = Some((format!("config sync failed: {e}"), Instant::now()));
+            self.error_message = Some((t!("app.config_sync_failed", error = e), Instant::now()));
             let _ = self.action_tx.send(Action::Render);
         }
     }

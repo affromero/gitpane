@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::t;
 
 impl App {
     fn clear_repo_poll_state(&mut self, id: &RepoId) {
@@ -23,7 +24,9 @@ impl App {
         config.ui.collapsed_submodules = self.repo_list.collapsed_submodules.clone();
         match config.save() {
             Ok(()) => self.config = config,
-            Err(err) => self.error_message = Some((format!("save failed: {err}"), Instant::now())),
+            Err(err) => {
+                self.error_message = Some((t!("common.save_failed", error = err), Instant::now()))
+            }
         }
     }
 
@@ -36,7 +39,7 @@ impl App {
             Action::AddRepo(_) | Action::RemoveRepo(_) | Action::RescanRepos
         ) && let Err(e) = self.refresh_shared_membership()
         {
-            self.error_message = Some((format!("config sync failed: {e}"), Instant::now()));
+            self.error_message = Some((t!("app.config_sync_failed", error = e), Instant::now()));
             return Ok(());
         }
         match action {
@@ -48,7 +51,7 @@ impl App {
                 // must survive the next rescan (and vice versa).
                 if !scanner::is_repo_root(path) {
                     // Keep the input open so the path can be corrected in place.
-                    self.path_input.set_error("not a git repository");
+                    self.path_input.set_error(t!("app.not_git_repo"));
                 } else {
                     self.path_input.hide();
                     // Canonicalize so the entry matches the paths discovery
@@ -60,7 +63,7 @@ impl App {
                     self.focus = FocusPanel::Repos;
                     if let Some(existing) = self.repo_list.repos.iter().find(|r| r.path == path) {
                         self.success_message =
-                            Some(("already in list".to_string(), Instant::now()));
+                            Some((t!("app.already_listed").to_string(), Instant::now()));
                         self.action_tx
                             .send(Action::SelectRepo(RepoId(existing.path.clone())))?;
                     } else {
@@ -69,7 +72,7 @@ impl App {
                         if let Err(e) = config.save() {
                             tracing::error!("Failed to save config: {}", e);
                             self.error_message =
-                                Some((format!("save failed: {e}"), Instant::now()));
+                                Some((t!("common.save_failed", error = e), Instant::now()));
                             return Ok(());
                         }
                         self.config = config;
@@ -89,8 +92,10 @@ impl App {
             Action::ConfirmRemoveRepo(ref id) => {
                 if let Some(idx) = self.repo_list.resolve_index(id) {
                     let name = self.repo_list.repos[idx].name.clone();
-                    self.confirm_dialog
-                        .show(format!("Remove {name}?"), Action::RemoveRepo(id.clone()));
+                    self.confirm_dialog.show(
+                        t!("app.remove_repo_confirm", name = name),
+                        Action::RemoveRepo(id.clone()),
+                    );
                 }
             }
             Action::RemoveRepo(ref id) => {
@@ -126,7 +131,8 @@ impl App {
                         config.excluded_repos.push(exclusion);
                     }
                     if let Err(e) = config.save() {
-                        self.error_message = Some((format!("save failed: {e}"), Instant::now()));
+                        self.error_message =
+                            Some((t!("common.save_failed", error = e), Instant::now()));
                         return Ok(());
                     }
                     self.config = config;
@@ -165,8 +171,10 @@ impl App {
             }
             Action::CycleSortOrder => {
                 self.sort_order = self.sort_order.next();
-                self.success_message =
-                    Some((format!("sort: {}", self.sort_order.label()), Instant::now()));
+                self.success_message = Some((
+                    t!("app.sort", order = self.sort_order.label()),
+                    Instant::now(),
+                ));
                 self.sort_repos();
                 self.sync_selection();
             }
@@ -174,7 +182,8 @@ impl App {
                 let mut config = self.config.clone();
                 config.excluded_repos.clear();
                 if let Err(e) = config.save() {
-                    self.error_message = Some((format!("save failed: {e}"), Instant::now()));
+                    self.error_message =
+                        Some((t!("common.save_failed", error = e), Instant::now()));
                     return Ok(());
                 }
                 self.config = config;

@@ -4,6 +4,8 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::i18n::t;
+
 /// Operational state reported by a running program or coding agent (OSC 7501
 /// Program Status Protocol and equivalent native backend statuses).
 ///
@@ -52,6 +54,17 @@ impl AgentState {
         }
     }
 
+    /// Display caption; [`Self::as_str`] stays the wire value.
+    pub(crate) fn caption(self) -> &'static str {
+        match self {
+            Self::Blocked => t!("session.state_blocked"),
+            Self::Error => t!("session.state_error"),
+            Self::Working => t!("session.state_working"),
+            Self::Done => t!("session.state_done"),
+            Self::Idle => t!("session.state_idle"),
+        }
+    }
+
     /// Parse an OSC 7501 or Orca/Herdr/Rex state word.
     ///
     /// Per the OSC 7501 specification, unrecognized values fall back to `Idle`
@@ -77,11 +90,11 @@ pub(crate) enum AgentBlockedKind {
 }
 
 impl AgentBlockedKind {
-    pub(crate) const fn as_str(self) -> &'static str {
+    fn caption(self) -> &'static str {
         match self {
-            Self::Permission => "permission",
-            Self::Question => "question",
-            Self::Auth => "auth",
+            Self::Permission => t!("session.kind_permission"),
+            Self::Question => t!("session.kind_question"),
+            Self::Auth => t!("session.kind_auth"),
         }
     }
 
@@ -141,9 +154,11 @@ impl AgentStatus {
     /// Short status tag such as `blocked: permission`, `working 60%`, or `done`.
     pub(crate) fn short_tag(&self) -> String {
         match (self.state, self.kind, self.progress) {
-            (AgentState::Blocked, Some(kind), _) => format!("blocked: {}", kind.as_str()),
-            (AgentState::Working, _, Some(pct)) => format!("working {pct}%"),
-            (state, _, _) => state.as_str().to_string(),
+            (AgentState::Blocked, Some(kind), _) => {
+                t!("session.tag_blocked_kind", kind = kind.caption())
+            }
+            (AgentState::Working, _, Some(pct)) => t!("session.tag_working_percent", percent = pct),
+            (state, _, _) => state.caption().to_string(),
         }
     }
 }

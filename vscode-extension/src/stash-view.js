@@ -1,6 +1,7 @@
 'use strict';
 
 const vscode = require('vscode');
+const { t } = require('./i18n');
 const { isStashOid, openStashDiff, stashErrorMessage, stashFileLabel, stashUnavailableMessage,
   validateStashContent, validateStashList } = require('./stash-preview');
 
@@ -112,17 +113,17 @@ class StashView {
   async open(id, fileId) {
     const provider = this.provider;
     const stash = this.current(id);
-    if (!stash) throw new Error('The selected stash is no longer available. Refresh and try again.');
+    if (!stash) throw new Error(t('stash.unavailable'));
     const state = this.files.get(id);
     const file = state?.oid === stash.oid && Array.isArray(state.files) ?
       state.files.find(item => item.id === fileId) : undefined;
-    if (!file) throw new Error('The saved stash file is no longer available. Refresh and try again.');
+    if (!file) throw new Error(t('stash.file_unavailable'));
     const unavailable = stashUnavailableMessage(file);
     if (unavailable) {
       await vscode.window.showInformationMessage(unavailable);
       return;
     }
-    if (!provider.links) throw new Error('Gitpane could not open the stash diff. Reload the window and try again.');
+    if (!provider.links) throw new Error(t('stash.open_reload'));
     const generation = provider.tree.backendGeneration;
     const current = () => !provider.disposed && provider.tree.backendGeneration === generation &&
       this.isCurrent(id, stash.oid) && this.files.get(id)?.oid === stash.oid;
@@ -131,10 +132,10 @@ class StashView {
       contents = validateStashContent(await this.source.readFile({
         repo: stash.repo.rootUri.fsPath, identity: stash.identity, oid: stash.oid, file }));
     } catch (error) { throw new Error(stashErrorMessage(error)); }
-    if (!current()) throw new Error('The selected stash is no longer available. Refresh and try again.');
+    if (!current()) throw new Error(t('stash.unavailable'));
     const binary = [contents.old, contents.new].find(side => side?.kind === 'binary');
     if (binary) {
-      await vscode.window.showInformationMessage(`Gitpane cannot show a text diff for the saved binary file ${file.path}.`);
+      await vscode.window.showInformationMessage(t('stash.binary_no_diff', { path: file.path }));
       return;
     }
     await openStashDiff({ vscode, links: provider.links, repo: stash.repo, repoToken: stash.repoToken,

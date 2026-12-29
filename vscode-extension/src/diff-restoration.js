@@ -6,6 +6,7 @@ const { createLiveGitSide } = require('./git-side-documents');
 const { createLimiter } = require('./shared');
 const fs = require('node:fs');
 const path = require('node:path');
+const { t } = require('./i18n');
 
 const KEY = 'gitpane.diffRestoration';
 const MAX_CONCURRENT_VERIFICATIONS = 2;
@@ -32,7 +33,7 @@ class DiffRestoration {
     const value = this.state.get(KEY);
     if (value === undefined) return {};
     if (value?.version !== 1 || !value.entries || typeof value.entries !== 'object' || Array.isArray(value.entries)) {
-      throw new Error('Gitpane diff restoration data is invalid or from an unsupported version.');
+      throw new Error(t('change.restore_data_invalid'));
     }
     return value.entries;
   }
@@ -88,10 +89,10 @@ class DiffRestoration {
         }
         for (const old of Object.keys(entries)) if (!open.has(old)) delete entries[old];
       }
-      if (!Object.hasOwn(entries, key) && Object.keys(entries).length >= 256) throw new Error('Too many restorable Gitpane diffs are open.');
+      if (!Object.hasOwn(entries, key) && Object.keys(entries).length >= 256) throw new Error(t('change.restore_limit'));
       entries[key] = descriptor;
     });
-    if (this.closed.has(key) || !guard() || !this.current(repo, token, identity, snapshot)) throw new Error('The Gitpane diff is no longer in the workspace.');
+    if (this.closed.has(key) || !guard() || !this.current(repo, token, identity, snapshot)) throw new Error(t('change.diff_not_in_workspace'));
   }
 
   restore(uri) {
@@ -167,7 +168,7 @@ class DiffRestoration {
     while (Date.now() < deadline) {
       if (++attempts > 8) {
         if (lastChange) throw lastChange;
-        throw new Error('The repository kept changing while restoring the Gitpane diff.');
+        throw new Error(t('change.restore_churn'));
       }
       const repo = await this.waitForState(uri.toString(), deadline,
         () => this.tree.git.repositories.find(item => item.rootUri.fsPath === descriptor.repo));
@@ -238,7 +239,7 @@ class DiffRestoration {
 
   dispose() {
     this.disposed = true;
-    this.verificationLimiter.dispose(Object.assign(new Error('The Gitpane diff is no longer available.'), { code: 'disposed' }));
+    this.verificationLimiter.dispose(Object.assign(new Error(t('change.diff_unavailable')), { code: 'disposed' }));
     for (const wake of this.waiters.values()) wake();
   }
 }

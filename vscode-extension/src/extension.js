@@ -42,6 +42,7 @@ const { WorkspaceViews } = require('./workspace-views');
 const { refreshTarget } = require('./target-refresh');
 const { externalSubmodules, submoduleStateKey } = require('./external-submodules');
 const { createLimiter, isSha256Hex } = require('./shared');
+const { configureLanguage, t } = require('./i18n');
 
 class GitpaneViewProvider {
   constructor(tree, extensionUri, theme, worktreeDisplay, options = {}) {
@@ -97,8 +98,8 @@ class GitpaneViewProvider {
       const repoKey = repo.rootUri.toString();
       const repoToken = repo.externalToken || this.tree.repositoryToken(repo);
       const state = this.pager.get(ownerId);
-      const labels = { merge: 'Conflicts', index: 'Staged', working: 'Unstaged', untracked: 'Untracked',
-        attention: 'Submodules needing attention' };
+      const labels = { merge: t('change.group_conflicts'), index: t('change.group_staged'), working: t('change.group_unstaged'),
+        untracked: t('change.group_untracked'), attention: t('change.group_attention') };
       const grouped = new Map();
       for (const record of state?.changes || []) {
         const uri = vscode.Uri.file(path.join(root, ...record.path.split('/')));
@@ -173,10 +174,10 @@ class GitpaneViewProvider {
           const inspected = this.externalOwners.get(worktreeId);
           const active = inspected && inspected.guard();
           const summary = item.status || inspected?.status;
-          if (summary?.checkout_submodule_error) externalErrors.push(`Could not inspect submodules in ${item.path}: ${summary.checkout_submodule_error}`);
-          else if (summary && !Array.isArray(summary.checkout_submodules)) externalErrors.push('The Gitpane backend does not support worktree submodule discovery. Update the configured backend.');
+          if (summary?.checkout_submodule_error) externalErrors.push(t('submodule.inspect_failed', { path: item.path, message: summary.checkout_submodule_error }));
+          else if (summary && !Array.isArray(summary.checkout_submodules)) externalErrors.push(t('worktree.submodules_unsupported'));
           worktreeData.push({ id: worktreeId, submoduleStateKey: submoduleStateKey(item.path), name: path.basename(item.path), path: item.path,
-            branch: typeof item.branch === 'string' ? item.branch : 'branch unavailable',
+            branch: typeof item.branch === 'string' ? item.branch : t('worktree.branch_unavailable'),
             available: !!active, external: true, dirty: !!summary?.is_dirty,
             inspectable: isSha256Hex(item.identity), ...(item.prunable === true ? { prunable: true } : {}),
             statusUnavailable: !summary, ...(item.status_error ? { statusError: item.status_error } : {}),
@@ -195,7 +196,7 @@ class GitpaneViewProvider {
         submoduleStateKey: submoduleStateKey(root),
         name: node.duplicate ? `${path.basename(root)} (${path.dirname(root)})` : path.basename(root),
         branch: (status?.branch === '(no branch)' && !status.head_oid && head?.name) ||
-          status?.branch || head?.name || (head?.commit ? head.commit.slice(0, 8) : 'unborn'),
+          status?.branch || head?.name || (head?.commit ? head.commit.slice(0, 8) : t('worktree.unborn')),
         dirty: !!status?.is_dirty,
         ahead: status?.ahead || 0,
         behind: status?.behind || 0,
@@ -247,7 +248,7 @@ class GitpaneViewProvider {
         ...(this.showOutsideWorktrees && children.some(node => node.type === 'repo' &&
           this.tree.backendStatuses.has(node.repo.rootUri.toString()) &&
           !Array.isArray(this.tree.backendStatuses.get(node.repo.rootUri.toString()).external_worktrees))
-          ? ['The Gitpane backend does not support outside worktrees. Update the configured backend.'] : [])],
+          ? [t('worktree.outside_unsupported')] : [])],
       ...(reveals.length ? { revealWorktrees: reveals } : {}),
       ...(typeof (this.worktreeExpansion ?? this.worktreeDisplay?.value) === 'boolean'
         ? { expandWorktrees: this.worktreeExpansion ?? this.worktreeDisplay.value } : {}),
@@ -299,7 +300,7 @@ class GitpaneViewProvider {
     if (!reveal || reveal.current() === false || !this.tree.isPathInWorkspace(target)) return;
     for (const [id, entry] of this.worktreeReveals) if (entry.current() === false) this.worktreeReveals.delete(id);
     if (this.worktreeReveals.size >= 128) {
-      this.worktreeRevealError = 'Gitpane could not reveal a newly created worktree. Expand its repository manually.';
+      this.worktreeRevealError = t('worktree.reveal_failed');
       this.publish();
       return;
     }
@@ -317,9 +318,9 @@ class GitpaneViewProvider {
 
   async inspectExternalWorktree(id, actionGuard = () => true) {
     const item = this.resolveWorktree(id);
-    if (!item?.external || !isSha256Hex(item.externalIdentity) || !vscode.workspace.isTrusted || !actionGuard()) throw new Error('Worktree is no longer available.');
+    if (!item?.external || !isSha256Hex(item.externalIdentity) || !vscode.workspace.isTrusted || !actionGuard()) throw new Error(t('worktree.unavailable'));
     const selected = this.worktrees.get(id), identity = this.tree.directoryIdentity(item.path);
-    if (!identity) throw new Error('Worktree is no longer available.');
+    if (!identity) throw new Error(t('worktree.unavailable'));
     const guard = () => {
       const current = this.resolveWorktree(id), now = this.tree.directoryIdentity(item.path);
       return !this.disposed && !!vscode.workspace.isTrusted && !!current?.external && !!now && identity.path === now.path && identity.dev === now.dev && identity.ino === now.ino &&
@@ -329,7 +330,7 @@ class GitpaneViewProvider {
     const selection = { repo: item.repoPath, path: item.path, expected_repo_identity: item.repoIdentity,
       expected_worktree_identity: item.externalIdentity };
     const status = await this.tree.backend.inspectExternalWorktree(selection, guard, actionGuard);
-    if (!guard() || !actionGuard() || !isSha256Hex(status?.repo_identity)) throw new Error('Worktree is no longer available.');
+    if (!guard() || !actionGuard() || !isSha256Hex(status?.repo_identity)) throw new Error(t('worktree.unavailable'));
     const repo = { rootUri: vscode.Uri.file(item.path), state: { submodules: [] }, externalToken: id };
     this.externalOwners.set(id, { repo, status, guard });
     this.publish();
@@ -376,7 +377,7 @@ class GitpaneViewProvider {
             try { await this.loadChanges(id); }
             catch (error) {
               if (this.disposed || ['stale_target', 'workspace_changed'].includes(error?.code)) return;
-              this.tree.fail(`Could not refresh changes: ${error.message}`);
+              this.tree.fail(t('change.refresh_failed', { message: error.message }));
               this.tree.changed();
             }
           }));
@@ -385,7 +386,7 @@ class GitpaneViewProvider {
       this.refreshChangesInFlight = sweep;
       try { await sweep; }
       catch (error) {
-        this.tree.fail(`Could not refresh changes: ${error.message}`);
+        this.tree.fail(t('change.refresh_failed', { message: error.message }));
         this.tree.changed();
       } finally {
         if (this.refreshChangesInFlight === sweep) this.refreshChangesInFlight = undefined;
@@ -574,7 +575,7 @@ class GitpaneViewProvider {
       const external = status?.external_worktrees?.find(item => item.path === selected.path && item.identity === selected.externalIdentity);
       if (!this.showOutsideWorktrees || this.tree.isPathInWorkspace(selected.path) || !external) return undefined;
       return { ...actionRepo, path: selected.path,
-        branch: typeof external.branch === 'string' ? external.branch : 'branch unavailable', available: this.externalOwners.has(id),
+        branch: typeof external.branch === 'string' ? external.branch : t('worktree.branch_unavailable'), available: this.externalOwners.has(id),
         external: true, externalIdentity: selected.externalIdentity, inspectable: isSha256Hex(external.identity),
         prunable: external.prunable === true, ...(typeof external.status_error === 'string' ? { statusError: external.status_error } : {}) };
     }
@@ -643,7 +644,7 @@ class GitpaneViewProvider {
         await this.actions?.handle({ type: 'action', action,
           id: worktree && ['v', 'd'].includes(message.key) ? message.id : id }, undefined, guard);
       }
-    } catch (error) { await vscode.window.showErrorMessage(`Gitpane shortcut: ${error.message}`); }
+    } catch (error) { await vscode.window.showErrorMessage(t('ext.shortcut_failed', { message: error.message })); }
   }
 
   resolveWebviewView(view) {
@@ -707,7 +708,7 @@ class GitpaneViewProvider {
       clearTimeout(this.refreshChangesTimer);
       this.refreshChangesTimer = undefined;
     }
-    this.externalStatusLimiter.dispose(Object.assign(new Error('Worktree is no longer available.'), { code: 'stale_target' }));
+    this.externalStatusLimiter.dispose(Object.assign(new Error(t('worktree.unavailable')), { code: 'stale_target' }));
     this.externalStatusPending.clear();
     this.externalOwners.clear();
     this.pager.dispose();
@@ -727,14 +728,15 @@ class GitpaneViewProvider {
 async function activate(context) {
   const output = vscode.window.createOutputChannel('Gitpane');
   context.subscriptions.push(output);
+  configureLanguage(vscode);
   const gitExtension = vscode.extensions.getExtension('vscode.git');
   if (!gitExtension) {
-    vscode.window.showErrorMessage('Gitpane requires the built-in Git extension.');
+    vscode.window.showErrorMessage(t('ext.git_required'));
     return;
   }
   const git = await gitExtension.activate();
   if (!git.enabled) {
-    vscode.window.showErrorMessage('Gitpane requires the built-in Git extension to be enabled.');
+    vscode.window.showErrorMessage(t('ext.git_enabled_required'));
     return;
   }
   const api = git.getAPI(1);
@@ -803,7 +805,7 @@ async function activate(context) {
     const current = () => guard() && provider.currentOwner(id)?.rootUri.toString() === repo.rootUri.toString();
     if (!current()) return;
     try { target.open(repo, current, undefined, persistent); }
-    catch (error) { vscode.window.showErrorMessage(`Gitpane could not open the graph: ${error.message}`); }
+    catch (error) { vscode.window.showErrorMessage(t('ext.graph_failed', { message: error.message })); }
   };
   const workspaceViews = new WorkspaceViews(vscode, context, provider, sidebarGraph, (id, kind, guard) => {
     if (kind === 'worktree' || provider.externalOwners.get(id)?.submodule) return openWorktreeGraph(id, guard, sidebarGraph);
@@ -833,7 +835,7 @@ async function activate(context) {
       if (kind === 'repo') {
         const repo = api.repositories.find(candidate => candidate.rootUri.fsPath === item.repoPath);
         if (!repo || tree.workspaceWorktrees(repo).some(worktree => !tree.worktreeRepository(repo, worktree.path))) {
-          throw new Error('Wait for the workspace worktrees to open before hiding this repository.');
+          throw new Error(t('hidden.wait_worktrees'));
         }
       }
       await hidden.hide(kind === 'worktree' ? item.path : item.repoPath,
@@ -885,15 +887,15 @@ async function activate(context) {
       if (!tree.isPathInWorkspace(target) || reveal?.current() === false) return;
       try {
         const opened = await api.openRepository(vscode.Uri.file(target));
-        if (!opened) throw new Error('VS Code did not open the repository.');
+        if (!opened) throw new Error(t('worktree.not_opened'));
         if (!tree.isPathInWorkspace(target) || reveal?.current() === false) return;
         if (reveal) provider.revealWorktrees(target, reveal);
         else {
-          provider.worktreeRevealError = 'Worktree created, but Gitpane could not reveal it. Expand its repository manually.';
+          provider.worktreeRevealError = t('worktree.created_not_revealed');
           provider.publish();
         }
       }
-      catch (error) { throw new Error(`Worktree created, but VS Code could not open it: ${error.message}`); }
+      catch (error) { throw new Error(t('worktree.created_not_opened', { message: error.message })); }
     },
     captureWorktreeReveal: id => provider.captureWorktreeReveal(id),
     refreshRepository: async (id, kind, guard) => {
@@ -916,77 +918,77 @@ async function activate(context) {
     vscode.commands.registerCommand('gitpane.fetchWorkspace', () => workspaceFetch.run()),
     vscode.commands.registerCommand('gitpane.addWorkspaceRepository', async () => {
       try { await workspaceRepositories.add(); }
-      catch (error) { await vscode.window.showErrorMessage(`Gitpane could not add the repository: ${error.message}`); }
+      catch (error) { await vscode.window.showErrorMessage(t('workspace.add_failed', { message: error.message })); }
     }),
     vscode.commands.registerCommand('gitpane.manageWorkspaceRepositories', async () => {
       try { await workspaceRepositories.manage(); }
-      catch (error) { await vscode.window.showErrorMessage(`Gitpane workspace repositories: ${error.message}`); }
+      catch (error) { await vscode.window.showErrorMessage(t('workspace.command_failed', { message: error.message })); }
     }),
     vscode.commands.registerCommand('gitpane.restoreHiddenRepositories', async () => {
       try { await hidden.manage(); }
-      catch (error) { await vscode.window.showErrorMessage(`Gitpane hidden repositories: ${error.message}`); }
+      catch (error) { await vscode.window.showErrorMessage(t('hidden.command_failed', { message: error.message })); }
     }),
     vscode.commands.registerCommand('gitpane.manageSubmodulePins', async () => {
       try { await pins.manage(); }
-      catch (error) { await vscode.window.showErrorMessage(`Gitpane submodule pins: ${error.message}`); }
+      catch (error) { await vscode.window.showErrorMessage(t('submodule.pins_command_failed', { message: error.message })); }
     }),
     vscode.commands.registerCommand('gitpane.sort', async () => {
       const choices = [
-        { label: 'Default (dirty, by path)', order: 'workspace' },
-        { label: 'A–Z', order: 'alphabetical' },
-        { label: 'Z–A', order: 'reverse' },
-        { label: 'Dirty first (Gitpane)', order: 'dirty' }
+        { label: t('sort.default'), order: 'workspace' },
+        { label: t('sort.alphabetical'), order: 'alphabetical' },
+        { label: t('sort.reverse'), order: 'reverse' },
+        { label: t('sort.dirty'), order: 'dirty' }
       ];
-      const selected = await vscode.window.showQuickPick(choices, { placeHolder: 'Sort Gitpane repositories' });
+      const selected = await vscode.window.showQuickPick(choices, { placeHolder: t('sort.placeholder') });
       if (!selected || !choices.includes(selected)) return;
       try {
         await settings.chooseSortOrder(selected.order);
-      } catch (error) { vscode.window.showErrorMessage(`Gitpane could not save the sort order: ${error.message}`); }
+      } catch (error) { vscode.window.showErrorMessage(t('sort.save_failed', { message: error.message })); }
     }),
     vscode.commands.registerCommand('gitpane.openGraph', id => {
       try {
         if (provider.externalOwners.get(id)?.submodule) return openWorktreeGraph(id);
         const repo = provider.currentRepository(id);
-        if (!repo) throw new Error('Repository is no longer in the workspace.');
+        if (!repo) throw new Error(t('ext.repository_gone'));
         graph.open(repo, () => !!provider.currentRepository(id));
       }
-      catch (error) { vscode.window.showErrorMessage(`Gitpane could not open the graph: ${error.message}`); }
+      catch (error) { vscode.window.showErrorMessage(t('ext.graph_failed', { message: error.message })); }
     }),
     vscode.commands.registerCommand('gitpane.openChange', async (selected, selectedGuard = () => true) => {
       try {
         if (!selectedGuard()) return;
         let node = await provider.waitForCurrentChange(selected);
         if (!selectedGuard()) return;
-        if (!node) throw new Error('The change is no longer in the workspace.');
-        if (!await provider.revalidateChange(node.fileId)) throw new Error('The change has changed; refresh and try again.');
+        if (!node) throw new Error(t('change.not_in_workspace'));
+        if (!await provider.revalidateChange(node.fileId)) throw new Error(t('change.changed_retry'));
         if (!selectedGuard()) return;
         node = await provider.waitForCurrentChange(node);
         if (!selectedGuard()) return;
-        if (!node) throw new Error('The change is no longer in the workspace.');
-        if (node.external && node.record.is_submodule) throw new Error('External submodule diffs are not supported.');
+        if (!node) throw new Error(t('change.not_in_workspace'));
+        if (node.external && node.record.is_submodule) throw new Error(t('change.external_submodule_unsupported'));
         if (isPointerComparison(node.record)) {
           await openPointerDiff(node, provider, tree, backend, links, vscode, { openGuard: selectedGuard });
           return;
         }
         if (node.record.is_submodule || isSubmodule(node.repo.rootUri.fsPath, node.change.uri.fsPath, node.repo.state.submodules)) {
           if (node.group === 'working' && node.record.kind === 'working_renamed') {
-            throw new Error('Working submodule renames cannot be compared yet.');
+            throw new Error(t('submodule.renames_unsupported'));
           }
           await submodules.open(node, false, selectedGuard);
           return;
         }
         if (!await renderChange(node, selectedGuard, (left, right, title) => provider.withCurrentChange(
           node, () => selectedGuard() && vscode.commands.executeCommand('vscode.diff', left, right, title)
-        )) && selectedGuard()) throw new Error('The change is no longer in the workspace.');
+        )) && selectedGuard()) throw new Error(t('change.not_in_workspace'));
       } catch (error) {
         if (!selectedGuard()) return;
         output.appendLine(`Could not open change: ${error.message}`);
-        vscode.window.showErrorMessage(`Gitpane could not open the change: ${error.message}`);
+        vscode.window.showErrorMessage(t('change.open_failed', { message: error.message }));
       }
     })
   );
   tree.refresh().catch(error => {
-    tree.fail(`Could not refresh repository status: ${error.message}`);
+    tree.fail(t('repo.refresh_status_failed', { message: error.message }));
     tree.changed();
   }).finally(() => links.finishInitialization());
 }

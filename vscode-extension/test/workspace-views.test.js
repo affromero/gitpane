@@ -65,6 +65,8 @@ async function fixture(t, { delayedDiscovery = false, unavailableWorktree = fals
   const state = new Map(delayedDiscovery ? [['gitpane.selectedRepository', roots[1]]] : []);
   const errors = [], diffs = [], panels = [], registrations = new Map(), commands = new Map();
   const commandGates = new Map(), graphGates = new Map(), graphRequests = [];
+  const configured = new EventEmitter();
+  let language = 'en';
   let snapshotNumber = 0;
   let themeError = 'Theme service is unavailable in this workspace';
   const record = { group: 'untracked', kind: 'untracked', path: 'one.txt', original_path: null,
@@ -101,8 +103,9 @@ async function fixture(t, { delayedDiscovery = false, unavailableWorktree = fals
     Uri: { file: uri, joinPath: (...parts) => parts.join('/') }, ViewColumn: { Active: 1 },
     extensions: { getExtension: () => ({ activate: async () => ({ enabled: true, getAPI: () => api }) }) },
     workspace: { workspaceFolders: [{ uri: uri(temporary) }], onDidChangeWorkspaceFolders: disposable,
-      onDidChangeConfiguration: disposable,
-      getConfiguration: () => ({ get: (key, fallback) => key === 'showSessionLiveness' ? false : fallback }),
+      onDidChangeConfiguration: configured.event,
+      getConfiguration: () => ({ get: (key, fallback) => key === 'showSessionLiveness' ? false :
+        key === 'language' ? language : fallback }),
       registerTextDocumentContentProvider: disposable, registerFileSystemProvider: disposable },
     window: { createOutputChannel: () => ({ append() {}, appendLine() {}, dispose() {} }),
       registerWebviewViewProvider(name, provider) { registrations.set(name, provider); return disposable(); },
@@ -152,6 +155,10 @@ async function fixture(t, { delayedDiscovery = false, unavailableWorktree = fals
   };
   return { roots, api, repositories, state, errors, diffs, panels, vscode, commands, resolve, commandGates, graphGates, graphRequests,
     failTheme(message) { themeError = message; },
+    setLanguage(value) {
+      language = value;
+      configured.fire({ affectsConfiguration: key => key === 'gitpane.language' });
+    },
     resolveGraphWithoutReady() {
       const graph = view();
       registrations.get('gitpane.commitGraph').resolveWebviewView(graph);
@@ -391,4 +398,25 @@ test('unavailable external worktree propagates statusError updates to graph and 
   statusError = 'Worktree is unavailable: Permission denied';
   views.publish();
   assert.deepEqual(cleared.at(-1), { msg: statusError, error: true });
+});
+
+test('a language change keeps the selected graph and its filters', async t => {
+  const i18n = require('../src/i18n');
+  t.after(() => i18n.setLanguage(i18n.FALLBACK));
+  const { resolve, setLanguage } = await fixture(t);
+  await resolve('repositories');
+  const graph = await resolve('commitGraph');
+  const last = () => graph.messages.filter(message => message.type === 'graph').at(-1);
+  await settled(() => last()?.loading === false && !last().error && !last().emptyMessage);
+  await graph.receive({ type: 'firstParent', value: true });
+  await settled(() => last()?.loading === false && last().firstParent === true);
+
+  const before = graph.messages.length;
+  setLanguage('zh-TW');
+  assert.equal(i18n.language(), 'zh-TW');
+  await graph.receive({ type: 'ready' });
+  await settled(() => graph.messages.slice(before).some(message => message.type === 'graph' && !message.loading));
+  assert.equal(last().firstParent, true);
+  assert.equal(last().error, undefined);
+  assert.equal(last().emptyMessage, undefined);
 });

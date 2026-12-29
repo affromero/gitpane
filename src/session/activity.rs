@@ -5,8 +5,10 @@
 
 use std::path::PathBuf;
 
+use crate::i18n::t;
 use crate::session::backends::{AgentState, LivePane};
 use crate::tasks::{TaskItem, TaskReadiness};
+use crate::text_width::{truncate, width};
 
 /// Snapshot captured asynchronously from one live multiplexer pane.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -69,7 +71,9 @@ pub(crate) struct ThreadLabel {
 
 impl ThreadLabel {
     pub(crate) fn name(&self) -> &str {
-        self.title.as_deref().unwrap_or("(name unknown)")
+        self.title
+            .as_deref()
+            .unwrap_or_else(|| t!("t3.unknown_name"))
     }
 
     /// ` #1a2b3c4d` when the name alone does not identify the thread.
@@ -82,11 +86,11 @@ impl ThreadLabel {
     }
 
     pub(crate) fn short_project(&self) -> String {
-        format!("project #{} (name unknown)", short_id(&self.project_id))
+        t!("t3.short_project", id = short_id(&self.project_id))
     }
 
     pub(crate) fn full_project(&self) -> String {
-        format!("project: {} (name unknown)", self.project_id)
+        t!("t3.full_project", id = self.project_id)
     }
 }
 
@@ -429,7 +433,7 @@ pub(crate) fn build_live_activity(
         .status
         .as_ref()
         .map(|s| s.short_tag())
-        .unwrap_or_else(|| "live".to_owned());
+        .unwrap_or_else(|| t!("session.state_live").to_owned());
 
     let location = worktree_label
         .map(str::to_owned)
@@ -482,21 +486,6 @@ pub(crate) fn build_live_activity(
     }
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-    let count = text.chars().count();
-    if count <= max_chars {
-        text.to_owned()
-    } else if max_chars == 1 {
-        "\u{2026}".to_owned()
-    } else {
-        let kept: String = text.chars().take(max_chars - 1).collect();
-        format!("{kept}\u{2026}")
-    }
-}
-
 /// Format a compact single-line ASCII progress diagram showing what has been
 /// done, what is running now, and what comes next within `max_width` cells.
 pub(crate) fn format_ascii_progress(steps: &[ProgressStep], max_width: usize) -> String {
@@ -530,11 +519,11 @@ pub(crate) fn format_ascii_progress(steps: &[ProgressStep], max_width: usize) ->
             let nodes: Vec<String> = steps
                 .iter()
                 .map(|step| {
-                    let label = truncate_chars(&step.label, per_node.saturating_sub(2));
+                    let label = truncate(&step.label, per_node.saturating_sub(2));
                     format!("{} {label}", step.state.glyph())
                 })
                 .collect();
-            return truncate_chars(&nodes.join(sep), max_width);
+            return truncate(&nodes.join(sep), max_width);
         }
     }
 
@@ -547,24 +536,21 @@ pub(crate) fn format_ascii_progress(steps: &[ProgressStep], max_width: usize) ->
     }
     let pending_tag = (pending_count > 0).then(|| format!("[\u{25cb} {pending_count}]"));
     if let Some(active) = current {
-        let reserved = parts.iter().map(|p| p.chars().count() + 4).sum::<usize>()
-            + pending_tag
-                .as_ref()
-                .map(|p| p.chars().count() + 4)
-                .unwrap_or(0)
+        let reserved = parts.iter().map(|p| width(p) + 4).sum::<usize>()
+            + pending_tag.as_ref().map(|p| width(p) + 4).unwrap_or(0)
             + 2;
         let label_budget = max_width.saturating_sub(reserved).max(6);
         parts.push(format!(
             "{} {}",
             active.state.glyph(),
-            truncate_chars(&active.label, label_budget)
+            truncate(&active.label, label_budget)
         ));
     }
     if let Some(tag) = pending_tag {
         parts.push(tag);
     }
 
-    truncate_chars(&parts.join(sep), max_width)
+    truncate(&parts.join(sep), max_width)
 }
 
 /// Format a full vertical ASCII flow diagram for the expanded detail view.
@@ -572,7 +558,7 @@ pub(crate) fn format_vertical_ascii_diagram(steps: &[ProgressStep]) -> Vec<Strin
     let mut lines = Vec::new();
     for (idx, step) in steps.iter().enumerate() {
         let marker = if step.state == StepState::Current {
-            "  <-- NOW"
+            t!("session.now_marker")
         } else {
             ""
         };

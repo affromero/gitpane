@@ -3,6 +3,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { BridgeClient } = require('./bridge-client');
+const { t, tn } = require('./i18n');
 
 const INBOX_REFRESH_COOLDOWN_MS = 60_000;
 const SELECT_DEBOUNCE_MS = 400;
@@ -213,7 +214,7 @@ class PrInbox {
         label: path.basename(repo.rootUri.fsPath)
       };
     }
-    if (scope === 'local') return { scope: 'local', key: 'local', label: 'Workspace' };
+    if (scope === 'local') return { scope: 'local', key: 'local', label: t('inbox.workspace') };
     return { scope: 'global', key: 'global', label: '' };
   }
 
@@ -241,7 +242,7 @@ class PrInbox {
     }
     const count = this.reviewCount();
     const badge = enabled && count > 0
-      ? { value: count, tooltip: count === 1 ? '1 pull request awaiting review' : `${count} pull requests awaiting review` }
+      ? { value: count, tooltip: tn('inbox.awaiting_review', count) }
       : undefined;
     if (this.workspaceViews?.setBadge) this.workspaceViews.setBadge(badge);
     else if (this.provider?.view) this.provider.view.badge = badge;
@@ -299,21 +300,21 @@ class PrInbox {
 
   async request(method, params, guard = () => !this.disposed) {
     if (typeof this.backend?.mutationSnapshot !== 'function') {
-      throw new Error('Gitpane backend is unavailable.');
+      throw new Error(t('inbox.backend_unavailable'));
     }
     const snapshot = await this.backend.mutationSnapshot();
-    if (!guard() || this.disposed) throw new Error('Workspace changed; reopen PR inbox.');
+    if (!guard() || this.disposed) throw new Error(t('inbox.workspace_changed'));
     const client = this.createClient(snapshot.executable);
     this.clients.add(client);
     let dispatched = false;
     let timedOut = false;
     try {
       await client.initialize(snapshot.roots);
-      if (!guard() || this.disposed) throw new Error('Workspace changed; reopen PR inbox.');
+      if (!guard() || this.disposed) throw new Error(t('inbox.workspace_changed'));
       const pending = client.call(method, params);
       dispatched = true;
       const value = await pending;
-      if (!guard() || this.disposed) throw new Error('Workspace changed; reopen PR inbox.');
+      if (!guard() || this.disposed) throw new Error(t('inbox.workspace_changed'));
       return value;
     } catch (error) {
       timedOut = dispatched && error?.code === 'timeout';
@@ -412,10 +413,10 @@ class PrInbox {
     const lines = [
       `${text(pr.repository)} #${pr.number}: ${text(preview.title)}`,
       '',
-      text(preview.body || 'No description.')
+      text(preview.body || t('inbox.no_description'))
     ];
     if (preview.targets.length) {
-      lines.push('', 'Matching local worktrees:');
+      lines.push('', t('inbox.matching_worktrees'));
       for (const targetPath of preview.targets) lines.push(`- ${text(targetPath)}`);
     }
     if (!guard()) return;
@@ -424,17 +425,17 @@ class PrInbox {
     await this.vscode.window.showTextDocument(document, { preview: false });
     if (!guard()) return;
     const choices = [
-      { label: '$(link-external) Open on GitHub', action: 'browser' },
+      { label: t('inbox.open_on_github'), action: 'browser' },
       ...preview.targets.map(targetPath => ({
-        label: `$(folder-opened) Open worktree: ${label(path.basename(targetPath))}`,
+        label: t('inbox.open_worktree', { name: label(path.basename(targetPath)) }),
         description: label(targetPath),
         action: 'worktree',
         targetPath
       })),
-      { label: '$(arrow-left) Back to PR inbox', action: 'back' }
+      { label: t('inbox.back'), action: 'back' }
     ];
     const picked = await this.vscode.window.showQuickPick(choices, {
-      placeHolder: `${label(pr.repository)} #${pr.number} actions`
+      placeHolder: t('inbox.pr_actions', { repository: label(pr.repository), number: pr.number })
     });
     if (!picked || !choices.includes(picked) || !guard()) return;
     if (picked.action === 'browser') {
@@ -452,8 +453,8 @@ class PrInbox {
     const target = this.activeTarget();
     if (!target) {
       await this.vscode.window.showQuickPick(
-        [{ label: 'No repository selected', action: 'info' }],
-        { placeHolder: 'PR inbox · Review requests' }
+        [{ label: t('inbox.no_repository'), action: 'info' }],
+        { placeHolder: t('inbox.review_requests_title') }
       );
       return;
     }
@@ -469,24 +470,25 @@ class PrInbox {
             this.syncContextAndBadge();
           }
         }
-        const tabLabel = reviews ? 'Review requests' : 'My PRs';
-        const title = target.label ? `PR inbox · ${label(target.label)} · ${tabLabel}` : `PR inbox · ${tabLabel}`;
+        const tabLabel = reviews ? t('inbox.tab_reviews') : t('inbox.tab_mine');
+        const title = target.label ? t('inbox.title_scoped', { scope: label(target.label), tab: tabLabel }) :
+          t('inbox.title', { tab: tabLabel });
         const choices = [
-          { label: reviews ? '$(arrow-swap) Switch to My PRs' : '$(arrow-swap) Switch to Review requests', action: 'toggle' },
-          { label: '$(refresh) Refresh', action: 'refresh' }
+          { label: reviews ? t('inbox.switch_to_mine') : t('inbox.switch_to_reviews'), action: 'toggle' },
+          { label: t('inbox.refresh'), action: 'refresh' }
         ];
         if (data.not_github) {
           choices.push({
             label: target.scope === 'local'
-              ? 'No workspace repository has a GitHub remote'
-              : 'Selected repository has no GitHub remote',
+              ? t('inbox.no_remote_local')
+              : t('inbox.no_remote_selected'),
             action: 'info'
           });
         } else if (!data.prs.length) {
-          choices.push({ label: 'No open pull requests', action: 'info' });
+          choices.push({ label: t('inbox.empty'), action: 'info' });
         } else {
           for (const pr of data.prs) {
-            const details = [pr.draft && 'draft', pr.local_count > 0 && 'local'].filter(Boolean).join(' · ');
+            const details = [pr.draft && t('inbox.draft'), pr.local_count > 0 && t('inbox.local')].filter(Boolean).join(' · ');
             choices.push({
               action: 'pr',
               pr,
@@ -512,9 +514,9 @@ class PrInbox {
     } catch (error) {
       if (!guard()) return;
       const message = error?.code === 'unsupported_method' || /unknown method/i.test(error?.message || '')
-        ? 'The configured Gitpane backend does not support PR inbox. Update the backend and try again.'
+        ? t('backend.no_pr_inbox')
         : error.message;
-      await this.vscode.window.showErrorMessage(`Gitpane PR inbox: ${message}`);
+      await this.vscode.window.showErrorMessage(t('inbox.failed', { error: message }));
     }
   }
 

@@ -56,6 +56,8 @@ class PackageTests(unittest.TestCase):
         )
         (self.source / "README.md").write_bytes(b"Gitpane for VS Code\n")
         (self.source / "src/view.js").write_bytes(b"visible sources\n")
+        for name in ["package.nls.json", "package.nls.zh-tw.json"]:
+            (self.source / name).write_bytes(b'{"title": "Gitpane"}\n')
         (self.root / "LICENSE").write_bytes(b"license\n")
         self.backend = self.root / "gitpane"
         self.backend.write_bytes(b"built backend")
@@ -84,6 +86,10 @@ class PackageTests(unittest.TestCase):
                 self.source / "package.json"
             ).read_bytes(),
             "extension/readme.md": (self.source / "README.md").read_bytes(),
+            **{
+                f"extension/{file.name}": file.read_bytes()
+                for file in self.source.glob("package.nls*.json")
+            },
             "extension/LICENSE.txt": (self.root / "LICENSE").read_bytes(),
             "extension/src/view.js": (
                 self.source / "src/view.js"
@@ -136,6 +142,8 @@ class PackageTests(unittest.TestCase):
             {"extension/src/view.js": None},
             {"extension/src/unexpected.js": b"unexpected"},
             {"extension/package.json": b"{}"},
+            {"extension/package.nls.json": None},
+            {"extension/package.nls.zh-tw.json": b"{}"},
         ]:
             with self.subTest(changes=changes):
                 self.package(changes)

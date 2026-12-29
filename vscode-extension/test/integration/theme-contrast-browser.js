@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const i18nClient = require('./i18n-client');
 const { spawnSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 
@@ -198,7 +199,7 @@ function run(mode) {
 <style nonce="test">:root {${colors}}\n${css}</style></head><body class="${bodyClass}">
 <div id="messages" aria-live="polite"></div><div class="search-toolbar"><button id="start-search" type="button">⌕</button><div id="search-box" hidden><input id="file-search" type="search"><button id="search-prev" type="button" disabled>↑</button><button id="search-next" type="button" disabled>↓</button><div id="search-status" role="status"></div></div></div><div id="repositories" role="tree" aria-label="Gitpane repositories"></div>
 <script nonce="test">window.acquireVsCodeApi=()=>({postMessage(){},getState(){return {}},setState(){}});</script>
-<script nonce="test">${theme}</script><script nonce="test">${fileMenu}</script><script nonce="test">${stashFiles}</script><script nonce="test">${repositoryLabel}</script><script nonce="test">${rowsClient}</script><script nonce="test">${columnResize}</script><script nonce="test">${view}</script>
+${i18nClient('test')}<script nonce="test">${theme}</script><script nonce="test">${fileMenu}</script><script nonce="test">${stashFiles}</script><script nonce="test">${repositoryLabel}</script><script nonce="test">${rowsClient}</script><script nonce="test">${columnResize}</script><script nonce="test">${view}</script>
 <script nonce="test">${scenario.replace('EXPECT_FORCED', String(forced))}</script></body></html>`;
   const fixture = path.join(temporary, `${mode}.html`);
   fs.writeFileSync(fixture, html);
@@ -230,7 +231,7 @@ function runGraph(mode) {
 <section class="details"><section id="commit-message" hidden><div id="commit-message-text"></div></section>
 <h2 id="files-heading"></h2><div id="files-status"></div><ul id="files"></ul><input id="file-search"></section>
 <script nonce="test">window.acquireVsCodeApi=()=>({postMessage(){},getState(){return {}},setState(){}});</script>
-<script nonce="test">${theme}</script><script nonce="test">${fileMenu}</script><script nonce="test">${graphComparison}</script><script nonce="test">${graphView}</script>
+${i18nClient('test')}<script nonce="test">${theme}</script><script nonce="test">${fileMenu}</script><script nonce="test">${graphComparison}</script><script nonce="test">${graphView}</script>
 <script nonce="test">${graphScenario.replaceAll('EXPECT_FORCED', String(forced))}</script></body></html>`;
   const fixture = path.join(temporary, `graph-${mode}.html`);
   fs.writeFileSync(fixture, html);

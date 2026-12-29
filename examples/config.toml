@@ -72,6 +72,11 @@ show_worktree_size = false
 # changes; `s` still cycles the order.
 sort = "alphabetical"
 
+# Choose "en" (default), "zh-TW", or "auto". The first nonempty variable
+# among LC_ALL, LC_MESSAGES and LANG sets the language for "auto".
+# Press `L` to save a choice or use --lang for one run.
+language = "en"
+
 [graph]
 # Branch filter for commit graph: "all", "local", "remote", or "none" (default: "all")
 branches = "all"
@@ -192,8 +197,8 @@ provider = "auto"
 # Automatically run [open] after creating a new worktree (default: false).
 # You can also trigger this once from the context menu ("New worktree & open…").
 # open_on_create = false
-# How creation dates are written (strftime), and in which time zone: "local"
-# follows the system, or name an IANA zone such as "Asia/Taipei".
+# Format creation dates with strftime. Set time_zone to "local" to follow
+# the system or use an IANA zone such as "Asia/Taipei".
 date_format = "%Y-%m-%d %H:%M"
 date_format_short = "%y-%m-%d %H:%M"
 time_zone = "local"

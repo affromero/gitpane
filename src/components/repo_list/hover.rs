@@ -8,6 +8,7 @@
 use ratatui::{style::Color, text::Span};
 
 use crate::git::status::{SubmoduleHead, SubmoduleState};
+use crate::i18n::{t, t_count};
 use crate::session::backends::{AgentState, LiveSummary};
 use crate::theme::RepoListTheme;
 
@@ -29,37 +30,58 @@ pub(crate) struct HoverHint {
     pub(crate) description: String,
 }
 
-fn plural(count: usize, singular: &str, plural_word: &str) -> String {
-    if count == 1 {
-        format!("1 {singular}")
-    } else {
-        format!("{count} {plural_word}")
+fn submodule_toggle_hint(count: usize, dirty: bool, expanded: bool) -> String {
+    match (dirty, expanded) {
+        (true, true) => t_count!("repos.hover_submodules_dirty_collapse", count),
+        (true, false) => t_count!("repos.hover_submodules_dirty_expand", count),
+        (false, true) => t_count!("repos.hover_submodules_collapse", count),
+        (false, false) => t_count!("repos.hover_submodules_expand", count),
     }
 }
 
-fn live_hover_hint(
-    summary: &LiveSummary,
-    t: &RepoListTheme,
-    (unit, attach): (&str, &str),
-) -> HoverHint {
+enum LiveSources {
+    Panes,
+    Mixed,
+    Threads,
+}
+
+fn live_hover_hint(summary: &LiveSummary, t: &RepoListTheme, sources: LiveSources) -> HoverHint {
     let (glyph, color) = live_indicator(summary, t);
-    let base = match summary.state {
-        Some(AgentState::Blocked) => "Agent blocked (waiting for input)",
-        Some(AgentState::Error) => "Agent error",
-        Some(AgentState::Working) => "Agent working",
-        Some(AgentState::Done) => "Agent done",
-        Some(AgentState::Idle) | None => "Live session",
+    let state = match summary.state {
+        Some(AgentState::Blocked) => t!("repos.live_blocked"),
+        Some(AgentState::Error) => t!("repos.live_error"),
+        Some(AgentState::Working) => t!("repos.live_working"),
+        Some(AgentState::Done) => t!("repos.live_done"),
+        Some(AgentState::Idle) | None => t!("repos.live_idle"),
     };
-    let mut desc = base.to_string();
-    if let Some(app) = summary.app.as_deref() {
-        desc.push_str(&format!(" ({app})"));
-    }
-    if let Some(msg) = summary.message.as_deref() {
-        desc.push_str(&format!(": {msg}"));
+    let mut subject = match summary.app.as_deref() {
+        Some(app) => t!("repos.live_with_app", state = state, app = app),
+        None => state.to_string(),
+    };
+    if let Some(message) = summary.message.as_deref() {
+        subject = t!(
+            "repos.live_with_message",
+            subject = subject,
+            message = message
+        );
     } else if summary.count > 1 {
-        desc.push_str(&format!(" ({} {unit})", summary.count));
+        subject = match sources {
+            LiveSources::Panes => {
+                t_count!("repos.live_with_panes", summary.count, subject = subject)
+            }
+            LiveSources::Mixed => {
+                t_count!("repos.live_with_agents", summary.count, subject = subject)
+            }
+            LiveSources::Threads => {
+                t_count!("repos.live_with_threads", summary.count, subject = subject)
+            }
+        };
     }
-    desc.push_str(attach);
+    let desc = match sources {
+        LiveSources::Panes => t!("repos.live_attach", subject = subject),
+        LiveSources::Mixed => t!("repos.live_attach_mixed", subject = subject),
+        LiveSources::Threads => subject,
+    };
     HoverHint {
         glyph: glyph.to_string(),
         color,
@@ -70,13 +92,13 @@ fn live_hover_hint(
 impl RepoList {
     /// What a marker at `path` counts, and what `G` does there. T3 Code threads
     /// have no pane to attach to.
-    fn attach_hint(&self, path: &std::path::Path) -> (&'static str, &'static str) {
+    fn live_sources(&self, path: &std::path::Path) -> LiveSources {
         let has_pane = crate::session::liveness::is_live(path, &self.live_panes);
         let has_thread = self.t3_panes.iter().any(|thread| thread.is_at(path));
         match (has_pane, has_thread) {
-            (true, false) => ("panes", " (G to attach)"),
-            (true, true) => ("agents", " (G attaches the terminal pane, not T3 Code)"),
-            (false, _) => ("threads", ""),
+            (true, false) => LiveSources::Panes,
+            (true, true) => LiveSources::Mixed,
+            (false, _) => LiveSources::Threads,
         }
     }
 
@@ -151,14 +173,14 @@ impl RepoList {
                 return Some(HoverHint {
                     glyph: "~".into(),
                     color: t.git_op_marker,
-                    description: "Git operation in progress".into(),
+                    description: t!("repos.hover_git_op").into(),
                 });
             }
             if entry.status.as_ref().is_some_and(|s| s.is_dirty) {
                 return Some(HoverHint {
                     glyph: "*".into(),
                     color: t.dirty_marker,
-                    description: "Uncommitted working tree changes".into(),
+                    description: t!("repos.hover_dirty").into(),
                 });
             }
             return None;
@@ -171,7 +193,7 @@ impl RepoList {
                 return Some(HoverHint {
                     glyph: NESTED_CONNECTOR.trim().into(),
                     color: t.worktree_subtree_icon,
-                    description: "Pinned submodule repository".into(),
+                    description: t!("repos.hover_pinned_submodule").into(),
                 });
             }
         }
@@ -198,47 +220,43 @@ impl RepoList {
                     AttentionCell::Stash => HoverHint {
                         glyph: text.clone(),
                         color: t.stash,
-                        description: format!(
-                            "{} (click or S to {})",
-                            plural(status.stash_count(), "stash", "stashes"),
-                            if stash_expanded { "collapse" } else { "expand" }
-                        ),
+                        description: if stash_expanded {
+                            t_count!("repos.hover_stashes_collapse", status.stash_count())
+                        } else {
+                            t_count!("repos.hover_stashes_expand", status.stash_count())
+                        },
                     },
                     AttentionCell::Worktree => HoverHint {
                         glyph: text.clone(),
                         color: t.worktree_count,
-                        description: format!(
-                            "{} (click or w to {})",
-                            plural(status.worktree_info.len(), "worktree", "worktrees"),
-                            if wt_expanded { "collapse" } else { "expand" }
-                        ),
+                        description: if wt_expanded {
+                            t_count!("repos.hover_worktrees_collapse", status.worktree_info.len())
+                        } else {
+                            t_count!("repos.hover_worktrees_expand", status.worktree_info.len())
+                        },
                     },
                     AttentionCell::Ahead => HoverHint {
                         glyph: text.clone(),
                         color: t.ahead,
-                        description: format!(
-                            "{} ahead of upstream (P to push)",
-                            plural(status.ahead, "commit", "commits")
-                        ),
+                        description: t_count!("repos.hover_ahead_push", status.ahead),
                     },
                     AttentionCell::Behind => HoverHint {
                         glyph: text.clone(),
                         color: t.behind,
-                        description: format!(
-                            "{} behind upstream (p to pull)",
-                            plural(status.behind, "commit", "commits")
-                        ),
+                        description: t_count!("repos.hover_behind_pull", status.behind),
                     },
                     AttentionCell::DefaultBranchLag => {
                         let lag = lags.get(lag_idx);
                         lag_idx += 1;
                         let desc = match lag {
-                            Some(lag) => format!(
-                                "{} behind {}",
-                                plural(lag.behind, "commit", "commits"),
-                                lag.branch
-                            ),
-                            None => "Commits behind base branch".into(),
+                            Some(lag) => {
+                                t_count!(
+                                    "repos.hover_behind_branch",
+                                    lag.behind,
+                                    branch = lag.branch
+                                )
+                            }
+                            None => t!("repos.hover_behind_base").into(),
                         };
                         HoverHint {
                             glyph: text.clone(),
@@ -249,17 +267,17 @@ impl RepoList {
                     AttentionCell::DirtySub => HoverHint {
                         glyph: text.clone(),
                         color: t.dirty_submodule,
-                        description: "Dirty submodule changes".into(),
+                        description: t!("repos.hover_dirty_submodule").into(),
                     },
                     AttentionCell::UnpushedSub => HoverHint {
                         glyph: text.clone(),
                         color: t.unpushed_submodule,
-                        description: "Unpushed submodule commits".into(),
+                        description: t!("repos.hover_unpushed_submodule").into(),
                     },
                     AttentionCell::FetchWarn => HoverHint {
                         glyph: text.clone(),
                         color: t.fetch_failed,
-                        description: "Remote fetch failed (F7 for diagnostics)".into(),
+                        description: t!("repos.hover_fetch_failed").into(),
                     },
                 };
                 segments.push((text, hint));
@@ -274,18 +292,7 @@ impl RepoList {
                 .as_ref()
                 .is_some_and(|s| s.has_dirty_submodules);
             let text = disclosure(sub_count, expanded);
-            let action = if expanded { "collapse" } else { "expand" };
-            let description = if dirty {
-                format!(
-                    "{} (dirty; click or m to {action})",
-                    plural(sub_count, "submodule", "submodules")
-                )
-            } else {
-                format!(
-                    "{} (click or m to {action})",
-                    plural(sub_count, "submodule", "submodules")
-                )
-            };
+            let description = submodule_toggle_hint(sub_count, dirty, expanded);
             segments.push((
                 text.clone(),
                 HoverHint {
@@ -297,7 +304,7 @@ impl RepoList {
         }
 
         if let Some(summary) = self.live_summary_at(&entry.path) {
-            let hint = live_hover_hint(&summary, t, self.attach_hint(&entry.path));
+            let hint = live_hover_hint(&summary, t, self.live_sources(&entry.path));
             segments.push((hint.glyph.clone(), hint));
         }
 
@@ -310,10 +317,7 @@ impl RepoList {
                 HoverHint {
                     glyph: text,
                     color: t.file_count,
-                    description: format!(
-                        "{} in working tree",
-                        plural(status.files.len(), "changed file", "changed files")
-                    ),
+                    description: t_count!("repos.hover_files_tree", status.files.len()),
                 },
             ));
         }
@@ -362,9 +366,9 @@ impl RepoList {
                 glyph: "\u{2387}".into(),
                 color: t.worktree_subtree_branch,
                 description: if matched {
-                    "Linked worktree matching selected PR".into()
+                    t!("repos.hover_worktree_pr").into()
                 } else {
-                    "Linked worktree".into()
+                    t!("repos.hover_worktree").into()
                 },
             });
         }
@@ -375,7 +379,7 @@ impl RepoList {
             return wt.is_dirty.then(|| HoverHint {
                 glyph: "*".into(),
                 color: t.dirty_marker,
-                description: "Uncommitted worktree changes".into(),
+                description: t!("repos.hover_worktree_dirty").into(),
             });
         }
         x += 2;
@@ -413,18 +417,8 @@ impl RepoList {
         if let Some(text) = control_text {
             let w = Span::raw(text.as_str()).width() as u16;
             if rel_col >= x && rel_col < x + w {
-                let action = if expanded { "collapse" } else { "expand" };
-                let description = if wt.has_dirty_submodules {
-                    format!(
-                        "{} (dirty; click or m to {action})",
-                        plural(sub_count, "submodule", "submodules")
-                    )
-                } else {
-                    format!(
-                        "{} (click or m to {action})",
-                        plural(sub_count, "submodule", "submodules")
-                    )
-                };
+                let description =
+                    submodule_toggle_hint(sub_count, wt.has_dirty_submodules, expanded);
                 return Some(HoverHint {
                     glyph: text,
                     color: t.dirty_submodule,
@@ -441,10 +435,7 @@ impl RepoList {
                 return Some(HoverHint {
                     glyph: text,
                     color: t.ahead,
-                    description: format!(
-                        "{} ahead of upstream (P to push)",
-                        plural(wt.ahead, "commit", "commits")
-                    ),
+                    description: t_count!("repos.hover_ahead_push", wt.ahead),
                 });
             }
             x = x.saturating_add(w + 1);
@@ -457,10 +448,7 @@ impl RepoList {
                 return Some(HoverHint {
                     glyph: text,
                     color: t.behind,
-                    description: format!(
-                        "{} behind upstream (p to pull)",
-                        plural(wt.behind, "commit", "commits")
-                    ),
+                    description: t_count!("repos.hover_behind_pull", wt.behind),
                 });
             }
             x = x.saturating_add(w + 1);
@@ -473,10 +461,10 @@ impl RepoList {
                 return Some(HoverHint {
                     glyph: label,
                     color: t.behind,
-                    description: format!(
-                        "{} behind {}",
-                        plural(lag.behind, "commit", "commits"),
-                        lag.branch
+                    description: t_count!(
+                        "repos.hover_behind_branch",
+                        lag.behind,
+                        branch = lag.branch
                     ),
                 });
             }
@@ -488,7 +476,7 @@ impl RepoList {
                 return Some(HoverHint {
                     glyph: "\u{25c8}".into(),
                     color: t.dirty_submodule,
-                    description: "Dirty submodule changes".into(),
+                    description: t!("repos.hover_dirty_submodule").into(),
                 });
             }
             x = x.saturating_add(2);
@@ -499,7 +487,7 @@ impl RepoList {
                 return Some(HoverHint {
                     glyph: "\u{21e1}".into(),
                     color: t.unpushed_submodule,
-                    description: "Unpushed submodule commits".into(),
+                    description: t!("repos.hover_unpushed_submodule").into(),
                 });
             }
             x = x.saturating_add(2);
@@ -512,17 +500,14 @@ impl RepoList {
                 return Some(HoverHint {
                     glyph: text,
                     color: t.file_count,
-                    description: format!(
-                        "{} in worktree",
-                        plural(wt.file_count, "changed file", "changed files")
-                    ),
+                    description: t_count!("repos.hover_files_worktree", wt.file_count),
                 });
             }
             x = x.saturating_add(w + 1);
         }
 
         if let Some(summary) = self.live_summary_at(&wt.path) {
-            let hint = live_hover_hint(&summary, t, self.attach_hint(&wt.path));
+            let hint = live_hover_hint(&summary, t, self.live_sources(&wt.path));
             let w = Span::raw(hint.glyph.as_str()).width() as u16;
             if rel_col >= x && rel_col < x + w {
                 return Some(hint);
@@ -559,16 +544,16 @@ impl RepoList {
             return Some(HoverHint {
                 glyph: NESTED_CONNECTOR.trim().into(),
                 color: theme.worktree_subtree_icon,
-                description: "Git submodule".into(),
+                description: t!("repos.hover_submodule").into(),
             });
         }
 
         if usize::from(rel_col) >= connector_w && usize::from(rel_col) < connector_w + marker_w {
             return submodule.state.as_ref().map(|state| {
                 let desc = match state {
-                    SubmoduleState::Modified => "Submodule commit differs from parent",
-                    SubmoduleState::Uninitialized => "Submodule is not initialized",
-                    SubmoduleState::Dirty => "Submodule has uncommitted changes",
+                    SubmoduleState::Modified => t!("repos.hover_submodule_modified"),
+                    SubmoduleState::Uninitialized => t!("repos.hover_submodule_uninitialized"),
+                    SubmoduleState::Dirty => t!("repos.hover_submodule_dirty"),
                 };
                 HoverHint {
                     glyph: "*".into(),
@@ -586,10 +571,7 @@ impl RepoList {
                 HoverHint {
                     glyph: text,
                     color: theme.ahead,
-                    description: format!(
-                        "{} ahead of upstream",
-                        plural(submodule.ahead, "commit", "commits")
-                    ),
+                    description: t_count!("repos.hover_ahead", submodule.ahead),
                 },
             ));
         }
@@ -600,22 +582,19 @@ impl RepoList {
                 HoverHint {
                     glyph: text,
                     color: theme.behind,
-                    description: format!(
-                        "{} behind upstream",
-                        plural(submodule.behind, "commit", "commits")
-                    ),
+                    description: t_count!("repos.hover_behind", submodule.behind),
                 },
             ));
         }
         let child_path = parent_path.join(&submodule.path);
         if let Some(summary) = self.live_summary_at(&child_path) {
-            let hint = live_hover_hint(&summary, theme, self.attach_hint(&child_path));
+            let hint = live_hover_hint(&summary, theme, self.live_sources(&child_path));
             all_tail.push((hint.glyph.clone(), hint));
         }
 
         let branch_raw = submodule.head.as_ref().map(|head| match head {
             SubmoduleHead::Branch(name) => name.as_str(),
-            SubmoduleHead::Unborn => "(no branch)",
+            SubmoduleHead::Unborn => t!("repos.no_branch"),
             SubmoduleHead::Detached => "HEAD",
         });
 
@@ -714,9 +693,9 @@ impl RepoList {
         (rel_col >= start && rel_col < end).then(|| HoverHint {
             glyph: "$".into(),
             color: self.theme.repo_list.stash,
-            description: format!(
-                "Stashed changes stash@{{{}}} (click/Enter to preview)",
-                stash.index
+            description: t!(
+                "repos.hover_stash_row",
+                name = format_args!("stash@{{{}}}", stash.index)
             ),
         })
     }

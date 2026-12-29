@@ -5,6 +5,7 @@ const { richComparison, richDiffTitle } = require('./model');
 const { scopedFile, validRecord } = require('./change-pager');
 const { statusRevision } = require('./link-documents');
 const { createLiveGitSide, createLiveWorkingSide } = require('./git-side-documents');
+const { t } = require('./i18n');
 
 function changeDiffRenderer({ vscode, provider, tree, backend, links, extensionUri, remainingChange }) {
   return async function render(node, selectedGuard, dispatch) {
@@ -45,7 +46,7 @@ function changeDiffRenderer({ vscode, provider, tree, backend, links, extensionU
           return links.create(vscode.Uri.file(target), node.repo.rootUri.fsPath, side.filePath,
             current, verify, revision);
         }
-        if (!stat.isFile()) throw new Error('The changed file is unavailable.');
+        if (!stat.isFile()) throw new Error(t('change.file_unavailable'));
       }
       const uri = vscode.Uri.file(target);
       return uri;

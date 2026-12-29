@@ -140,7 +140,7 @@ fn reported_statuses_map_to_known_states_or_unknown() {
             })
         })
         .unwrap();
-        assert_eq!(threads[0].status.state, expected, "{status} / {waiting}");
+        assert_eq!(threads[0].status.state(), expected, "{status} / {waiting}");
         // An unknown state never becomes a row marker.
         assert_eq!(threads[0].marker().is_some(), expected.is_some());
     }
@@ -531,7 +531,7 @@ fn a_failed_folder_lookup_keeps_the_state_but_not_a_location() {
             })
         })
         .unwrap();
-        assert_eq!(threads[0].status.state, Some(AgentState::Working));
+        assert_eq!(threads[0].status.state(), Some(AgentState::Working));
         assert_eq!(threads[0].placement, Placement::Unresolved);
     }
 }
@@ -771,7 +771,7 @@ fn threads_are_reported_before_they_are_located_but_never_placed_by_guess() {
     };
 
     let (early, last) = refresh();
-    assert_eq!(early[0].status.state, Some(AgentState::Working));
+    assert_eq!(early[0].status.state(), Some(AgentState::Working));
     assert!(early.iter().all(|t| t.placement == Placement::Pending));
     assert!(early.iter().all(|t| t.marker().is_none()));
     assert_eq!(root_of(&last[0]), Some(paths.worktree.as_path()));

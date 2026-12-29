@@ -10,6 +10,8 @@ use ratatui::{
 use std::sync::Arc;
 
 use crate::action::Action;
+use crate::components::fit_wide_text;
+use crate::i18n::t;
 use crate::theme::Theme;
 
 /// Generic single-choice list overlay used for "ask" placement and "go to
@@ -43,6 +45,13 @@ impl Picker {
         self.choices = choices;
         self.state.select(Some(0));
         self.visible = true;
+    }
+
+    /// Move the highlight to the choice with this value, if it is listed.
+    pub fn select_value(&mut self, value: &str) {
+        if let Some(index) = self.choices.iter().position(|(_, v)| v == value) {
+            self.state.select(Some(index));
+        }
     }
 
     pub fn hide(&mut self) {
@@ -104,7 +113,14 @@ impl Picker {
         let t = &self.theme.overlay;
         let inner_height = (self.choices.len() as u16).max(1);
         let height = (inner_height + 2).min(area.height.saturating_sub(4)).max(5);
-        let width = 44u16.min(area.width.saturating_sub(4));
+        let title = t!("picker.title", title = self.title);
+        let width = self
+            .choices
+            .iter()
+            .fold(fit_wide_text(44, &title, 2), |width, (label, _)| {
+                fit_wide_text(width, label, 4)
+            })
+            .min(area.width.saturating_sub(4));
 
         let [vert] = Layout::vertical([Constraint::Length(height)])
             .flex(Flex::Center)
@@ -124,7 +140,7 @@ impl Picker {
         let list = List::new(items)
             .block(
                 Block::default()
-                    .title(format!(" {} — ↑↓ select · Enter · Esc cancel ", self.title))
+                    .title(title)
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(t.context_menu_border)),
             )

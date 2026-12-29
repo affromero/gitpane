@@ -70,6 +70,8 @@ src/
 ├── tui.rs                 # Terminal setup, event loop, visibility/power probes
 ├── repo_id.rs             # Repo identity (path newtype)
 ├── diagnostic.rs          # Startup, multiplexer, and task diagnostics
+├── i18n/                  # Interface language selection and lookup (text in locales/)
+├── text_width.rs          # Terminal cell width, truncation, and padding
 ├── watcher/               # Filesystem watcher and repo/worktree routing
 ├── update/                # GitHub release check and SHA-256 prebuilt self-updater
 ├── theme/                 # Built-in presets and custom TOML theme loader

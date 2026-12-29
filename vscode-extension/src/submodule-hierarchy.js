@@ -3,6 +3,7 @@
 const path = require('node:path');
 const { relativeFile } = require('./change-pager');
 const { isSha256Hex } = require('./shared');
+const { t } = require('./i18n');
 
 const MAX_BUSY_RETRIES = 4;
 const BUSY_RETRY_DELAY_MS = 150;
@@ -49,7 +50,7 @@ class SubmoduleHierarchy {
         if (!this.tree.disposed && (discovered || committed)) this.tree.scheduleChanged();
       } catch (error) {
         if (!this.tree.disposed) {
-          this.error = `Could not verify submodule hierarchy: ${error.message}`;
+          this.error = t('submodule.hierarchy_failed', { message: error.message });
           this.tree.scheduleChanged();
         }
       } finally {
@@ -73,7 +74,7 @@ class SubmoduleHierarchy {
         if (!this.tree.disposed && committed) this.tree.scheduleChanged();
       } catch (error) {
         if (!this.tree.disposed) {
-          this.error = `Could not verify submodule hierarchy: ${error.message}`;
+          this.error = t('submodule.hierarchy_failed', { message: error.message });
           this.tree.scheduleChanged();
         }
       }
@@ -168,11 +169,11 @@ class SubmoduleHierarchy {
             this.scheduleRetry();
             return false;
           }
-          error = `Could not verify submodule hierarchy: ${failure.message}`;
+          error = t('submodule.hierarchy_failed', { message: failure.message });
           break;
         }
         if (!['stale_target', 'outside_workspace', 'invalid_request'].includes(failure?.code)) {
-          error = `Could not verify submodule hierarchy: ${failure?.message || String(failure)}`;
+          error = t('submodule.hierarchy_failed', { message: failure?.message || String(failure) });
         }
       }
     }

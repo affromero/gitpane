@@ -2,6 +2,7 @@
 
 const { BridgeError, MAX_REQUEST_BYTES } = require('./bridge-client');
 const { relativeFile } = require('./change-pager');
+const { t } = require('./i18n');
 
 class GitMetadataBatches {
   constructor(dispatch) {
@@ -78,7 +79,7 @@ class GitMetadataBatches {
         if (entry.settled) continue;
         const size = Buffer.byteLength(JSON.stringify(entry.item));
         if (base + size > MAX_REQUEST_BYTES) {
-          this.settle(entry, new BridgeError('request_too_large', 'Git content request is too large.'));
+          this.settle(entry, new BridgeError('request_too_large', t('backend.content_too_large')));
           continue;
         }
         if (entries.length === 128 || bytes + size + (entries.length ? 1 : 0) > MAX_REQUEST_BYTES) queue();

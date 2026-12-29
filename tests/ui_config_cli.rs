@@ -4,8 +4,9 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-fn exchange(config: &Path, requests: &[Value]) -> Vec<Value> {
+fn exchange(config: &Path, requests: &[Value], options: &[&str]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_gitpane"))
+        .args(options)
         .arg("serve")
         .env("GITPANE_CONFIG", config)
         .stdin(Stdio::piped())
@@ -29,6 +30,26 @@ fn exchange(config: &Path, requests: &[Value]) -> Vec<Value> {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+#[test]
+fn terminal_language_choices_leave_bridge_messages_and_settings_unchanged() {
+    let temporary = tempfile::tempdir().unwrap();
+    let config = temporary.path().join("config.toml");
+    let requests = [
+        json!({"id":1,"method":"initialize","params":{"version":1,"workspace_roots":[]}}),
+        json!({"id":2,"method":"ui_config","params":{}}),
+        json!({"id":3,"method":"ui_config","params":{"unexpected":true}}),
+    ];
+    std::fs::write(&config, "[ui]\nlanguage = 'en'\n").unwrap();
+    let baseline = exchange(&config, &requests, &[]);
+    assert!(baseline[1]["result"].is_object());
+    assert!(baseline[2]["error"]["message"].is_string());
+    std::fs::write(&config, "[ui]\nlanguage = 'zh-TW'\n").unwrap();
+    for options in [&[][..], &["--lang", "zh-TW"][..]] {
+        let translated = exchange(&config, &requests, options);
+        assert_eq!(translated[1..], baseline[1..]);
+    }
 }
 
 #[test]
@@ -73,7 +94,7 @@ fn worktree_visibility_uses_the_effective_config_and_requires_initialization() {
         ),
     ] {
         std::fs::write(&config, text).unwrap();
-        let replies = exchange(&config, &requests);
+        let replies = exchange(&config, &requests, &[]);
         assert_eq!(replies[0]["error"]["code"], "not_initialized");
         assert_eq!(replies[1]["result"]["version"], 1);
         assert_eq!(

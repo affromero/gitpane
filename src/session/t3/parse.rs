@@ -9,14 +9,62 @@ use std::path::PathBuf;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 
+use crate::i18n::t;
 use crate::session::backends::AgentState;
 
-/// What T3 Code reported about a thread, in gitpane's vocabulary. `state` is
-/// `None` when T3 used a status this version of gitpane does not know.
+/// A cached answer stores the reported status so captions can change language
+/// without another CLI request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ThreadStatus {
-    pub(crate) state: Option<AgentState>,
-    pub(crate) label: &'static str,
+pub(crate) enum ThreadStatus {
+    WaitingForInput,
+    Running,
+    Preparing,
+    Starting,
+    Queued,
+    Waiting,
+    Idle,
+    Completed,
+    Interrupted,
+    Cancelled,
+    RolledBack,
+    Failed,
+    Unknown,
+}
+
+impl ThreadStatus {
+    pub(crate) fn state(self) -> Option<AgentState> {
+        match self {
+            Self::WaitingForInput => Some(AgentState::Blocked),
+            Self::Running | Self::Preparing | Self::Starting | Self::Queued | Self::Waiting => {
+                Some(AgentState::Working)
+            }
+            Self::Idle
+            | Self::Completed
+            | Self::Interrupted
+            | Self::Cancelled
+            | Self::RolledBack => Some(AgentState::Idle),
+            Self::Failed => Some(AgentState::Error),
+            Self::Unknown => None,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::WaitingForInput => t!("t3.input"),
+            Self::Running => t!("t3.running"),
+            Self::Preparing => t!("t3.preparing"),
+            Self::Starting => t!("t3.starting"),
+            Self::Queued => t!("t3.queued"),
+            Self::Waiting => t!("t3.waiting"),
+            Self::Idle => t!("session.state_idle"),
+            Self::Completed => t!("t3.completed"),
+            Self::Interrupted => t!("t3.interrupted"),
+            Self::Cancelled => t!("t3.cancelled"),
+            Self::RolledBack => t!("t3.rolled_back"),
+            Self::Failed => t!("t3.failed"),
+            Self::Unknown => t!("t3.unrecognized"),
+        }
+    }
 }
 
 /// One row of `t3 thread list --json`.
@@ -45,7 +93,24 @@ pub(super) struct ThreadRow {
 
 impl ThreadRow {
     pub(super) fn status(&self) -> ThreadStatus {
-        classify(&self.status, self.waiting_for_input)
+        if self.waiting_for_input == Some(true) {
+            return ThreadStatus::WaitingForInput;
+        }
+        match self.status.as_str() {
+            "running" => ThreadStatus::Running,
+            "preparing" => ThreadStatus::Preparing,
+            "starting" => ThreadStatus::Starting,
+            "queued" => ThreadStatus::Queued,
+            // Older servers can leave it unclear whether the user needs to act.
+            "waiting" if self.waiting_for_input == Some(false) => ThreadStatus::Waiting,
+            "idle" => ThreadStatus::Idle,
+            "completed" => ThreadStatus::Completed,
+            "interrupted" => ThreadStatus::Interrupted,
+            "cancelled" => ThreadStatus::Cancelled,
+            "rolled_back" => ThreadStatus::RolledBack,
+            "failed" => ThreadStatus::Failed,
+            _ => ThreadStatus::Unknown,
+        }
     }
 
     /// Whether the thread is on T3's active list on this machine. Settled
@@ -53,7 +118,7 @@ impl ThreadRow {
     pub(super) fn is_current(&self) -> bool {
         !self.settled
             && self.moved_to.is_none()
-            && !(self.snoozed && self.status().state == Some(AgentState::Idle))
+            && !(self.snoozed && self.status().state() == Some(AgentState::Idle))
     }
 }
 
@@ -71,37 +136,6 @@ pub(super) struct ThreadDetail {
 
 fn present_or_null<'de, D: Deserializer<'de>>(raw: D) -> Result<Option<PathBuf>, D::Error> {
     Option::deserialize(raw)
-}
-
-fn classify(status: &str, waiting_for_input: Option<bool>) -> ThreadStatus {
-    let known = |state, label| ThreadStatus {
-        state: Some(state),
-        label,
-    };
-    if waiting_for_input == Some(true) {
-        return known(AgentState::Blocked, "waiting for your input");
-    }
-    match status {
-        "running" => known(AgentState::Working, "running"),
-        "preparing" => known(AgentState::Working, "preparing"),
-        "starting" => known(AgentState::Working, "starting"),
-        "queued" => known(AgentState::Working, "queued"),
-        // T3 also uses `waiting` for background work. Only trust it as "busy"
-        // when the server said no question is open.
-        "waiting" if waiting_for_input == Some(false) => {
-            known(AgentState::Working, "waiting on background work")
-        }
-        "idle" => known(AgentState::Idle, "idle"),
-        "completed" => known(AgentState::Idle, "idle, last run completed"),
-        "interrupted" => known(AgentState::Idle, "idle, last run interrupted"),
-        "cancelled" => known(AgentState::Idle, "idle, last run cancelled"),
-        "rolled_back" => known(AgentState::Idle, "idle, last run rolled back"),
-        "failed" => known(AgentState::Error, "last run failed"),
-        _ => ThreadStatus {
-            state: None,
-            label: "status not recognized",
-        },
-    }
 }
 
 pub(super) fn thread_rows(stdout: &[u8]) -> Option<Vec<ThreadRow>> {

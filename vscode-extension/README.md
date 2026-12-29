@@ -110,23 +110,23 @@ setting already has a value, and otherwise in your user settings.
 | `disk not responding` | The file system did not answer within the time limit. |
 | `disk unavailable`, `disk not measured` | The scan failed, or none has run. |
 
-Where the backend cannot report allocated space (Windows), the row says `files`
-instead of `disk` and shows the sum of file sizes. Dates use your locale and
-time zone, and tooltips add the UTC offset.
+On Windows, `files` shows the sum of file sizes. On macOS and Linux, `disk`
+shows allocated space. Dates use your locale and time zone. The tooltip
+includes the UTC offset.
 
-A size is an estimate, not the space that removing the worktree would free:
-clones, hard links, snapshots and shared Git data can make that much less.
-Shared Git data and link targets are not counted. The tooltip gives the private
-Git data size, files also linked from elsewhere, nested checkouts and the age of
-the measurement. Sizes are never added together.
+Removing a worktree may free less space than shown. Copy-on-write file
+clones, hard links and snapshots can keep file data in use. Gitpane excludes
+shared Git data and symlink targets. The tooltip lists private Git data,
+files linked from elsewhere, nested checkouts and the age of the measurement.
 
-Each listed worktree is measured automatically once (not at all with
-`auto_measure = false`). Refreshing or reopening the view does not measure it
-again. Run **Gitpane: Recalculate
-Worktree Disk Usage** to measure the listed worktrees again; a failed
-recalculation keeps the previous value. Turning disk usage off, changing the
-backend or workspace folders, closing the window or removing a worktree cancels
-its scan. Hiding the view does not.
+When **Disk usage** is on, Gitpane measures each listed worktree once and
+keeps the result across view refreshes. Set `auto_measure = false` to scan
+only on request. With sizes visible, run **Gitpane: Recalculate Worktree Disk
+Usage** to refresh the estimates. A failed scan keeps the previous value.
+
+Hiding the view lets a scan finish. Turning off disk usage, changing the
+backend or workspace folders, closing the window or removing a worktree
+cancels the scan.
 
 Scan limits and concurrency come from `[disk_usage]` in Gitpane's
 `config.toml`, described in
@@ -436,6 +436,7 @@ also search Settings for `@ext:affromero.gitpane-vscode`.
 
 | Setting | Default | Behavior |
 |---------|---------|----------|
+| `gitpane.language` | `en` | Choose English (`en`), Traditional Chinese (`zh-TW`) or `auto` to follow VS Code’s display language. VS Code controls the language of command names, settings and view titles. |
 | `gitpane.fontSize` | `0` | Text size in pixels across Gitpane's three panes. `0` follows the editor font size; choose 8 to 40 for a fixed size. |
 | `gitpane.statusAlignment` | `left` | Align repository and worktree status indicators and actions to the left or right of the Status column. |
 | `gitpane.sortOrder` | `remember` | Remember the toolbar sort per workspace. Explicit choices are `workspace` (changed repositories first, then path), `alphabetical`, `reverse` and `dirty`. |

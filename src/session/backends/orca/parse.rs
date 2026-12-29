@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::i18n::t;
 use crate::session::backends::types::{AgentState, AgentStatus, LivePane, clean_single_line};
 use crate::session::launcher;
 
@@ -482,15 +483,18 @@ pub(crate) fn build_focus_argv(program: &str, handle: &str) -> Result<Vec<String
 }
 
 pub(crate) fn build_placement_choices(terminals: &[OrcaTerminal]) -> Vec<(String, String)> {
-    let mut out = vec![("New tab in worktree".into(), "new-window".into())];
+    let mut out = vec![(
+        t!("placement.new_tab_in_worktree").into(),
+        "new-window".into(),
+    )];
     for term in terminals {
         let label = term.display_label().unwrap_or_else(|| term.handle.clone());
         out.push((
-            format!("Right of {label}"),
+            t!("placement.right_of", target = label),
             format!("split-window -h -t {}", term.handle),
         ));
         out.push((
-            format!("Below {label}"),
+            t!("placement.below", target = label),
             format!("split-window -v -t {}", term.handle),
         ));
     }

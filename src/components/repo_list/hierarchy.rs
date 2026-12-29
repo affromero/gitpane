@@ -4,6 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use super::layout::{RowLayout, is_default_branch};
 use super::{DisplayRow, NESTED_CONNECTOR, RepoEntry, RepoList, RowId, middle_ellipsize};
 use crate::git::status::{SubmoduleHead, SubmoduleInfo, WorktreeEntry};
+use crate::i18n::t;
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
@@ -487,7 +488,7 @@ impl RepoList {
                     theme.branch
                 },
             ),
-            SubmoduleHead::Unborn => ("(no branch)", theme.branch_default),
+            SubmoduleHead::Unborn => (t!("repos.no_branch"), theme.branch_default),
             SubmoduleHead::Detached => ("HEAD", theme.branch),
         });
 

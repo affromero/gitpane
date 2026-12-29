@@ -10,6 +10,8 @@ use ratatui::{
 };
 
 use crate::action::Action;
+use crate::components::fit_wide_text;
+use crate::i18n::t;
 use crate::theme::Theme;
 
 /// Right-click menu for a selected graph commit.
@@ -46,37 +48,46 @@ impl GraphContextMenu {
     ) {
         self.items = vec![
             (
-                "Open commit files".to_string(),
+                t!("menu.open_commit_files").to_string(),
                 Action::OpenGraphCommitFiles,
             ),
             (
-                "Copy full commit hash".to_string(),
+                t!("menu.copy_full_hash").to_string(),
                 Action::CopyText(full_hash),
             ),
             (
-                "Copy short commit hash".to_string(),
+                t!("menu.copy_short_hash").to_string(),
                 Action::CopyText(short_hash),
             ),
-            ("Copy commit subject".to_string(), Action::CopyText(message)),
-            ("Search commits".to_string(), Action::OpenGraphSearch),
-            ("Filter graph…".to_string(), Action::OpenGraphFilters),
+            (
+                t!("menu.copy_subject").to_string(),
+                Action::CopyText(message),
+            ),
+            (
+                t!("menu.search_commits").to_string(),
+                Action::OpenGraphSearch,
+            ),
+            (
+                t!("menu.filter_graph").to_string(),
+                Action::OpenGraphFilters,
+            ),
             (
                 if first_parent {
-                    "Disable first-parent view".to_string()
+                    t!("menu.first_parent_disable").to_string()
                 } else {
-                    "Enable first-parent view".to_string()
+                    t!("menu.first_parent_enable").to_string()
                 },
                 Action::SetGraphFirstParent(!first_parent),
             ),
         ];
         if can_collapse {
             self.items.push((
-                "Collapse / expand branch".to_string(),
+                t!("menu.toggle_branch").to_string(),
                 Action::ToggleGraphCollapse,
             ));
         }
         self.items.push((
-            "Expand all branches".to_string(),
+            t!("menu.expand_all").to_string(),
             Action::ExpandAllGraphBranches,
         ));
         self.state.select(Some(0));
@@ -145,7 +156,14 @@ impl GraphContextMenu {
         let height = (self.items.len() as u16 + 2)
             .min(area.height.saturating_sub(4))
             .max(5);
-        let width = 34u16.min(area.width.saturating_sub(4));
+        let title = t!("menu.commit_actions_title");
+        let width = self
+            .items
+            .iter()
+            .fold(fit_wide_text(34, title, 2), |width, (label, _)| {
+                fit_wide_text(width, label, 4)
+            })
+            .min(area.width.saturating_sub(4));
         let [vertical] = Layout::vertical([Constraint::Length(height)])
             .flex(Flex::Center)
             .areas(area);
@@ -162,7 +180,7 @@ impl GraphContextMenu {
         let list = List::new(items)
             .block(
                 Block::default()
-                    .title(" Commit actions — ↑↓ select · Enter · Esc close ")
+                    .title(title)
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(t.context_menu_border)),
             )

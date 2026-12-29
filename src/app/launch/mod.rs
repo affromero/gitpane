@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::t;
 
 pub(crate) mod preview;
 mod session;
@@ -28,15 +29,19 @@ impl App {
             let output = crate::git::process::run_git_op_capturing(&repo_path, &args);
             guard.complete();
             let result = match output {
-                Ok(o) if o.status.success() => Ok(format!("git {} succeeded", args.join(" "))),
+                Ok(o) if o.status.success() => Ok(t!("gitop.succeeded", args = args.join(" "))),
                 Ok(o) => {
-                    let first_line = first_stderr_line(&o.stderr, "unknown error");
-                    Err(format!("git {} failed: {first_line}", args.join(" ")))
+                    let first_line = first_stderr_line(&o.stderr, t!("gitop.unknown_error"));
+                    Err(t!(
+                        "gitop.failed",
+                        args = args.join(" "),
+                        error = first_line
+                    ))
                 }
-                Err(e) => Err(format!(
-                    "git {} failed: {}",
-                    args.join(" "),
-                    crate::git::describe_spawn_error(&e)
+                Err(e) => Err(t!(
+                    "gitop.failed",
+                    args = args.join(" "),
+                    error = crate::git::describe_spawn_error(&e)
                 )),
             };
             let _ = tx.send(Action::WorktreeCreated {
@@ -99,25 +104,25 @@ impl App {
                     guard.complete();
                     let _ = tx.send(Action::GitOpComplete {
                         id: refresh_id,
-                        message: format!("git {} succeeded", args.join(" ")),
+                        message: t!("gitop.succeeded", args = args.join(" ")),
                     });
                 }
                 Ok(o) => {
                     guard.complete();
-                    let first_line = first_stderr_line(&o.stderr, "unknown error");
-                    let _ = tx.send(Action::Error(format!(
-                        "git {} failed: {}",
-                        args.join(" "),
-                        first_line
+                    let first_line = first_stderr_line(&o.stderr, t!("gitop.unknown_error"));
+                    let _ = tx.send(Action::Error(t!(
+                        "gitop.failed",
+                        args = args.join(" "),
+                        error = first_line
                     )));
                     let _ = tx.send(Action::RefreshRepo(refresh_id));
                 }
                 Err(e) => {
                     guard.complete();
-                    let _ = tx.send(Action::Error(format!(
-                        "git {} failed: {}",
-                        args.join(" "),
-                        crate::git::describe_spawn_error(&e)
+                    let _ = tx.send(Action::Error(t!(
+                        "gitop.failed",
+                        args = args.join(" "),
+                        error = crate::git::describe_spawn_error(&e)
                     )));
                     let _ = tx.send(Action::RefreshRepo(refresh_id));
                 }
@@ -151,7 +156,11 @@ impl App {
         let tx = self.action_tx.clone();
         tokio::task::spawn_blocking(move || {
             if let Err(error) = crate::session::opener::open(&target) {
-                let _ = tx.send(Action::Error(format!("{label} failed: {error}")));
+                let _ = tx.send(Action::Error(t!(
+                    "launch.failed",
+                    label = verb_name(label),
+                    error = error
+                )));
             }
         });
     }
@@ -276,16 +285,20 @@ impl App {
         tui.enter()?;
         tui.terminal.clear()?;
         match status {
-            Err(error) => self.action_tx.send(Action::Error(format!(
-                "{label} failed: {}",
-                crate::git::describe_spawn_error(&error)
+            Err(error) => self.action_tx.send(Action::Error(t!(
+                "launch.failed",
+                label = verb_name(label),
+                error = crate::git::describe_spawn_error(&error)
             )))?,
             Ok(status) if !status.success() => {
                 let code = status
                     .code()
-                    .map_or_else(|| "signal".to_owned(), |code| code.to_string());
-                self.action_tx
-                    .send(Action::Error(format!("{label} exited with status {code}")))?;
+                    .map_or_else(|| t!("launch.signal").to_owned(), |code| code.to_string());
+                self.action_tx.send(Action::Error(t!(
+                    "launch.exited",
+                    label = verb_name(label),
+                    status = code
+                )))?;
             }
             Ok(_) => {}
         }
@@ -331,7 +344,11 @@ impl App {
                     let mut source = match crate::session::herdr_core::source() {
                         Ok(source) => source,
                         Err(error) => {
-                            let _ = tx.send(Action::Error(format!("{label} failed: {error}")));
+                            let _ = tx.send(Action::Error(t!(
+                                "launch.failed",
+                                label = verb_name(label),
+                                error = error
+                            )));
                             return;
                         }
                     };
@@ -346,7 +363,11 @@ impl App {
                         crate::session::herdr_core::Created::Terminal(_) => {}
                         created => {
                             let (message, _) = created.into_message();
-                            let _ = tx.send(Action::Error(format!("{label} failed: {message}")));
+                            let _ = tx.send(Action::Error(t!(
+                                "launch.failed",
+                                label = verb_name(label),
+                                error = message
+                            )));
                         }
                     }
                 });
@@ -358,7 +379,11 @@ impl App {
                         crate::session::herdr_app::launch(&placement, &argv, &dir, context)
                     });
                     if let Err(error) = result {
-                        let _ = tx.send(Action::Error(format!("{label} failed: {error}")));
+                        let _ = tx.send(Action::Error(t!(
+                            "launch.failed",
+                            label = verb_name(label),
+                            error = error
+                        )));
                     }
                 });
             }
@@ -415,13 +440,17 @@ impl App {
                         _ => Err("unsupported multiplexer launch".into()),
                     };
                     if let Err(error) = result {
-                        let _ = tx.send(Action::Error(format!("{label} failed: {error}")));
+                        let _ = tx.send(Action::Error(t!(
+                            "launch.failed",
+                            label = verb_name(label),
+                            error = error
+                        )));
                     }
                 });
             }
             LaunchPlan::Ask => {
                 self.action_tx
-                    .send(Action::Error("ask placement isn't available yet".into()))?;
+                    .send(Action::Error(t!("launch.ask_unavailable").into()))?;
             }
             LaunchPlan::Error(msg) => {
                 self.action_tx.send(Action::Error(msg))?;
@@ -444,8 +473,10 @@ impl App {
         let tx = self.action_tx.clone();
         tokio::task::spawn_blocking(move || {
             let Some(program) = create.first().cloned() else {
-                let _ = tx.send(Action::Error(format!(
-                    "{label} failed: empty herdr command"
+                let _ = tx.send(Action::Error(t!(
+                    "launch.failed",
+                    label = verb_name(label),
+                    error = t!("launch.empty_herdr_command")
                 )));
                 return;
             };
@@ -454,7 +485,10 @@ impl App {
                 .current_dir(&dir)
                 .output();
             let Ok(out) = output else {
-                let _ = tx.send(Action::Error(format!("{label} failed running herdr")));
+                let _ = tx.send(Action::Error(t!(
+                    "launch.failed_running_herdr",
+                    label = verb_name(label)
+                )));
                 return;
             };
             if !out.status.success() {
@@ -462,9 +496,13 @@ impl App {
                 let first = stderr
                     .lines()
                     .find(|l| !l.trim().is_empty())
-                    .unwrap_or("herdr failed")
+                    .unwrap_or(t!("launch.herdr_failed"))
                     .trim();
-                let _ = tx.send(Action::Error(format!("{label} failed: {first}")));
+                let _ = tx.send(Action::Error(t!(
+                    "launch.failed",
+                    label = verb_name(label),
+                    error = first
+                )));
                 return;
             }
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -474,9 +512,10 @@ impl App {
                 // mismatch there must not fail the launch (the pane or tab is
                 // already open).
                 let Some(pane_id) = crate::session::launcher::parse_herdr_pane_id(&stdout) else {
-                    let _ = tx.send(Action::Error(format!(
-                        "{label} failed: no pane id in herdr response (stdout: {})",
-                        sanitize_stdout(&stdout)
+                    let _ = tx.send(Action::Error(t!(
+                        "launch.no_pane_id",
+                        label = verb_name(label),
+                        stdout = sanitize_stdout(&stdout)
                     )));
                     return;
                 };
@@ -491,14 +530,19 @@ impl App {
                         let first = stderr
                             .lines()
                             .find(|l| !l.trim().is_empty())
-                            .unwrap_or("herdr failed")
+                            .unwrap_or(t!("launch.herdr_failed"))
                             .trim();
-                        let _ = tx.send(Action::Error(format!("{label} failed: {first}")));
+                        let _ = tx.send(Action::Error(t!(
+                            "launch.failed",
+                            label = verb_name(label),
+                            error = first
+                        )));
                     }
                     Err(e) => {
-                        let _ = tx.send(Action::Error(format!(
-                            "{label} failed: {}",
-                            crate::git::describe_spawn_error(&e)
+                        let _ = tx.send(Action::Error(t!(
+                            "launch.failed",
+                            label = verb_name(label),
+                            error = crate::git::describe_spawn_error(&e)
                         )));
                     }
                 }
@@ -637,9 +681,8 @@ impl App {
             .clone()
             .or_else(|| crate::git::status::default_branch_name_at_path(&path));
         let Some(base) = base else {
-            self.action_tx.send(Action::Error(
-                "no base branch resolved; set [review] base in config".into(),
-            ))?;
+            self.action_tx
+                .send(Action::Error(t!("launch.no_base").into()))?;
             return Ok(());
         };
         let command = self
@@ -678,7 +721,7 @@ impl App {
         branch: String,
     ) -> Result<()> {
         self.confirm_dialog.show(
-            format!("Remove worktree '{branch}'?"),
+            t!("app.remove_worktree_confirm", branch = branch),
             Action::RemoveWorktree {
                 repo,
                 worktree_path,
@@ -730,7 +773,7 @@ impl App {
                     }
                     Err(e) => {
                         drop(guard);
-                        let _ = tx.send(Action::Error(format!("Status query: {}", e)));
+                        let _ = tx.send(Action::Error(t!("app.status_query_failed", error = e)));
                     }
                 }
             })
@@ -794,6 +837,23 @@ impl App {
     }
 }
 
+/// Display name of a launch verb; the verb itself stays the identifier.
+fn verb_name(label: &str) -> &str {
+    match label {
+        "open" => t!("launch.label_open"),
+        "review" => t!("launch.label_review"),
+        "reveal" => t!("launch.label_reveal"),
+        "github" => t!("launch.label_github"),
+        "task" => t!("launch.label_task"),
+        "keybinding" => t!("launch.label_keybinding"),
+        "leaf preview" => t!("launch.label_leaf_preview"),
+        "leaf review" => t!("launch.label_leaf_review"),
+        "rexstage diff" => t!("launch.label_rexstage_diff"),
+        "Merge tool" => t!("launch.label_merge_tool"),
+        _ => label,
+    }
+}
+
 /// Spawn `argv` detached in `cwd` with null stdio, reaping the child so a
 /// fast-exiting launcher (tmux, GUI editor) does not linger as a zombie.
 /// Spawn failures are surfaced via `Action::Error`, tagged with `label`
@@ -805,7 +865,11 @@ fn spawn_detached(
     label: &'static str,
 ) {
     let Some(program) = argv.first().cloned() else {
-        let _ = tx.send(Action::Error(format!("{label} failed: empty command")));
+        let _ = tx.send(Action::Error(t!(
+            "launch.failed",
+            label = verb_name(label),
+            error = t!("launch.empty_command")
+        )));
         return;
     };
     tokio::task::spawn_blocking(move || {
@@ -842,14 +906,20 @@ fn spawn_detached(
                         .lines()
                         .find(|l| !l.trim().is_empty())
                         .map(str::trim)
-                        .unwrap_or("command failed");
-                    let _ = tx.send(Action::Error(format!("{label} failed: {msg}")));
+                        .unwrap_or(t!("launch.command_failed"));
+                    let _ = tx.send(Action::Error(t!(
+                        "launch.failed",
+                        label = verb_name(label),
+                        error = msg
+                    )));
                 }
             }
             Err(e) => {
-                let _ = tx.send(Action::Error(format!(
-                    "{label} failed running '{program}': {}",
-                    crate::git::describe_spawn_error(&e)
+                let _ = tx.send(Action::Error(t!(
+                    "launch.failed_running",
+                    label = verb_name(label),
+                    program = program,
+                    error = crate::git::describe_spawn_error(&e)
                 )));
             }
         }

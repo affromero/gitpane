@@ -10,6 +10,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use crate::action::{Action, TasksAction};
+use crate::i18n::{t, t_count};
 use crate::repo_id::RepoId;
 use crate::session::activity::{LiveActivity, ThreadLabel};
 use crate::session::backends::AgentState;
@@ -285,16 +286,22 @@ impl App {
                 thread_cards(threads, scopes, worktrees_known)
             }
             Some((id, Err(error))) if id == repo_id => {
-                vec![card("t3:unknown", None, "unknown", error.reason(), scopes)]
+                vec![card(
+                    "t3:unknown",
+                    None,
+                    t!("t3.unknown"),
+                    error.reason(),
+                    scopes,
+                )]
             }
             // Without an answer the panel must not claim there are no threads.
             _ => vec![LiveActivity {
-                location: "asking T3".to_owned(),
+                location: t!("t3.asking").to_owned(),
                 ..card(
                     "t3:loading",
                     None,
-                    "loading",
-                    "Loading threads\u{2026}",
+                    t!("t3.loading"),
+                    t!("t3.loading_threads"),
                     scopes,
                 )
             }],
@@ -306,6 +313,10 @@ fn checkout_scope<'a>(scopes: &'a [MatchScope], root: &std::path::Path) -> Optio
     scopes.iter().find(|scope| scope.canonical == root)
 }
 
+fn state_caption(state: Option<AgentState>) -> &'static str {
+    state.map_or_else(|| t!("t3.unknown"), AgentState::caption)
+}
+
 fn card(
     handle: &str,
     state: Option<AgentState>,
@@ -315,7 +326,7 @@ fn card(
 ) -> LiveActivity {
     LiveActivity {
         handle: handle.to_owned(),
-        location: "location unknown".to_owned(),
+        location: t!("t3.unknown_location").to_owned(),
         app: t3::APP_NAME.to_owned(),
         thread: None,
         state,
@@ -360,7 +371,7 @@ fn thread_cards(
         }
         let names = group.iter().map(|thread| {
             let label = label(thread);
-            let state = thread.status.state.map_or("unknown", AgentState::as_str);
+            let state = state_caption(thread.status.state());
             format!("{}{} [{state}]", label.name(), label.id_tag())
         });
         LiveActivity {
@@ -385,7 +396,7 @@ fn thread_cards(
             // a multi-repository project does not belong on this panel.
             Placement::Checkout { root, .. } => {
                 if let Some(scope) = checkout_scope(scopes, root) {
-                    let tag = thread.status.state.map_or("unknown", AgentState::as_str);
+                    let tag = state_caption(thread.status.state());
                     // Not `build_live_activity`: without a pane title it shows
                     // the status text as the goal.
                     cards.push(LiveActivity {
@@ -394,13 +405,13 @@ fn thread_cards(
                         location: scope
                             .label
                             .clone()
-                            .unwrap_or_else(|| "branch unknown".to_owned()),
+                            .unwrap_or_else(|| t!("t3.unknown_branch").to_owned()),
                         cwd: scope.path.clone(),
                         ..card(
                             &thread.handle(),
-                            thread.status.state,
+                            thread.status.state(),
                             tag,
-                            thread.status.label,
+                            thread.status.label(),
                             scopes,
                         )
                     });
@@ -416,10 +427,10 @@ fn thread_cards(
     if !pending.is_empty() {
         // No state, so it neither counts as live nor opens the panel: these
         // threads may turn out to run in another repository of the project.
-        let line = format!("{}: finding their folders\u{2026}", count_states(&pending));
+        let line = t!("t3.locating", summary = count_states(&pending));
         let card = LiveActivity {
-            location: "location loading".to_owned(),
-            ..card("t3:pending", None, "loading", &line, scopes)
+            location: t!("t3.loading_location").to_owned(),
+            ..card("t3:pending", None, t!("t3.loading"), &line, scopes)
         };
         cards.push(name_threads(card, &pending));
     }
@@ -427,23 +438,19 @@ fn thread_cards(
         (
             "t3:project-folder",
             in_project_folder,
-            "T3 does not report the project folder; list it in [t3] project_roots",
+            t!("t3.project_folder"),
         ),
-        (
-            "t3:unresolved",
-            unresolved,
-            "folder not looked up yet, or no longer available",
-        ),
+        ("t3:unresolved", unresolved, t!("t3.unresolved")),
     ] {
         if group.is_empty() {
             continue;
         }
         let top = group
             .iter()
-            .filter_map(|thread| thread.status.state)
+            .filter_map(|thread| thread.status.state())
             .max_by_key(|state| state.priority());
-        let line = format!("{}: {reason}", count_states(&group));
-        let tag = top.map_or("unknown", AgentState::as_str);
+        let line = t!("t3.group", summary = count_states(&group), reason = reason);
+        let tag = state_caption(top);
         cards.push(name_threads(card(handle, top, tag, &line, scopes), &group));
     }
     cards
@@ -451,22 +458,27 @@ fn thread_cards(
 
 /// `3 threads (1 working, 2 idle)`.
 fn count_states(threads: &[&T3Thread]) -> String {
-    let mut counts: Vec<(&str, usize)> = Vec::new();
+    let mut counts: Vec<(Option<AgentState>, usize)> = Vec::new();
     for thread in threads {
-        let word = thread.status.state.map_or("unknown", AgentState::as_str);
-        match counts.iter_mut().find(|(known, _)| *known == word) {
+        let state = thread.status.state();
+        match counts.iter_mut().find(|(known, _)| *known == state) {
             Some((_, count)) => *count += 1,
-            None => counts.push((word, 1)),
+            None => counts.push((state, 1)),
         }
     }
-    let parts: Vec<String> = counts
-        .iter()
-        .map(|(word, count)| format!("{count} {word}"))
-        .collect();
-    let noun = if threads.len() == 1 {
-        "thread"
-    } else {
-        "threads"
-    };
-    format!("{} {noun} ({})", threads.len(), parts.join(", "))
+    let parts = counts
+        .into_iter()
+        .map(|(state, count)| {
+            t!(
+                "t3.count_state",
+                count = count,
+                state = state_caption(state)
+            )
+        })
+        .collect::<Vec<_>>();
+    t_count!(
+        "t3.summary",
+        threads.len(),
+        states = parts.join(t!("graph.summary_separator"))
+    )
 }

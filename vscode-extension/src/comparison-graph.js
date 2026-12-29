@@ -4,6 +4,13 @@ const { ComparisonService } = require('./comparison-service');
 const { ComparisonModel } = require('./comparison-model');
 const { ComparisonController } = require('./comparison-controller');
 const { groups } = require('./model');
+const { t } = require('./i18n');
+
+function refDescription(ref) {
+  const kind = ref.name.startsWith('refs/tags/') ? t('compare.ref_tag') :
+    ref.name.startsWith('refs/remotes/') ? t('compare.ref_remote') : t('compare.ref_branch');
+  return ref.oid ? kind : t('compare.ref_missing', { kind });
+}
 
 class ComparisonGraph {
   constructor(provider, vscode, repo, token, current, context) {
@@ -52,7 +59,7 @@ class ComparisonGraph {
     const branch = status?.branch ? (status.branch === 'HEAD' ? undefined : status.branch) : head?.name;
     const commit = status && 'head_oid' in status ? status.head_oid : head?.commit;
     this.provider.post({ type: 'comparisonState', repoName: this.provider.repoName, repoPath: this.repo.rootUri.fsPath,
-      head: branch || (commit ? `Detached ${commit.slice(0, 8)}` : undefined), dirty,
+      head: branch || (commit ? t('compare.detached_head', { commit: commit.slice(0, 8) }) : undefined), dirty,
       from: this.model.from, to: this.model.to, mode: this.model.mode,
       files: this.files, hasResult: this.complete, loading: this.loading, error: this.error });
   }
@@ -68,7 +75,7 @@ class ComparisonGraph {
     this.publish();
     const active = this.actionGuard();
     try {
-      if (!active() || !await this.provider.validateGraph(this.repo)) throw new Error('Repository is no longer available.');
+      if (!active() || !await this.provider.validateGraph(this.repo)) throw new Error(t('backend.repository_unavailable'));
       if (epoch !== this.epoch || !active()) return;
       await action();
       if (epoch !== this.epoch || !active()) return;
@@ -92,8 +99,8 @@ class ComparisonGraph {
     const cancellation = new this.vscode.CancellationTokenSource();
     this.pickerToken = cancellation;
     let revision;
-    try { revision = await this.vscode.window.showInputBox({ title: `Select ${which === 'from' ? 'From' : 'To'} revision`,
-      prompt: 'Enter a branch, tag, or commit ID', value: this.model[which]?.revision || '' }, cancellation.token); }
+    try { revision = await this.vscode.window.showInputBox({ title: which === 'from' ? t('compare.select_from_revision') : t('compare.select_to_revision'),
+      prompt: t('compare.enter_ref'), value: this.model[which]?.revision || '' }, cancellation.token); }
     finally { if (this.pickerToken === cancellation) { this.pickerToken = undefined; cancellation.dispose(); } }
     if (revision === undefined || epoch !== this.epoch || generation !== this.browseGeneration || !active()) return;
     await this.change(() => this.model.set(which, revision.trim()));
@@ -123,26 +130,26 @@ class ComparisonGraph {
         offset = page.next;
       } while (offset !== null);
       if (!current()) return;
-      if (!refs.length) { await this.vscode.window.showInformationMessage('No branches or tags are available.'); return; }
+      if (!refs.length) { await this.vscode.window.showInformationMessage(t('compare.no_refs')); return; }
       const choices = refs.map(ref => ({ label: ref.name.replace(/^refs\/(heads|remotes|tags)\//, ''),
-        description: `${ref.name.startsWith('refs/tags/') ? 'Tag' : ref.name.startsWith('refs/remotes/') ? 'Remote branch' : 'Branch'}${ref.oid ? '' : ' · unavailable'}`,
+        description: refDescription(ref),
         revision: ref.name, oid: ref.oid }));
       const cancellation = new this.vscode.CancellationTokenSource();
       this.pickerToken = cancellation;
       let selected;
       try { selected = await this.vscode.window.showQuickPick(choices,
-        { title: `Select ${which === 'from' ? 'From' : 'To'} ref`, matchOnDescription: true }, cancellation.token); }
+        { title: which === 'from' ? t('compare.select_from_ref') : t('compare.select_to_ref'), matchOnDescription: true }, cancellation.token); }
       finally { if (this.pickerToken === cancellation) { this.pickerToken = undefined; cancellation.dispose(); } }
       if (!choices.includes(selected) || !current()) return;
       const latest = await this.refService.request('revision_refs', this.repo.rootUri.fsPath, { offset: 0 }, current);
       if (!current()) return;
-      if (latest?.revision !== snapshot.revision || latest.repo_identity !== snapshot.repo_identity) throw new Error('Refs changed. Open the picker again.');
-      if (!selected.oid) throw new Error('The selected ref does not point to an available commit.');
+      if (latest?.revision !== snapshot.revision || latest.repo_identity !== snapshot.repo_identity) throw new Error(t('compare.refs_changed'));
+      if (!selected.oid) throw new Error(t('compare.ref_no_commit'));
       await this.change(async () => {
         await this.model.set(which, selected.revision);
         if (this.model[which]?.oid !== selected.oid || this.model[which]?.identity !== snapshot.repo_identity) {
           this.model[which] = undefined;
-          throw new Error('The selected ref or repository changed. Open the picker again.');
+          throw new Error(t('compare.ref_or_repo_changed'));
         }
       });
     } catch (error) {
@@ -166,11 +173,11 @@ class ComparisonGraph {
       revision = `${label.is_tag ? 'refs/tags/' : label.is_remote ? 'refs/remotes/' : 'refs/heads/'}${label.name}`;
     }
     await this.change(async () => {
-      if (!guard() || this.provider.rows.get(oid) !== row || !this.provider.interactive) throw new Error('Commit is no longer in the graph.');
+      if (!guard() || this.provider.rows.get(oid) !== row || !this.provider.interactive) throw new Error(t('compare.commit_not_in_graph'));
       await this.model.set(which, revision);
       if (!guard() || this.provider.rows.get(oid) !== row || this.model[which]?.oid !== oid) {
         this.model[which] = undefined;
-        throw new Error('The selected revision moved. Refresh the graph and try again.');
+        throw new Error(t('compare.revision_moved'));
       }
     });
   }
@@ -194,10 +201,10 @@ class ComparisonGraph {
         if (!this.model.from && anchor && !anchor.collapsed && anchor !== target && this.provider.selected === anchor.oid) {
           await this.change(async () => {
             if (this.provider.rows.get(anchor.oid) !== anchor || this.provider.rows.get(target.oid) !== target ||
-                this.provider.selected !== anchor.oid) throw new Error('Graph selection changed.');
+                this.provider.selected !== anchor.oid) throw new Error(t('compare.selection_changed'));
             await this.model.set('from', anchor.oid);
             if (this.provider.rows.get(anchor.oid) !== anchor || this.provider.rows.get(target.oid) !== target ||
-                this.provider.selected !== anchor.oid) throw new Error('Graph selection changed.');
+                this.provider.selected !== anchor.oid) throw new Error(t('compare.selection_changed'));
             await this.model.set('to', target.oid);
           });
           return true;
@@ -214,7 +221,7 @@ class ComparisonGraph {
         return true;
       case 'openComparisonFile':
         try { await this.controller.open(message.id); }
-        catch (error) { await this.vscode.window.showErrorMessage(`Gitpane could not open the comparison: ${error.message}`); }
+        catch (error) { await this.vscode.window.showErrorMessage(t('compare.open_failed', { error: error.message })); }
         return true;
       default: return false;
     }
@@ -235,7 +242,7 @@ class ComparisonGraph {
       const status = await this.provider.backend.externalStatus(this.repo.rootUri.fsPath);
       if (!active()) return;
       if (typeof status?.is_dirty !== 'boolean' || typeof status.branch !== 'string' ||
-          status.repo_identity !== this.context?.status?.()?.repo_identity) throw new Error('Outside worktree status is invalid or stale.');
+          status.repo_identity !== this.context?.status?.()?.repo_identity) throw new Error(t('compare.outside_status_stale'));
       this.externalStatus = status;
       this.externalStatusUnavailable = false;
       this.publish();

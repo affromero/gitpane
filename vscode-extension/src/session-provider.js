@@ -1,11 +1,12 @@
 'use strict';
 
 const { backendItems } = require('./session-backends');
+const { t } = require('./i18n');
 
 function label(value) {
   const text = value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ')
     .replace(/\$\(/g, '＄(').trim();
-  return text || 'Session';
+  return text || t('session.fallback_label');
 }
 
 class SessionProvider {
@@ -25,7 +26,7 @@ class SessionProvider {
   }
 
   requireCurrent(repo, generation, guard) {
-    if (!this.current(repo, generation, guard)) throw new Error('Repository or workspace changed; reopen sessions.');
+    if (!this.current(repo, generation, guard)) throw new Error(t('session.workspace_changed'));
   }
 
   async open(repo, guard = () => true) {
@@ -35,7 +36,7 @@ class SessionProvider {
     try {
       this.requireCurrent(repo, generation, currentGuard);
       const backends = backendItems();
-      const selectedBackend = await this.vscode.window.showQuickPick(backends, { placeHolder: 'Choose a session type' });
+      const selectedBackend = await this.vscode.window.showQuickPick(backends, { placeHolder: t('session.choose_type') });
       this.requireCurrent(repo, generation, currentGuard);
       if (!selectedBackend || !backends.includes(selectedBackend)) return;
 
@@ -52,19 +53,19 @@ class SessionProvider {
         throw new Error('Gitpane returned an invalid session list.');
       }
       if (!result.sessions.length) {
-        await this.vscode.window.showInformationMessage(`No ${selectedBackend.label} sessions found for this repository.`);
+        await this.vscode.window.showInformationMessage(t('session.none_found', { backend: selectedBackend.label }));
         return;
       }
       const choices = result.items
         ? result.items.map(item => ({ label: label(item.label), session: item.id }))
         : result.sessions.map(session => ({ label: label(session), session }));
-      const selected = await this.vscode.window.showQuickPick(choices, { placeHolder: 'Choose a session to open' });
+      const selected = await this.vscode.window.showQuickPick(choices, { placeHolder: t('session.choose_session') });
       this.requireCurrent(repo, generation, currentGuard);
       if (!selected || !choices.includes(selected)) return;
       await this.backend.gotoSession(repo.rootUri.fsPath, selectedBackend.kind, selected.session,
         () => this.current(repo, generation, currentGuard));
     } catch (error) {
-      await this.vscode.window.showErrorMessage(`Gitpane sessions: ${error?.message || String(error)}`);
+      await this.vscode.window.showErrorMessage(t('session.failed', { error: error?.message || String(error) }));
     }
   }
 

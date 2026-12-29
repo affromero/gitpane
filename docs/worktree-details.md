@@ -64,8 +64,9 @@ On macOS and Linux the `disk` label reports allocated blocks. Files with hard
 links outside the worktree appear separately. On Windows, `files` gives the sum
 of file lengths and can count hard links more than once.
 
-**Deleting a worktree can free less space than the size shown.** Clones,
-snapshots and compression can share storage.
+**Deleting a worktree can free less space than the size shown.** Copy-on-write
+file clones, hard links and snapshots can keep file data in use. Filesystem
+compression also affects how much space files occupy.
 
 | Example | Meaning |
 | --- | --- |

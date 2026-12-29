@@ -2,7 +2,6 @@
 //! still click, hover, scroll and open correctly.
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use ratatui::{Terminal, backend::TestBackend};
 
 use super::*;
 use crate::config::Config;
@@ -43,17 +42,12 @@ fn list() -> RepoList {
 }
 
 fn screen(list: &mut RepoList, width: u16, height: u16) -> Vec<String> {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-    terminal
-        .draw(|frame| list.draw(frame, frame.area()).unwrap())
-        .unwrap();
-    terminal
-        .backend()
-        .buffer()
-        .content
-        .chunks(usize::from(width))
-        .map(|row| row.iter().map(|cell| cell.symbol()).collect())
-        .collect()
+    crate::components::test_screen(width, height, |frame| {
+        list.draw(frame, frame.area()).unwrap()
+    })
+    .lines()
+    .map(str::to_owned)
+    .collect()
 }
 
 fn line_of(screen: &[String], text: &str) -> u16 {
@@ -82,7 +76,7 @@ fn switches_add_and_remove_lines_under_worktree_rows() {
     let recorded = line_of(&dated, "created 2001-09-09 01:46");
     assert_eq!(recorded, line_of(&plain, "recorded") + 1);
     assert_eq!(line_of(&dated, "created unknown"), recorded + 2);
-    assert!(!dated.iter().any(|line| line.contains("disk")));
+    assert!(!dated.iter().any(|line| line.contains("not measured")));
 
     list.details = details(true, true);
     let both = screen(&mut list, 80, 16);
@@ -160,6 +154,45 @@ fn the_popup_opens_for_worktree_rows_only() {
     for detail in ["2 changed files", "3 ahead", "demo-7", "Age:"] {
         assert!(text.contains(detail), "{text:?}");
     }
+}
+
+#[test]
+fn worktree_rows_and_open_details_follow_language_changes() {
+    let mut list = list();
+    list.details = details(true, true);
+    list.show_details(Some(&PathBuf::from("/wt/recorded")));
+    assert!(
+        list.popup_content()
+            .unwrap()
+            .1
+            .join("\n")
+            .contains("2 changed files")
+    );
+
+    assert!(crate::i18n::set_language("zh-TW"));
+    let (title, lines) = list.popup_content().unwrap();
+    assert_eq!(title, "recorded");
+    let text = lines.join("\n");
+    for field in [
+        "2 個變更的檔案",
+        "領先 3 個提交",
+        "任務：demo-7",
+        "年前",
+        "磁碟：尚未測量",
+    ] {
+        assert!(text.contains(field), "{text}");
+    }
+    list.details.popup = None;
+    let rows = screen(&mut list, 76, 11).join("\n");
+    let size = if cfg!(unix) {
+        "磁碟 尚未測量"
+    } else {
+        "檔案 尚未測量"
+    };
+    assert!(
+        rows.contains("建立時間不明") && rows.contains(size),
+        "{rows}"
+    );
 }
 
 #[test]

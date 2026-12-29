@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::backends::{AgentStatus, LivePane};
 use super::herdr_core::{parse_hc_status, valid_address as local_terminal};
 use super::liveness::bounded_output;
+use crate::i18n::t;
 
 const MAX_PANES: usize = 128;
 const MAX_PROBE_CONCURRENCY: usize = 8;
@@ -479,7 +480,7 @@ pub(crate) fn launch(
 fn choices(layout: &Layout, context: &Context) -> Result<Vec<(String, String)>, String> {
     layout.verify(context)?;
     let mut result = vec![(
-        "New tab in current space".into(),
+        t!("placement.new_tab_in_space").into(),
         format!("new-window -t {}", context.space),
     )];
     for (space, tab, pane) in layout
@@ -492,11 +493,11 @@ fn choices(layout: &Layout, context: &Context) -> Result<Vec<(String, String)>, 
             tab.name.as_deref().unwrap_or(&tab.id),
             pane.pane
         );
-        for (flag, direction) in [("-h", "Right of"), ("-v", "Below")] {
-            result.push((
-                format!("{direction} {label}"),
-                format!("split-window {flag} -t {}", pane.pane),
-            ));
+        for (flag, text) in [
+            ("-h", t!("placement.right_of", target = label)),
+            ("-v", t!("placement.below", target = label)),
+        ] {
+            result.push((text, format!("split-window {flag} -t {}", pane.pane)));
         }
     }
     Ok(result)

@@ -6,7 +6,9 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
 };
 
+use crate::i18n::t;
 use crate::tasks::{TaskItem, TaskReadiness};
+use crate::text_width::width;
 
 use super::activity::{PanelEntry, RenderedRow, render_activity_rows};
 use super::{ListViewport, TaskFetchState, TasksPanel};
@@ -121,7 +123,7 @@ impl TasksPanel {
             ));
         } else if item.dependency_count > 0 && item.readiness == TaskReadiness::Blocked {
             spans.push(Span::styled(
-                format!(" ({} blk)", item.dependency_count),
+                t!("tasks.blocked_count", count = item.dependency_count),
                 Style::default().fg(r.agent_blocked),
             ));
         }
@@ -136,6 +138,17 @@ impl TasksPanel {
         }
     }
 
+    /// Caption for the filter; `filter_label` itself stays the compared value.
+    fn filter_caption(&self) -> &str {
+        match self.filter_label.as_str() {
+            "active" => t!("tasks.filter_active"),
+            "ready" => t!("tasks.filter_ready"),
+            "all" => t!("tasks.filter_all"),
+            "closed" => t!("tasks.filter_closed"),
+            other => other,
+        }
+    }
+
     /// Entries with a known pane or state; notices about unknowns do not count.
     fn live_count(&self) -> usize {
         self.activities.iter().filter(|a| a.is_live()).count()
@@ -145,11 +158,17 @@ impl TasksPanel {
         let switch_hint = self.switch_hint();
         let live_count = self.live_count();
         if self.repo_name.is_empty() {
-            format!(" Activity ({live_count} live){switch_hint} ")
+            t!(
+                "tasks.activity_title",
+                count = live_count,
+                hint = switch_hint
+            )
         } else {
-            format!(
-                " Activity ({live_count} live \u{00b7} {}){switch_hint} ",
-                self.repo_name
+            t!(
+                "tasks.activity_repo_title",
+                count = live_count,
+                repo = self.repo_name,
+                hint = switch_hint
             )
         }
     }
@@ -161,30 +180,45 @@ impl TasksPanel {
             ""
         };
         if self.repo_name.is_empty() {
-            return format!(" Tasks [T]{switch_hint} ");
+            return t!("tasks.title_key", hint = switch_hint);
         }
         let provider = self.provider_prefix();
         if !self.has_data {
             return match &self.fetch_state {
-                TaskFetchState::Failed(_) => format!(" Tasks ({provider}error){switch_hint} "),
-                TaskFetchState::Refreshing => {
-                    format!(" Tasks ({provider}loading\u{2026}){switch_hint} ")
+                TaskFetchState::Failed(_) => {
+                    t!("tasks.title_error", provider = provider, hint = switch_hint)
                 }
-                TaskFetchState::Idle if self.provider_name.is_some() => {
-                    format!(" Tasks ({provider}loading\u{2026}){switch_hint} ")
-                }
-                TaskFetchState::Idle => format!(" Tasks ({}){switch_hint} ", self.filter_label),
+                TaskFetchState::Refreshing => t!(
+                    "tasks.title_loading",
+                    provider = provider,
+                    hint = switch_hint
+                ),
+                TaskFetchState::Idle if self.provider_name.is_some() => t!(
+                    "tasks.title_loading",
+                    provider = provider,
+                    hint = switch_hint
+                ),
+                TaskFetchState::Idle => t!(
+                    "tasks.title_filter",
+                    filter = self.filter_caption(),
+                    hint = switch_hint
+                ),
             };
         }
         let (ready, active) = self.task_counts();
         let stale = if self.is_stale() {
-            " \u{00b7} stale"
+            t!("tasks.stale_suffix")
         } else {
             ""
         };
-        format!(
-            " Tasks ({provider}{} \u{00b7} {ready}R/{active}W{stale}){switch_hint} ",
-            self.filter_label
+        t!(
+            "tasks.title_counts",
+            provider = provider,
+            filter = self.filter_caption(),
+            ready = ready,
+            active = active,
+            stale = stale,
+            hint = switch_hint
         )
     }
 
@@ -194,31 +228,45 @@ impl TasksPanel {
         let live_count = self.live_count();
         if self.repo_name.is_empty() {
             return if has_activities {
-                format!(" Activity ({live_count} live){switch_hint} ")
+                t!(
+                    "tasks.activity_title",
+                    count = live_count,
+                    hint = switch_hint
+                )
             } else {
-                format!(" Tasks [T]{switch_hint} ")
+                t!("tasks.title_key", hint = switch_hint)
             };
         }
         if has_activities && self.has_tasks_section() {
             let provider = self.provider_prefix();
             if !self.has_data {
                 let state_tag = match &self.fetch_state {
-                    TaskFetchState::Failed(_) => "error",
-                    _ => "loading\u{2026}",
+                    TaskFetchState::Failed(_) => t!("tasks.state_error"),
+                    _ => t!("tasks.state_loading"),
                 };
-                return format!(
-                    " Activity & Tasks ({live_count} live \u{00b7} {provider}{state_tag}){switch_hint} "
+                return t!(
+                    "tasks.combined_state_title",
+                    count = live_count,
+                    provider = provider,
+                    state = state_tag,
+                    hint = switch_hint
                 );
             }
             let (ready, active) = self.task_counts();
             let stale = if self.is_stale() {
-                " \u{00b7} stale"
+                t!("tasks.stale_suffix")
             } else {
                 ""
             };
-            format!(
-                " Activity & Tasks ({live_count} live \u{00b7} {provider}{} \u{00b7} {ready}R/{active}W{stale}){switch_hint} ",
-                self.filter_label
+            t!(
+                "tasks.combined_counts_title",
+                count = live_count,
+                provider = provider,
+                filter = self.filter_caption(),
+                ready = ready,
+                active = active,
+                stale = stale,
+                hint = switch_hint
             )
         } else if has_activities {
             self.build_activity_title()
@@ -327,10 +375,14 @@ impl TasksPanel {
         if !self.has_data {
             match &self.fetch_state {
                 TaskFetchState::Failed(err) => {
-                    let summary = err.lines().next().unwrap_or("Refresh failed").trim();
+                    let summary = err
+                        .lines()
+                        .next()
+                        .unwrap_or(t!("tasks.refresh_failed"))
+                        .trim();
                     let head = match self.provider_name.as_deref() {
-                        Some(p) => format!("Tasks ({p}) \u{00b7} "),
-                        None => "Tasks \u{00b7} ".to_owned(),
+                        Some(p) => t!("tasks.strip_provider", provider = p),
+                        None => t!("tasks.strip_plain").to_owned(),
                     };
                     spans.push(Span::styled(head, label_style));
                     spans.push(Span::styled(
@@ -340,7 +392,7 @@ impl TasksPanel {
                 }
                 TaskFetchState::Refreshing | TaskFetchState::Idle => {
                     spans.push(Span::styled(
-                        format!("Tasks ({provider}loading\u{2026})"),
+                        t!("tasks.strip_loading", provider = provider),
                         label_style,
                     ));
                 }
@@ -348,19 +400,22 @@ impl TasksPanel {
         } else {
             let (ready, active) = self.task_counts();
             spans.push(Span::styled(
-                format!(
-                    "Tasks ({provider}{} \u{00b7} {ready}R/{active}W",
-                    self.filter_label
+                t!(
+                    "tasks.strip_counts",
+                    provider = provider,
+                    filter = self.filter_caption(),
+                    ready = ready,
+                    active = active
                 ),
                 label_style,
             ));
             if self.is_stale() {
                 spans.push(Span::styled(
-                    " \u{00b7} stale",
+                    t!("tasks.stale_suffix"),
                     Style::default().fg(r.agent_blocked),
                 ));
             }
-            spans.push(Span::styled(") \u{00b7} No active tasks", label_style));
+            spans.push(Span::styled(t!("tasks.strip_no_active"), label_style));
         }
 
         let used_width: usize = spans.iter().map(Span::width).sum();
@@ -402,18 +457,18 @@ impl TasksPanel {
 
     fn empty_tasks_message(&self, combined_empty: bool) -> &str {
         if self.has_data {
-            return "No matching tasks";
+            return t!("tasks.no_matching");
         }
         if let TaskFetchState::Failed(error) = &self.fetch_state {
             return error.as_str();
         }
         if self.provider_name.is_some() || matches!(self.fetch_state, TaskFetchState::Refreshing) {
-            return "Loading\u{2026}";
+            return t!("tasks.loading");
         }
         if combined_empty {
-            "No live sessions or task store (.beads/ or TASKS.md)"
+            t!("tasks.no_sessions_or_store")
         } else {
-            "No task store (.beads/ or TASKS.md)"
+            t!("tasks.no_store")
         }
     }
 
@@ -486,10 +541,11 @@ impl TasksPanel {
                 .max()
                 .unwrap_or(0)
                 .max(max_width);
-            let sep_len = content_width.saturating_sub(9);
+            let heading = t!("tasks.separator_heading");
+            let sep_len = content_width.saturating_sub(width(heading));
             rows.push(RenderedRow {
                 line: Line::from(Span::styled(
-                    format!("\u{2500}\u{2500} Tasks {}", "\u{2500}".repeat(sep_len)),
+                    format!("{heading}{}", "\u{2500}".repeat(sep_len)),
                     Style::default().fg(f.border_unfocused),
                 )),
                 owner: None,

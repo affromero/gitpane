@@ -1,5 +1,7 @@
 'use strict';
 
+const { configureLanguage, t } = require('./i18n');
+
 const DEFAULT_REFRESH_INTERVAL = 5000;
 const KEYS = ['fontSize', 'statusAlignment', 'sortOrder', 'worktrees.defaultVisibility', 'worktrees.showOutsideWorkspace', 'worktrees.showCreationTime',
   'worktrees.showDiskUsage', 'refreshInterval', 'showSessionLiveness',
@@ -59,7 +61,9 @@ class ViewSettings {
     this.provider = provider;
     this.graphs = Array.isArray(graph) ? graph : [graph];
     this.inbox = inbox;
+    configureLanguage(vscode);
     this.subscription = vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration('gitpane.language') && configureLanguage(vscode)) this.relocalize();
       if (KEYS.some(key => event.affectsConfiguration(`gitpane.${key}`))) this.apply();
     });
     this.command = vscode.commands.registerCommand('gitpane.openSettings', () =>
@@ -76,7 +80,14 @@ class ViewSettings {
       for (const graph of this.graphs) graph.configureView(preferences);
       this.inbox?.configureView(preferences);
       this.tree.setSortOrder(preferences.sortOrder);
-    } catch (error) { this.vscode.window.showErrorMessage(`Gitpane settings: ${error.message}`); }
+    } catch (error) { this.vscode.window.showErrorMessage(t('settings.error', { error: error.message })); }
+  }
+
+  // Webview text is rendered from the page's own messages, so reload each page.
+  relocalize() {
+    this.provider.workspaceViews?.relocalize();
+    for (const graph of this.graphs) graph.relocalize?.();
+    this.inbox?.syncContextAndBadge?.();
   }
 
   async chooseSortOrder(order) {

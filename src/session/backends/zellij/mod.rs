@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use crate::i18n::t;
 use crate::session::backends::types::clean_single_line;
 use crate::session::backends::{FocusError, LivePane, canonicalize_panes_best_effort};
 use crate::session::{launcher, liveness};
@@ -322,9 +323,15 @@ pub(crate) fn validate_placement(placement: &str) -> Result<(), String> {
 
 pub(crate) fn placement_choices() -> Vec<(String, String)> {
     vec![
-        ("New tab".into(), "new-window".into()),
-        ("Right of current pane".into(), "split-window -h".into()),
-        ("Below current pane".into(), "split-window -v".into()),
+        (t!("placement.new_tab").into(), "new-window".into()),
+        (
+            t!("placement.right_of_current").into(),
+            "split-window -h".into(),
+        ),
+        (
+            t!("placement.below_current").into(),
+            "split-window -v".into(),
+        ),
     ]
 }
 

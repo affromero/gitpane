@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const { isSha256Hex } = require('./shared');
+const { t, tn } = require('./i18n');
 
 class WorkspaceFetch {
   constructor(options) {
@@ -68,7 +69,7 @@ class WorkspaceFetch {
   async run(automaticGuard) {
     if (this.disposed || (automaticGuard && !automaticGuard())) return;
     if (this.active) {
-      if (!automaticGuard) await this.vscode.window.showInformationMessage('Gitpane is already fetching the workspace.');
+      if (!automaticGuard) await this.vscode.window.showInformationMessage(t('workspace.already_fetching'));
       return;
     }
     this.active = true;
@@ -77,11 +78,11 @@ class WorkspaceFetch {
     try {
       const targets = this.tree.fetchTargets().map(target => ({ ...target, scopeGeneration: this.backend.generation }));
       if (!targets.length) {
-        if (!automaticGuard) await this.vscode.window.showInformationMessage('No repositories found in the workspace.');
+        if (!automaticGuard) await this.vscode.window.showInformationMessage(t('workspace.no_repositories'));
         return;
       }
       const result = automaticGuard ? await this.fetch(targets, undefined, automaticGuard) : await this.vscode.window.withProgress({
-        location: this.vscode.ProgressLocation.Notification, title: 'Gitpane: Fetch Workspace', cancellable: false
+        location: this.vscode.ProgressLocation.Notification, title: t('workspace.fetch_title'), cancellable: false
       }, progress => this.fetch(targets, progress, () => !this.disposed));
       let refreshFailure;
       try { if (!this.disposed && (!automaticGuard || automaticGuard())) await this.refresh(); }
@@ -90,15 +91,17 @@ class WorkspaceFetch {
       if (refreshFailure) this.output.appendLine(`Gitpane could not refresh after fetch: ${refreshFailure}`);
       if (automaticGuard || this.disposed) return;
       if (!result.failures.length && !refreshFailure) {
-        await this.vscode.window.showInformationMessage(`Fetched ${result.fetched} ${result.fetched === 1 ? 'repository' : 'repositories'}.`);
+        await this.vscode.window.showInformationMessage(tn('workspace.fetched', result.fetched));
         return;
       }
       const sample = result.failures.slice(0, 3).map(failure => `${failure.path}: ${failure.message}`).join('\n');
-      const more = result.failures.length > 3 ? `\n${result.failures.length - 3} more in Gitpane output.` : '';
-      const refreshMessage = refreshFailure ? `\nCould not refresh after fetch: ${refreshFailure}` : '';
+      const more = result.failures.length > 3 ? `\n${t('workspace.fetch_more', { count: result.failures.length - 3 })}` : '';
+      const refreshMessage = refreshFailure ? `\n${t('workspace.fetch_refresh_failed', { message: refreshFailure })}` : '';
+      const summary = t('workspace.fetch_partial', { fetched: result.fetched, total: targets.length, failed: result.failures.length });
+      const showDetails = t('workspace.show_details');
       const selected = await this.vscode.window.showWarningMessage(
-        `Fetched ${result.fetched} of ${targets.length} repositories. ${result.failures.length} failed.${sample ? `\n${sample}` : ''}${more}${refreshMessage}`, 'Show Details');
-      if (selected === 'Show Details') this.output.show();
+        `${summary}${sample ? `\n${sample}` : ''}${more}${refreshMessage}`, showDetails);
+      if (selected === showDetails) this.output.show();
     } finally {
       this.active = false;
       this.schedule();
@@ -111,8 +114,9 @@ class WorkspaceFetch {
     let next = 0;
     const prepared = new Array(targets.length);
     const recordFailure = (target, error) => {
-      const prefix = error?.code === 'outcome_unknown' ? 'Fetch outcome is unknown. Inspect the repository before retrying: ' : '';
-      failures.push({ path: target.path, message: prefix + (error?.message || String(error)) });
+      const message = error?.message || String(error);
+      failures.push({ path: target.path,
+        message: error?.code === 'outcome_unknown' ? t('workspace.fetch_outcome_unknown', { message }) : message });
       progress?.report({ increment: 100 / targets.length, message: target.path });
     };
     const prepare = async () => {
@@ -123,12 +127,12 @@ class WorkspaceFetch {
           const index = next++;
           const target = targets[index];
           try {
-            if (!this.current(target)) throw new Error('Repository or workspace changed before fetch.');
+            if (!this.current(target)) throw new Error(t('workspace.fetch_changed'));
             if (!target.commonIdentity || typeof target.commonDir !== 'string' || !path.isAbsolute(target.commonDir)) {
-              throw new Error('Git common directory is unavailable. Refresh and try again.');
+              throw new Error(t('workspace.fetch_common_dir'));
             }
             if (!isSha256Hex(target.repoIdentity)) {
-              throw new Error('Repository identity is unavailable. Update the backend and refresh before fetching.');
+              throw new Error(t('workspace.fetch_identity'));
             }
             let preview;
             if (canPool) {
@@ -148,7 +152,7 @@ class WorkspaceFetch {
               throw new Error('Gitpane returned an invalid fetch preview. Update the backend and try again.');
             }
             if (preview.repo_identity !== target.repoIdentity || !this.current(target)) {
-              throw new Error('Repository or workspace changed before fetch.');
+              throw new Error(t('workspace.fetch_changed'));
             }
             prepared[index] = { target, preview };
           } catch (error) { recordFailure(target, error); }
@@ -172,7 +176,7 @@ class WorkspaceFetch {
         for (const { target, preview } of pending[next++]) {
           if (!guard()) return;
           try {
-            if (!this.current(target)) throw new Error('Repository or workspace changed before fetch.');
+            if (!this.current(target)) throw new Error(t('workspace.fetch_changed'));
             await this.mutations.execute('repo_fetch', { repo: target.path, expected_repo_identity: preview.repo_identity,
               expected_fetch_token: preview.fetch_token }, {
               lockKey: target.commonDir, validateTarget: () => guard() && this.current(target), waitForClose: true

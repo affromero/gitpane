@@ -6,10 +6,12 @@ use ratatui::{
     text::{Line, Span},
 };
 
+use crate::i18n::t;
 use crate::session::activity::{
     LiveActivity, ThreadLabel, format_ascii_progress, format_vertical_ascii_diagram,
 };
 use crate::session::backends::AgentState;
+use crate::text_width::width;
 use crate::theme::Theme;
 
 use super::detail::DetailLineKind;
@@ -92,14 +94,11 @@ pub(super) fn render_activity_rows(
     });
 
     if let Some(thread) = &activity.thread {
-        const PREFIX: &str = "  Thread: ";
-        let name = thread_name(
-            thread,
-            max_width.saturating_sub(crate::text_width::width(PREFIX)),
-        );
+        let prefix = t!("tasks.thread_prefix");
+        let name = thread_name(thread, max_width.saturating_sub(width(prefix)));
         rows.push(RenderedRow {
             line: Line::from(vec![
-                Span::styled(PREFIX, Style::default().fg(r.branch)),
+                Span::styled(prefix, Style::default().fg(r.branch)),
                 Span::styled(name, Style::default().fg(f.regular_path)),
                 Span::styled(
                     format!(" \u{00b7} {}", thread.short_project()),
@@ -114,7 +113,7 @@ pub(super) fn render_activity_rows(
     if let Some(goal) = activity.goal.as_deref() {
         rows.push(RenderedRow {
             line: Line::from(vec![
-                Span::styled("  Goal: ", Style::default().fg(r.branch)),
+                Span::styled(t!("tasks.goal_prefix"), Style::default().fg(r.branch)),
                 Span::styled(goal.to_owned(), Style::default().fg(f.regular_path)),
             ]),
             owner,
@@ -124,10 +123,11 @@ pub(super) fn render_activity_rows(
 
     let now_limit = if compact_now { 1 } else { 2 };
     for (line_idx, now) in activity.now_lines.iter().take(now_limit).enumerate() {
+        let now_prefix = t!("tasks.now_prefix");
         let prefix = if line_idx == 0 {
-            "  Now:  "
+            now_prefix.to_owned()
         } else {
-            "        "
+            " ".repeat(width(now_prefix))
         };
         rows.push(RenderedRow {
             line: Line::from(vec![
@@ -180,7 +180,7 @@ pub(super) fn format_activity_detail(activity: &LiveActivity) -> (String, Vec<De
     }
 
     if let Some(goal) = activity.goal.as_deref() {
-        push(&format!("Goal: {goal}"), DetailLineKind::Body);
+        push(&t!("tasks.goal_line", goal = goal), DetailLineKind::Body);
         has_lines = true;
     }
 
@@ -188,10 +188,7 @@ pub(super) fn format_activity_detail(activity: &LiveActivity) -> (String, Vec<De
         if has_lines {
             push("", DetailLineKind::Body);
         }
-        push(
-            "\u{2500}\u{2500} Progress \u{2500}\u{2500}",
-            DetailLineKind::SectionHeader,
-        );
+        push(t!("tasks.section_progress"), DetailLineKind::SectionHeader);
         for line in format_vertical_ascii_diagram(&activity.steps) {
             push(&line, DetailLineKind::Relation);
         }
@@ -208,9 +205,9 @@ pub(super) fn format_activity_detail(activity: &LiveActivity) -> (String, Vec<De
             push("", DetailLineKind::Body);
         }
         let heading = if activity.can_focus {
-            "\u{2500}\u{2500} Live output \u{2500}\u{2500}"
+            t!("tasks.section_output")
         } else {
-            "\u{2500}\u{2500} Reported status \u{2500}\u{2500}"
+            t!("tasks.section_reported")
         };
         push(heading, DetailLineKind::SectionHeader);
         for line in output_lines {
@@ -222,10 +219,7 @@ pub(super) fn format_activity_detail(activity: &LiveActivity) -> (String, Vec<De
     if has_lines {
         push("", DetailLineKind::Body);
     }
-    push(
-        "\u{2500}\u{2500} Session \u{2500}\u{2500}",
-        DetailLineKind::SectionHeader,
-    );
+    push(t!("tasks.section_session"), DetailLineKind::SectionHeader);
     push(
         &format!(
             "{} [{}] \u{00b7} {}",
@@ -235,17 +229,17 @@ pub(super) fn format_activity_detail(activity: &LiveActivity) -> (String, Vec<De
     );
     if let Some(thread) = &activity.thread {
         push(&thread.full_project(), DetailLineKind::Meta);
-        push(&format!("thread: {}", thread.id), DetailLineKind::Meta);
+        push(&t!("tasks.thread_id", id = thread.id), DetailLineKind::Meta);
     }
     push(
-        &format!("cwd: {}", activity.cwd.display()),
+        &t!("tasks.cwd_line", path = activity.cwd.display()),
         DetailLineKind::Meta,
     );
     push(
         if activity.can_focus {
-            "Press G to jump to this pane \u{00b7} Esc to close"
+            t!("tasks.activity_detail_hint")
         } else {
-            "Esc to close"
+            t!("tasks.thread_detail_hint")
         },
         DetailLineKind::CommentHeader,
     );

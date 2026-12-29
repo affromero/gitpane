@@ -1,6 +1,7 @@
 'use strict';
 
 const { validateTheme } = require('./theme');
+const { t } = require('./i18n');
 
 function themeName(name) { return typeof name === 'string' && name.length > 0 && Buffer.byteLength(name) <= 255 &&
   !name.includes('\0') && !name.includes('/') && !name.includes('\\') && name !== '.' && name !== '..'; }
@@ -42,7 +43,7 @@ class ThemePicker {
         try { value = validateTheme(await this.backend.theme()); }
         catch (failure) {
           if (this.backend.state?.status !== 'ready') break;
-          error = `Gitpane theme: ${failure.message}`;
+          error = t('theme.load_failed', { message: failure.message });
         }
         if (this.disposed) return;
         if (this.backend.state?.status !== 'ready') break;
@@ -57,7 +58,7 @@ class ThemePicker {
           const baseline = this.controller.beginPreview();
           this.controller.applyPreview(baseline, value, error);
         }
-        if (error) this.vscode.window.showErrorMessage(`Gitpane could not reload the theme after the save: ${error}`);
+        if (error) this.vscode.window.showErrorMessage(t('theme.reload_failed', { message: error }));
       }
     } finally { this.reconciling = false; }
   }
@@ -81,9 +82,9 @@ class ThemePicker {
       }
       const picker = this.vscode.window.createQuickPick();
       session.picker = picker;
-      picker.title = 'Gitpane Theme';
-      picker.placeholder = 'Choose a theme to preview';
-      picker.items = listing.names.map(name => ({ label: name, description: name === listing.current ? 'Current' : undefined, name }));
+      picker.title = t('theme.picker_title');
+      picker.placeholder = t('theme.picker_placeholder');
+      picker.items = listing.names.map(name => ({ label: name, description: name === listing.current ? t('theme.current') : undefined, name }));
       let sequence = 0;
       let preview;
       let previewItem;
@@ -109,7 +110,7 @@ class ThemePicker {
             if (live() && current === sequence) {
               session.previewing = false;
               this.controller.applyPreview(session.baseline, session.baseline.value, session.baseline.error);
-              picker.validationMessage = `Could not preview theme: ${error.message}`;
+              picker.validationMessage = t('theme.preview_failed', { message: error.message });
             }
             return undefined;
           }
@@ -145,16 +146,16 @@ class ThemePicker {
                 saved = validateTheme(result?.theme);
                 if (saved.name !== item.name) throw new Error('Gitpane returned a different saved theme.');
               } catch (error) {
-                throw Object.assign(new Error(`The save response was invalid: ${error.message}`), { code: 'outcome_unknown' });
+                throw Object.assign(new Error(t('theme.save_response_invalid', { message: error.message })), { code: 'outcome_unknown' });
               }
               if (live()) this.controller.applyPreview(session.baseline, saved, undefined);
               this.scheduleReconcile();
             } catch (error) {
               if (error.code === 'outcome_unknown') {
-                if (live()) this.controller.applyPreview(session.baseline, undefined, 'Gitpane theme save outcome is unknown. Waiting to reload the saved theme.');
+                if (live()) this.controller.applyPreview(session.baseline, undefined, t('theme.save_unknown'));
                 this.scheduleReconcile(error.workerClosed);
               } else if (live()) this.controller.applyPreview(session.baseline, session.baseline.value, session.baseline.error);
-              if (!this.disposed) this.vscode.window.showErrorMessage(`Gitpane could not save the theme: ${error.message}`);
+              if (!this.disposed) this.vscode.window.showErrorMessage(t('theme.save_failed', { message: error.message }));
             } finally { completed = true; picker.hide(); finish(); }
           }),
           picker.onDidHide(() => {
@@ -167,7 +168,7 @@ class ThemePicker {
     } catch (error) {
       if (session.baseline && live()) this.controller.applyPreview(session.baseline, session.baseline.value, session.baseline.error);
       if (!session.cancelled && !this.disposed && session.generation === this.backend.generation) {
-        this.vscode.window.showErrorMessage(`Gitpane theme picker: ${error.message}`);
+        this.vscode.window.showErrorMessage(t('theme.picker_failed', { message: error.message }));
       }
     } finally { if (this.active === session) this.active = undefined; }
   }

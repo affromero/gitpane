@@ -4,6 +4,7 @@ use color_eyre::Result;
 
 use crate::components::file_list::StashFileEntry;
 use crate::git::stash::{self, StashSource};
+use crate::i18n::t;
 
 /// Read the file list for one stash snapshot. This is the only TUI call site
 /// of the shared stash reader; everything above it works with the view model.
@@ -25,7 +26,7 @@ pub(super) fn load_stash_diff(
 ) -> Result<String> {
     let diff = stash::stash_file_diff(repo, oid, source, path)?;
     if diff.trim().is_empty() {
-        Ok("(no diff available)".to_string())
+        Ok(t!("gitop.no_diff").to_string())
     } else {
         Ok(diff)
     }

@@ -14,6 +14,7 @@ use ratatui::{
 use super::{DisplayRow, RepoList};
 use crate::config::{Config, DiskUsageConfig};
 use crate::git::status::WorktreeEntry;
+use crate::i18n::{t, t_count};
 use crate::worktree_details::board::{Candidate, Listed, UsageBoard};
 use crate::worktree_details::created::{Created, epoch_secs};
 use crate::worktree_details::format::{
@@ -74,7 +75,7 @@ impl Details {
 
     fn size_segment(&self, worktree: &WorktreeEntry) -> Vec<String> {
         if let Some(key) = self.disk.invalid_key() {
-            return vec![format!("disk: set {key}")];
+            return vec![t!("worktree.size_setting", setting = key)];
         }
         let (pending, last) = self.usage.view(&worktree.path);
         size_labels(pending, last)
@@ -104,9 +105,15 @@ impl Details {
             facts.push(created_hint(created));
         }
         if self.show_size {
-            facts.push("disk use of this checkout, not reclaimable space");
+            facts.push(t!("worktree.size_hint"));
         }
-        (glyph, format!("{} (i for details)", facts.join("; ")))
+        (
+            glyph,
+            t!(
+                "worktree.hint",
+                facts = facts.join(t!("worktree.separator"))
+            ),
+        )
     }
 
     /// Everything known about one worktree, whether or not the lines are on.
@@ -123,7 +130,7 @@ impl Details {
             } else {
                 ""
             };
-            lines.push(format!("Age: {estimate}{age}"));
+            lines.push(t!("worktree.age", estimate = estimate, age = age));
         }
         lines.extend(created_detail(
             created,
@@ -132,7 +139,7 @@ impl Details {
         ));
         lines.push(String::new());
         match self.disk.invalid_key() {
-            Some(key) => lines.push(format!("Disk: set {key} to measure")),
+            Some(key) => lines.push(t!("worktree.measure_setting", setting = key)),
             None => {
                 let (pending, last) = self.usage.view(&worktree.path);
                 lines.extend(size_detail(pending, last, now));
@@ -144,10 +151,10 @@ impl Details {
 
 fn created_hint(created: Created) -> &'static str {
     match created {
-        Created::Recorded(_) => "created time recorded by Git",
-        Created::Estimated(_) => "created time estimated from a Git admin file",
-        Created::Uncertain { .. } => "created time uncertain: sources disagree",
-        Created::Unknown => "created time unknown",
+        Created::Recorded(_) => t!("worktree.recorded_hint"),
+        Created::Estimated(_) => t!("worktree.estimated_hint"),
+        Created::Uncertain { .. } => t!("worktree.uncertain_hint"),
+        Created::Unknown => t!("worktree.unknown_hint"),
     }
 }
 
@@ -279,34 +286,37 @@ impl RepoList {
     fn checkout_context(&self, wt: &WorktreeEntry) -> Vec<String> {
         let mut status = Vec::new();
         match wt.file_count {
-            0 if wt.is_dirty => status.push("local changes".to_owned()),
+            0 if wt.is_dirty => status.push(t!("worktree.changes").to_owned()),
             0 => {}
-            1 => status.push("1 changed file".to_owned()),
-            n => status.push(format!("{n} changed files")),
+            n => status.push(t_count!("worktree.changed_files", n)),
         }
         if wt.ahead > 0 {
-            status.push(format!("{} ahead", wt.ahead));
+            status.push(t!("worktree.ahead", count = wt.ahead));
         }
         if wt.behind > 0 {
-            status.push(format!("{} behind", wt.behind));
+            status.push(t!("worktree.behind", count = wt.behind));
         }
         if wt.has_dirty_submodules {
-            status.push("submodule changes".to_owned());
+            status.push(t!("worktree.submodules").to_owned());
         }
         if wt.has_unpushed_submodules {
-            status.push("unpushed submodule commits".to_owned());
+            status.push(t!("worktree.unpushed").to_owned());
         }
         let mut lines = Vec::new();
         if !status.is_empty() {
             lines.push(status.join(" · "));
         }
         if let Some(badge) = self.worktree_tasks.get(&wt.path) {
-            lines.push(format!("Task: {} ({})", badge.id, badge.readiness.label()));
+            lines.push(t!(
+                "worktree.badge",
+                id = badge.id,
+                status = crate::components::tasks_panel::readiness_caption(badge.readiness)
+            ));
         } else if let Some(task) = &wt.bound_task_id {
-            lines.push(format!("Task: {task}"));
+            lines.push(t!("worktree.task", id = task));
         }
         if let Some(summary) = crate::session::liveness::live_summary(&wt.path, &self.live_panes) {
-            lines.push(format!("Active sessions: {}", summary.count));
+            lines.push(t!("worktree.sessions", count = summary.count));
         }
         let threads = self
             .t3_panes
@@ -314,7 +324,7 @@ impl RepoList {
             .filter(|thread| thread.is_at(&wt.path))
             .count();
         if threads > 0 {
-            lines.push(format!("T3 Code threads: {threads}"));
+            lines.push(t!("worktree.threads", count = threads));
         }
         lines
     }
@@ -330,11 +340,11 @@ impl RepoList {
             // Removed, or reloading after a rescan: stay visible so the next
             // key still closes something the user can see.
             None => (
-                "worktree".to_owned(),
+                t!("worktree.name").to_owned(),
                 vec![
                     path.display().to_string(),
                     String::new(),
-                    "Not currently listed".to_owned(),
+                    t!("worktree.unlisted").to_owned(),
                 ],
             ),
         })
@@ -363,7 +373,7 @@ impl RepoList {
             .borders(Borders::ALL)
             .border_style(Style::default().fg(self.theme.overlay.confirm_border))
             .title(format!(" {title} "))
-            .title_bottom(" any key closes ");
+            .title_bottom(t!("worktree.close"));
         frame.render_widget(Clear, rect);
         frame.render_widget(paragraph.block(block), rect);
     }

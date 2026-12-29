@@ -1,4 +1,6 @@
 use super::*;
+use crate::i18n::t;
+use crate::text_width::{pad_end, width as cell_width};
 
 impl App {
     pub(super) fn visible_panel_areas(&self) -> Vec<Rect> {
@@ -319,12 +321,16 @@ impl App {
         use ratatui::text::{Line, Span};
         use ratatui::widgets::{Block, Borders, Paragraph};
 
-        let t = &self.theme.overlay;
+        let overlay = &self.theme.overlay;
         let r = &self.theme.repo_list;
         let compact = area.width < 52;
         let col_w = if compact { 9 } else { 12 };
-        let key =
-            |k: &str| Span::styled(format!("  {k:<col_w$} "), Style::default().fg(t.help_key));
+        let key = |k: &str| {
+            Span::styled(
+                format!("  {} ", pad_end(k, col_w)),
+                Style::default().fg(overlay.help_key),
+            )
+        };
         let sym = |glyph: &str, color: ratatui::style::Color| {
             let pad = col_w.saturating_sub(Span::raw(glyph).width());
             vec![
@@ -350,185 +356,201 @@ impl App {
         };
 
         let mut lines = vec![
-            section("Symbols"),
-            sym_line("\u{25d0}", r.agent_working, "Agent working"),
-            sym_line("\u{25b2}", r.agent_blocked, "Agent blocked (needs input)"),
-            sym_line("\u{2715}", r.agent_error, "Agent error"),
-            sym_line("\u{2713}", r.agent_done, "Agent done"),
-            sym_line("\u{25c9}", r.live, "Live terminal session"),
-            sym_line("*", r.dirty_marker, "Uncommitted changes"),
-            sym_line("~", r.git_op_marker, "Git operation running"),
+            section(t!("help.section_symbols")),
+            sym_line("\u{25d0}", r.agent_working, t!("help.symbol_agent_working")),
+            sym_line("\u{25b2}", r.agent_blocked, t!("help.symbol_agent_blocked")),
+            sym_line("\u{2715}", r.agent_error, t!("help.symbol_agent_error")),
+            sym_line("\u{2713}", r.agent_done, t!("help.symbol_agent_done")),
+            sym_line("\u{25c9}", r.live, t!("help.symbol_live_session")),
+            sym_line("*", r.dirty_marker, t!("help.symbol_dirty")),
+            sym_line("~", r.git_op_marker, t!("help.symbol_git_op")),
             sym_line(
                 "\u{2191}N / \u{2193}N",
                 r.ahead,
-                "Commits ahead / behind upstream",
+                t!("help.symbol_ahead_behind"),
             ),
-            sym_line(
-                "\u{2193}N main",
-                r.behind,
-                "Commits behind default/base branch",
-            ),
+            sym_line("\u{2193}N main", r.behind, t!("help.symbol_behind_base")),
             sym_line(
                 "\u{25b6}N / \u{25bc}N",
                 r.worktree_count,
-                "Collapsed / expanded worktrees",
+                t!("help.symbol_worktrees"),
             ),
             sym_line(
                 "\u{25b8}\u{25c8}N / \u{25be}\u{25c8}N",
                 r.dirty_submodule,
-                "Collapsed / expanded submodules",
+                t!("help.symbol_submodules"),
             ),
-            sym_line("\u{25c8}", r.dirty_submodule, "Dirty submodule"),
+            sym_line(
+                "\u{25c8}",
+                r.dirty_submodule,
+                t!("help.symbol_dirty_submodule"),
+            ),
             sym_line(
                 "\u{21e1}",
                 r.unpushed_submodule,
-                "Unpushed submodule commits",
+                t!("help.symbol_unpushed_submodule"),
             ),
-            sym_line("\u{25b6}$N / \u{25bc}$N", r.stash, "Stashed changes"),
-            sym_line("\u{26a0}", r.fetch_failed, "Remote fetch failed (F7)"),
-            sym_line("[N]", r.file_count, "Changed file count"),
+            sym_line("\u{25b6}$N / \u{25bc}$N", r.stash, t!("help.symbol_stash")),
+            sym_line("\u{26a0}", r.fetch_failed, t!("help.symbol_fetch_failed")),
+            sym_line("[N]", r.file_count, t!("help.symbol_file_count")),
             sym_line(
                 "\u{2387} / \u{21b3}",
                 r.worktree_subtree_icon,
-                "Worktree / submodule row",
+                t!("help.symbol_subtree_row"),
             ),
             Line::from(""),
-            section("Global"),
-            Line::from(vec![key("?"), desc("Toggle this help")]),
-            Line::from(vec![key("Tab"), desc("Cycle focus forward")]),
-            Line::from(vec![key("Shift+Tab"), desc("Cycle focus backward")]),
-            Line::from(vec![key("Esc"), desc("Clear selection / close / go back")]),
-            Line::from(vec![key("r"), desc("Refresh all repos")]),
+            section(t!("help.section_global")),
+            Line::from(vec![key("?"), desc(t!("help.toggle_help"))]),
+            Line::from(vec![key("Tab"), desc(t!("help.focus_next"))]),
+            Line::from(vec![key("Shift+Tab"), desc(t!("help.focus_prev"))]),
+            Line::from(vec![key("Esc"), desc(t!("help.escape"))]),
+            Line::from(vec![key("r"), desc(t!("help.refresh_all"))]),
         ];
         if self.inbox_enabled() {
-            lines.push(Line::from(vec![key("F6"), desc("Open PR inbox")]));
+            lines.push(Line::from(vec![key("F6"), desc(t!("help.open_inbox"))]));
         }
         lines.extend([
+            Line::from(vec![key("F7"), desc(t!("help.fetch_diagnostics"))]),
+            Line::from(vec![key("t"), desc(t!("help.theme_picker"))]),
+            Line::from(vec![key("L"), desc(t!("help.language_picker"))]),
+            Line::from(vec![key("o"), desc(t!("help.open_repo"))]),
+            Line::from(vec![key("v"), desc(t!("help.review_changes"))]),
+            Line::from(vec![key("G"), desc(t!("help.attach_session"))]),
+            Line::from(vec![key("A"), desc(t!("help.next_attention"))]),
+            Line::from(vec![key("Menu"), desc(t!("help.context_menu"))]),
+            Line::from(vec![key("p / P"), desc(t!("help.pull_push"))]),
+            Line::from(vec![key("="), desc(t!("help.toggle_github"))]),
+            Line::from(vec![key("T"), desc(t!("help.toggle_tasks"))]),
             Line::from(vec![
-                key("F7"),
-                desc("Fetch selected repo with diagnostics"),
+                key(t!("help.key_drag_text")),
+                desc(t!("help.drag_select")),
             ]),
-            Line::from(vec![key("t"), desc("Theme picker")]),
-            Line::from(vec![key("o"), desc("Open repo/worktree")]),
-            Line::from(vec![key("v"), desc("Review changes (new window)")]),
-            Line::from(vec![key("G"), desc("Attach live session")]),
-            Line::from(vec![
-                key("A"),
-                desc("Jump to next session needing attention"),
-            ]),
-            Line::from(vec![
-                key("Menu"),
-                desc("Context menu (right-click fallback)"),
-            ]),
-            Line::from(vec![key("p / P"), desc("Pull / push repo/worktree")]),
-            Line::from(vec![key("="), desc("Toggle GitHub panel")]),
-            Line::from(vec![key("T"), desc("Toggle Tasks panel")]),
-            Line::from(vec![key("Drag text"), desc("Select text; release copies")]),
-            Line::from(vec![key("y"), desc("Copy selection or current item")]),
-            Line::from(vec![key("Ctrl+C"), desc("Copy selection, otherwise quit")]),
-            Line::from(vec![key("q"), desc("Quit")]),
+            Line::from(vec![key("y"), desc(t!("help.copy_item"))]),
+            Line::from(vec![key("Ctrl+C"), desc(t!("help.copy_or_quit"))]),
+            Line::from(vec![key("q"), desc(t!("help.quit"))]),
         ]);
 
         match self.focus {
             FocusPanel::Repos => {
                 lines.push(Line::from(""));
-                lines.push(section("Repos"));
-                lines.push(Line::from(vec![key("j / k"), desc("Move up / down")]));
-                lines.push(Line::from(vec![key("a"), desc("Add repo")]));
+                lines.push(section(t!("panel.repos")));
+                lines.push(Line::from(vec![key("j / k"), desc(t!("help.move"))]));
+                lines.push(Line::from(vec![key("a"), desc(t!("help.add_repo"))]));
+                lines.push(Line::from(vec![key("d"), desc(t!("help.remove_repo"))]));
+                lines.push(Line::from(vec![key("s"), desc(t!("help.cycle_sort"))]));
                 lines.push(Line::from(vec![
-                    key("d"),
-                    desc("Remove repo / worktree (confirm)"),
+                    key("w"),
+                    desc(t!("help.toggle_worktrees")),
                 ]));
-                lines.push(Line::from(vec![key("s"), desc("Cycle sort order")]));
-                lines.push(Line::from(vec![key("w"), desc("Toggle worktrees")]));
-                lines.push(Line::from(vec![key("m"), desc("Toggle submodules")]));
-                lines.push(Line::from(vec![key("S"), desc("Toggle stashes")]));
                 lines.push(Line::from(vec![
                     key("D"),
-                    desc("Show worktree created date (\u{2248} estimate)"),
-                ]));
-                lines.push(Line::from(vec![key("z"), desc("Show worktree disk size")]));
-                lines.push(Line::from(vec![key("i"), desc("Worktree details")]));
-                lines.push(Line::from(vec![key("Z"), desc("Measure disk usage again")]));
-                lines.push(Line::from(vec![
-                    key("f"),
-                    desc("Focus mode (dim unselected)"),
+                    desc(t!("help.show_worktree_date")),
                 ]));
                 lines.push(Line::from(vec![
-                    key("Right-click"),
-                    desc("Menu: new worktree, push/pull, \u{2026}"),
+                    key("z"),
+                    desc(t!("help.show_worktree_size")),
                 ]));
-                lines.push(Line::from(vec![key("R"), desc("Rescan repos")]));
-                lines.push(Line::from(vec![key("g"), desc("Open git graph")]));
-                lines.push(Line::from(vec![key("c"), desc("Commit")]));
+                lines.push(Line::from(vec![
+                    key("i"),
+                    desc(t!("help.worktree_details")),
+                ]));
+                lines.push(Line::from(vec![
+                    key("Z"),
+                    desc(t!("help.remeasure_worktree")),
+                ]));
+                lines.push(Line::from(vec![
+                    key("m"),
+                    desc(t!("help.toggle_submodules")),
+                ]));
+                lines.push(Line::from(vec![key("S"), desc(t!("help.toggle_stashes"))]));
+                lines.push(Line::from(vec![key("f"), desc(t!("help.focus_mode"))]));
+                lines.push(Line::from(vec![
+                    key(t!("help.key_right_click")),
+                    desc(t!("help.repo_menu")),
+                ]));
+                lines.push(Line::from(vec![key("R"), desc(t!("help.rescan"))]));
+                lines.push(Line::from(vec![key("g"), desc(t!("help.open_graph"))]));
+                lines.push(Line::from(vec![key("c"), desc(t!("help.commit"))]));
             }
             FocusPanel::Changes => {
                 lines.push(Line::from(""));
-                lines.push(section("Changes"));
-                lines.push(Line::from(vec![key("j / k"), desc("Move up / down")]));
-                lines.push(Line::from(vec![key("h / l"), desc("Scroll left / right")]));
-                lines.push(Line::from(vec![key("Enter"), desc("Open diff view")]));
-                lines.push(Line::from(vec![key("Esc / h"), desc("Close diff view")]));
-                lines.push(Line::from(vec![key("c"), desc("Commit")]));
+                lines.push(section(t!("panel.changes")));
+                lines.push(Line::from(vec![key("j / k"), desc(t!("help.move"))]));
+                lines.push(Line::from(vec![
+                    key("h / l"),
+                    desc(t!("help.scroll_horizontal")),
+                ]));
+                lines.push(Line::from(vec![key("Enter"), desc(t!("help.open_diff"))]));
+                lines.push(Line::from(vec![
+                    key("Esc / h"),
+                    desc(t!("help.close_diff")),
+                ]));
+                lines.push(Line::from(vec![key("c"), desc(t!("help.commit"))]));
             }
             FocusPanel::Graph => {
                 lines.push(Line::from(""));
-                lines.push(section("Graph"));
-                lines.push(Line::from(vec![key("j / k"), desc("Move up / down")]));
-                lines.push(Line::from(vec![key("h / l"), desc("Scroll left / right")]));
-                lines.push(Line::from(vec![key("Enter"), desc("Open commit files")]));
+                lines.push(section(t!("panel.graph")));
+                lines.push(Line::from(vec![key("j / k"), desc(t!("help.move"))]));
                 lines.push(Line::from(vec![
-                    key("Right-click / x"),
-                    desc("Filter graph"),
+                    key("h / l"),
+                    desc(t!("help.scroll_horizontal")),
+                ]));
+                lines.push(Line::from(vec![
+                    key("Enter"),
+                    desc(t!("help.open_commit_files")),
+                ]));
+                lines.push(Line::from(vec![
+                    key(t!("help.key_right_click_or_x")),
+                    desc(t!("help.filter_graph")),
                 ]));
                 lines.push(Line::from(""));
-                lines.push(section("Search"));
-                lines.push(Line::from(vec![key("/"), desc("Search commits")]));
-                lines.push(Line::from(vec![key("n / N"), desc("Next / prev match")]));
+                lines.push(section(t!("help.section_search")));
+                lines.push(Line::from(vec![key("/"), desc(t!("help.search_commits"))]));
+                lines.push(Line::from(vec![key("n / N"), desc(t!("help.next_match"))]));
                 lines.push(Line::from(""));
-                lines.push(section("View"));
-                lines.push(Line::from(vec![key("f"), desc("First-parent mode")]));
-                lines.push(Line::from(vec![key("c"), desc("Collapse / expand branch")]));
-                lines.push(Line::from(vec![key("H"), desc("Expand all collapsed")]));
+                lines.push(section(t!("help.section_view")));
+                lines.push(Line::from(vec![key("f"), desc(t!("help.first_parent"))]));
+                lines.push(Line::from(vec![key("c"), desc(t!("help.toggle_branch"))]));
+                lines.push(Line::from(vec![key("H"), desc(t!("help.expand_all"))]));
             }
             FocusPanel::GitHub => {
                 lines.push(Line::from(""));
-                lines.push(section("GitHub"));
-                lines.push(Line::from(vec![key("j / k"), desc("Move / scroll")]));
-                lines.push(Line::from(vec![key("h / l"), desc("Scroll left / right")]));
+                lines.push(section(t!("panel.github")));
+                lines.push(Line::from(vec![key("j / k"), desc(t!("help.move_scroll"))]));
+                lines.push(Line::from(vec![
+                    key("h / l"),
+                    desc(t!("help.scroll_horizontal")),
+                ]));
                 lines.push(Line::from(vec![
                     key("Enter"),
-                    desc("Preview, then open in browser"),
+                    desc(t!("help.preview_open")),
                 ]));
-                lines.push(Line::from(vec![key("Esc"), desc("Close preview")]));
-                lines.push(Line::from(vec![
-                    key("c"),
-                    desc("Cycle open / all / closed"),
-                ]));
-                lines.push(Line::from(vec![key("="), desc("Hide panel")]));
+                lines.push(Line::from(vec![key("Esc"), desc(t!("help.close_preview"))]));
+                lines.push(Line::from(vec![key("c"), desc(t!("help.cycle_pr_state"))]));
+                lines.push(Line::from(vec![key("="), desc(t!("help.hide_panel"))]));
             }
             FocusPanel::Tasks => {
                 lines.push(Line::from(""));
-                lines.push(section("Tasks"));
-                lines.push(Line::from(vec![key("j / k"), desc("Move / scroll")]));
-                lines.push(Line::from(vec![key("h / l"), desc("Scroll left / right")]));
-                lines.push(Line::from(vec![key("Enter"), desc("Toggle task detail")]));
+                lines.push(section(t!("panel.tasks")));
+                lines.push(Line::from(vec![key("j / k"), desc(t!("help.move_scroll"))]));
                 lines.push(Line::from(vec![
-                    key("w"),
-                    desc("Claim, create worktree & launch agent"),
+                    key("h / l"),
+                    desc(t!("help.scroll_horizontal")),
                 ]));
-                lines.push(Line::from(vec![key("Esc"), desc("Close detail")]));
+                lines.push(Line::from(vec![key("Enter"), desc(t!("help.task_detail"))]));
+                lines.push(Line::from(vec![key("w"), desc(t!("help.claim_task"))]));
+                lines.push(Line::from(vec![key("Esc"), desc(t!("help.close_detail"))]));
                 lines.push(Line::from(vec![
                     key("c"),
-                    desc("Cycle active / ready / all / closed"),
+                    desc(t!("help.cycle_task_state")),
                 ]));
-                lines.push(Line::from(vec![key("T"), desc("Hide panel")]));
+                lines.push(Line::from(vec![key("T"), desc(t!("help.hide_panel"))]));
             }
         }
 
         if !self.config.keybindings.is_empty() {
             lines.push(Line::from(""));
-            lines.push(section("Custom"));
+            lines.push(section(t!("help.section_custom")));
             for kb in &self.config.keybindings {
                 let label = kb.desc.as_deref().unwrap_or(&kb.command);
                 lines.push(Line::from(vec![key(&kb.key), desc(label)]));
@@ -542,39 +564,80 @@ impl App {
         self.help_max_scroll = max_scroll;
         self.help_scroll = self.help_scroll.min(max_scroll);
 
-        // Size the popup to its widest line (+2 borders, +2 right padding) so
-        // no description gets clipped when space allows.
+        let panel_name = match self.focus {
+            FocusPanel::Repos => t!("panel.repos"),
+            FocusPanel::Changes => t!("panel.changes"),
+            FocusPanel::Graph => t!("panel.graph"),
+            FocusPanel::GitHub => t!("panel.github"),
+            FocusPanel::Tasks => t!("panel.tasks"),
+        };
+        let footer = if max_scroll > 0 {
+            let pct = ((u32::from(self.help_scroll) * 100) / u32::from(max_scroll)).min(100);
+            format!(" {} ", t!("help.footer_scroll", pct = pct))
+        } else {
+            format!(" {} ", t!("help.footer_close"))
+        };
+        let title = format!(" {} ", t!("help.title", panel = panel_name));
+        // Size the popup to its widest line (+2 borders, +2 right padding), title
+        // or footer so nothing gets clipped when space allows.
         let content_width = lines.iter().map(|l| l.width()).max().unwrap_or(0) as u16;
-        let width = (content_width + 4).min(area.width);
+        let chrome_width = cell_width(&title).max(cell_width(&footer)) as u16;
+        let width = (content_width + 4).max(chrome_width + 2).min(area.width);
         let x = area.x + (area.width.saturating_sub(width)) / 2;
         let y = area.y + (area.height.saturating_sub(height)) / 2;
         let help_area = Rect::new(x, y, width, height);
         self.help_area = help_area;
 
-        let panel_name = match self.focus {
-            FocusPanel::Repos => "Repos",
-            FocusPanel::Changes => "Changes",
-            FocusPanel::Graph => "Graph",
-            FocusPanel::GitHub => "GitHub",
-            FocusPanel::Tasks => "Tasks",
-        };
-        let footer = if max_scroll > 0 {
-            let pct = ((u32::from(self.help_scroll) * 100) / u32::from(max_scroll)).min(100);
-            format!(" j/k scroll ({pct}%) \u{00b7} Esc close ")
-        } else {
-            " ? / Esc close ".to_string()
-        };
         let block = Block::default()
-            .title(format!(" Help & Symbols \u{00b7} {panel_name} "))
+            .title(title)
             .title_bottom(footer)
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(t.help_border))
-            .style(Style::default().bg(t.help_bg));
+            .border_style(Style::default().fg(overlay.help_border))
+            .style(Style::default().bg(overlay.help_bg));
 
         frame.render_widget(ratatui::widgets::Clear, help_area);
         let paragraph = Paragraph::new(lines)
             .block(block)
             .scroll((self.help_scroll, 0));
         frame.render_widget(paragraph, help_area);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn traditional_chinese_help_overlay_stays_boxed_on_wide_and_narrow_terminals() {
+        crate::i18n::set_language("zh-TW");
+        let mut app = App::new(Config {
+            root_dirs: vec![],
+            ..Config::default()
+        })
+        .unwrap();
+        app.show_help = true;
+        for width in [100, 40] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 80)).unwrap();
+            terminal.draw(|frame| app.draw(frame).unwrap()).unwrap();
+            let area = app.help_area;
+            let buffer = terminal.backend().buffer();
+            let mut text = String::new();
+            for y in area.top()..area.bottom() {
+                let mut x = area.left();
+                while x < area.right() {
+                    let symbol = buffer[(x, y)].symbol();
+                    text.push_str(symbol);
+                    x += cell_width(symbol).max(1) as u16;
+                }
+                // A split wide character would push the walk past the border.
+                assert_eq!(x, area.right());
+                assert!(text.ends_with(['│', '┐', '┘']), "{text}");
+                text.push('\n');
+            }
+            for expected in ["說明與符號 · 儲存庫", "選擇介面語言", "拖曳文字"] {
+                assert!(text.contains(expected), "{text}");
+            }
+        }
     }
 }

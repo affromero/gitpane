@@ -22,6 +22,7 @@ const {
   isFetchTargetCurrent,
   sameIdentity
 } = require('./repository-identity');
+const { t } = require('./i18n');
 
 const SORT_ORDERS = new Set(['workspace', 'alphabetical', 'reverse', 'dirty']);
 
@@ -93,7 +94,7 @@ class RepositoryTree {
         this.updateWorkspacePaths();
         this.changed();
         this.refresh().catch(error => {
-          this.fail(`Could not refresh repository status: ${error.message}`);
+          this.fail(t('repo.refresh_status_failed', { message: error.message }));
           this.changed();
         });
       })
@@ -160,7 +161,7 @@ class RepositoryTree {
       this.backendErrors.clear();
       this.backendError = undefined;
     } else if (state.status === 'error') {
-      this.backendError = `Gitpane backend unavailable: ${state.error?.message || 'Unknown error'}`;
+      this.backendError = t('repo.backend_unavailable', { message: state.error?.message || t('repo.unknown_error') });
       if (['service_exited', 'spawn_error', 'io_error', 'protocol_error', 'response_too_large', 'unsupported_version', 'invalid_backend_path'].includes(state.error?.code)) {
         this.backendGeneration++;
         this.backendStatuses.clear();
@@ -175,7 +176,7 @@ class RepositoryTree {
   statusError(repo, error) {
     const key = repo.rootUri.toString();
     this.backendStatuses.delete(key);
-    const message = `Could not load Gitpane status for ${repo.rootUri.fsPath}: ${error.message}`;
+    const message = t('repo.status_load_failed', { path: repo.rootUri.fsPath, message: error.message });
     if (this.backendErrors.get(key) !== message) this.output.appendLine(message);
     this.backendErrors.set(key, message);
   }
@@ -300,7 +301,7 @@ class RepositoryTree {
       const common = commonIdentities.get(status.common_dir);
       if (!common) {
         this.backendStatuses.delete(key);
-        const message = `Could not load Gitpane status for ${repo.rootUri.fsPath}: Git common directory is unavailable.`;
+        const message = t('repo.common_dir_unavailable', { path: repo.rootUri.fsPath });
         if (this.backendErrors.get(key) !== message) this.output.appendLine(message);
         this.backendErrors.set(key, message);
         continue;
@@ -483,7 +484,7 @@ class RepositoryTree {
     try {
       const repositories = nodes.map(({ repo }) => {
         const identity = this.repositoryIdentities.get(repo.rootUri.toString());
-        if (!identity) throw new Error('Repository identity is no longer available.');
+        if (!identity) throw new Error(t('repo.identity_gone'));
         const roots = [...this.workspaceIdentities.values()].filter(root => root && inside(root.path, identity.path));
         roots.sort((a, b) => b.path.length - a.path.length);
         const display = roots.length ? path.relative(roots[0].path, identity.path) || path.basename(identity.path) : path.basename(identity.path);
@@ -503,7 +504,7 @@ class RepositoryTree {
       if (changed) this.emitter.fire();
     } catch (error) {
       if (!current() || error?.code === 'workspace_changed') return;
-      const nextError = `Could not sort repositories: ${error.message}`;
+      const nextError = t('repo.sort_failed', { message: error.message });
       const changed = this.sortError !== nextError;
       this.sortError = nextError;
       this.output.appendLine(this.sortError);
@@ -524,7 +525,7 @@ class RepositoryTree {
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
       this.refresh().catch(error => {
-        this.fail(`Could not refresh repository status: ${error.message}`);
+        this.fail(t('repo.refresh_status_failed', { message: error.message }));
         this.changed();
       });
     }, 100);
@@ -579,7 +580,7 @@ class RepositoryTree {
   statusFailed(repo, error) {
     if (this.disposed) return;
     const key = repo.rootUri.toString();
-    const message = `Could not refresh ${repo.rootUri.fsPath}: ${error.message}`;
+    const message = t('repo.refresh_failed', { path: repo.rootUri.fsPath, message: error.message });
     if (this.statusErrors.get(key) !== message) this.output.appendLine(message);
     this.statusErrors.set(key, message);
     this.failedStatuses.add(key);
@@ -631,7 +632,7 @@ class RepositoryTree {
     this.pollTimer = setTimeout(() => {
       this.pollTimer = undefined;
       this.pollPromise = this.reconcile().catch(error => {
-        this.fail(`Could not refresh repository status: ${error.message}`);
+        this.fail(t('repo.refresh_status_failed', { message: error.message }));
         this.changed();
       });
       this.pollPromise.finally(() => {
@@ -766,7 +767,7 @@ class RepositoryTree {
         error => {
           for (const waiter of waiters) waiter.reject(error);
           if (!waiters.length) {
-            this.fail(`Could not refresh repository status: ${error.message}`);
+            this.fail(t('repo.refresh_status_failed', { message: error.message }));
             this.changed();
           }
         }
@@ -832,12 +833,12 @@ class RepositoryTree {
         const current = directoryIdentity(folder);
         if (sameIdentity(this.workspaceIdentities.get(folder), current)) return [];
         if (!this.workspaceHasRepository(folder, current)) return [];
-        if (!current) return [`Workspace folder unavailable: ${folder}`];
-        return [`Workspace folder changed: ${folder}. Remove and re-add it to the workspace.`];
+        if (!current) return [t('repo.folder_unavailable', { path: folder })];
+        return [t('repo.folder_changed', { path: folder })];
       });
       const failures = [this.pollError, this.backendError, this.sortError, this.submoduleHierarchy.error, this.submoduleDiscovery.error, this.liveness?.error, this.pins?.error, this.workspaceRepositories?.error, this.hiddenRepositories?.error, ...this.statusErrors.values(), ...this.backendErrors.values(), ...missingFolders].filter(Boolean).map(message => ({ type: 'error', message }));
       const view = workspaceView || this.presentationView();
-      if (view.pendingHidden) failures.push({ type: 'error', message: 'Hidden repository identity verification is pending.' });
+      if (view.pendingHidden) failures.push({ type: 'error', message: t('repo.hidden_pending') });
       let repos = view.records.filter(record => !view.nested.has(record.key)).map(({ repo }) => ({
         repo, dirty: !!this.backendStatuses.get(repo.rootUri.toString())?.is_dirty
       })).sort((a, b) => Number(b.dirty) - Number(a.dirty) || a.repo.rootUri.fsPath.localeCompare(b.repo.rootUri.fsPath));
@@ -845,10 +846,10 @@ class RepositoryTree {
         repos.sort((a, b) => (this.sortRanks.get(a.repo.rootUri.toString()) ?? Number.MAX_SAFE_INTEGER) -
           (this.sortRanks.get(b.repo.rootUri.toString()) ?? Number.MAX_SAFE_INTEGER));
       }
-      if (this.busy && !repos.length && !failures.length) return [{ type: 'info', message: 'Loading repositories…' }];
+      if (this.busy && !repos.length && !failures.length) return [{ type: 'info', message: t('repo.loading') }];
       if (!repos.length && !failures.length) return [{ type: 'info', message: this.hiddenRepositories?.repositories.length && this.workspaceView().records.length
-        ? 'Repositories are hidden. Use Restore Hidden Repositories to show them.' : this.workspacePaths.length
-          ? 'No repositories found in the workspace' : 'Open a folder or workspace to see repositories' }];
+        ? t('repo.all_hidden') : this.workspacePaths.length
+          ? t('repo.none_found') : t('repo.open_folder') }];
       const names = new Map();
       for (const { repo } of repos) {
         const name = path.basename(repo.rootUri.fsPath);

@@ -1,5 +1,6 @@
 function mountGitpaneView(document, window, api) {
 'use strict';
+const { t, tn } = window.GitpaneI18n;
 const { GitpaneStatusClass: statusClass, GitpaneSubmoduleParts: submoduleParts,
   GitpaneStatusHelp: statusHelp, GitpaneGroupHelp: groupHelp,
   GitpaneAddGitStatus: addGitStatus, GitpaneAttentionHelp: attentionHelp,
@@ -201,9 +202,11 @@ function renderGroups(parentElement, groups, parentKey, ownerId, partial = false
     }
     const groupExpanded = !collapsedGroups.has(groupKey);
     const row = element('div', 'row group-row');
-    add(row, 'subtree', groupExpanded ? '▾' : '▸', `${groupExpanded ? 'Collapse' : 'Expand'} ${group.label.toLowerCase()}`);
+    add(row, 'subtree', groupExpanded ? '▾' : '▸', groupExpanded ? t('view.group.collapse', { label: group.label.toLowerCase() }) :
+      t('view.group.expand', { label: group.label.toLowerCase() }));
     add(row, '', `${group.label} [${files.length}]`, groupHelp(group.id));
-    const groupItem = createItem(groupKey, `${group.label}, ${files.length} ${files.length === 1 ? 'file' : 'files'}${partial ? ' on this page' : ''}`,
+    const groupItem = createItem(groupKey, partial ? tn('view.group.summary_page', files.length, { label: group.label }) :
+      tn('view.group.summary', files.length, { label: group.label }),
       row, files.length > 0, groupExpanded, parentKey);
     parentElement.appendChild(groupItem.item);
     if (!groupExpanded || !files.length) continue;
@@ -216,8 +219,12 @@ function renderGroups(parentElement, groups, parentKey, ownerId, partial = false
       if (searchOwner === ownerId && searchInput.value && (file.path || '').toLowerCase().includes(searchInput.value.toLowerCase())) {
         row.classList.add('search-match');
       }
-      const details = file.submodule ? `, submodule${submoduleParts(file).map(part => `, ${part[2]}`).join('')}` : '';
-      const fileItem = createItem(fileKey, `${group.id === 'attention' ? 'Submodule needs attention:' : file.status || 'changed'} ${file.path || file.name}${file.directory ? ', untracked directory' : ''}${details}`,
+      const path = file.path || file.name;
+      const name = group.id === 'attention' ? t('view.file.row_attention', { path }) :
+        t('view.file.row', { status: file.status || t('view.file.changed'), path });
+      const description = [name, ...(file.directory ? [t('view.file.untracked_directory')] : []),
+        ...(file.submodule ? [t('view.state.submodule'), ...submoduleParts(file).map(part => part[2])] : [])];
+      const fileItem = createItem(fileKey, description.join(t('view.list_separator')),
         row, false, false, groupKey);
       fileItem.searchOwner = ownerId;
       fileItem.searchPath = file.directory ? file.path.slice(0, -1) : file.path;
@@ -232,20 +239,20 @@ function renderPage(parentElement, owner, parentKey) {
   const page = owner.changesPage;
   if (!page) return;
   if (page.state === 'loading') {
-    const status = element('div', 'page-status', 'Loading changes…');
+    const status = element('div', 'page-status', t('view.page.loading'));
     status.setAttribute('role', 'status');
     parentElement.appendChild(status);
   } else if (page.state === 'error') {
-    const error = element('div', 'page-status error', page.error || 'Could not load changes.');
+    const error = element('div', 'page-status error', page.error || t('view.page.load_error'));
     error.setAttribute('role', 'alert');
     parentElement.appendChild(error);
   } else if (page.state === 'ready' && (page.previous || page.next)) {
     const count = (owner.groups || []).reduce((total, group) => total + (group.files?.length || 0), 0);
-    const status = element('div', 'page-status', `Page ${page.page + 1} · ${count} ${count === 1 ? 'entry' : 'entries'} shown`);
+    const status = element('div', 'page-status', tn('view.page.status', count, { page: page.page + 1 }));
     status.setAttribute('role', 'status');
     parentElement.appendChild(status);
   } else if (page.state === 'ready' && !(owner.groups || []).some(group => group.files?.length)) {
-    const status = element('div', 'page-status', 'No changed files.');
+    const status = element('div', 'page-status', t('view.page.empty'));
     status.setAttribute('role', 'status');
     parentElement.appendChild(status);
   }
@@ -253,11 +260,14 @@ function renderPage(parentElement, owner, parentKey) {
     ...(page.previous ? ['previous'] : []), ...(page.next ? ['next'] : [])
   ];
   for (const direction of directions) {
-    const label = direction === 'retry' ? 'Retry loading changes' :
-      direction === 'previous' ? 'Previous changes' : 'Next changes';
+    const label = direction === 'retry' ? t('view.page.retry') :
+      direction === 'previous' ? t('view.page.previous') : t('view.page.next');
+    const name = { name: owner.name || owner.branch };
+    const description = direction === 'retry' ? t('view.page.retry_for', name) :
+      direction === 'previous' ? t('view.page.previous_for', name) : t('view.page.next_for', name);
     const row = element('div', 'row page-row');
     add(row, '', label);
-    const item = createItem(`page:${direction}:${owner.id}`, `${label} for ${owner.name || owner.branch}`,
+    const item = createItem(`page:${direction}:${owner.id}`, description,
       row, false, false, parentKey);
     item.pageOwner = owner.id;
     item.pageNumber = page.page;
@@ -279,18 +289,18 @@ function renderMessages() {
     messages.appendChild(message);
   }
   if (!changesMode) for (const repo of allRepositories(snapshot.repositories || [])) for (const owner of [repo, ...(repo.worktrees || [])]) {
-    for (const relative of owner.incompleteSubmodules || []) messages.appendChild(element('div', 'message', `${owner.name}: .gitmodules entry ${relative} has no stage-0 index gitlink.`));
-    if (owner.incompleteSubmodulesOmitted) messages.appendChild(element('div', 'message', `${owner.name}: ${owner.incompleteSubmodulesOmitted} additional .gitmodules entries have no stage-0 index gitlink or cannot be displayed.`));
+    for (const relative of owner.incompleteSubmodules || []) messages.appendChild(element('div', 'message', t('view.tree.incomplete_submodule', { name: owner.name, path: relative })));
+    if (owner.incompleteSubmodulesOmitted) messages.appendChild(element('div', 'message', t('view.tree.incomplete_submodules_omitted', { name: owner.name, count: owner.incompleteSubmodulesOmitted })));
   }
   if (errors.length) {
-    const button = element('button', 'retry', 'Retry');
+    const button = element('button', 'retry', t('view.tree.retry'));
     button.type = 'button';
     button.addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
     messages.appendChild(button);
   }
   if (!changesMode && !snapshot.repositories.length && !errors.length) {
-    messages.appendChild(element('div', 'message', snapshot.loading ? 'Loading repositories…' :
-      snapshot.emptyMessage || 'No repositories in this workspace'));
+    messages.appendChild(element('div', 'message', snapshot.loading ? t('view.tree.loading_repositories') :
+      snapshot.emptyMessage || t('view.tree.no_repositories')));
   }
 }
 
@@ -299,23 +309,23 @@ function renderSelectedChanges(owners) {
   changesOwner = undefined;
   startSearchButton.disabled = !owner || owner.available === false || owner.statusUnavailable;
   if (!owner) {
-    messages.appendChild(element('div', 'message', 'Select a repository to see its changes.'));
+    messages.appendChild(element('div', 'message', t('view.tree.select_repository')));
     return;
   }
   owners.add(owner.id);
   if (owner.external && !owner.available) {
     if (owner.inspectable === false) {
-      messages.appendChild(element('div', 'message error', owner.statusError || 'Worktree is unavailable.'));
+      messages.appendChild(element('div', 'message error', owner.statusError || t('view.tree.worktree_unavailable')));
       if (owner.prunable) {
-        const button = element('button', 'retry', 'Prune Stale Worktree');
+        const button = element('button', 'retry', t('view.tree.prune_worktree'));
         button.type = 'button';
         button.addEventListener('click', () => vscode.postMessage({ type: 'action', action: 'pruneWorktree', id: owner.id }));
         messages.appendChild(button);
       }
       return;
     }
-    const message = element('div', 'message', 'Inspect this worktree in the current window.');
-    const button = element('button', '', 'Inspect Changes');
+    const message = element('div', 'message', t('view.tree.inspect_here'));
+    const button = element('button', '', t('view.tree.inspect_changes'));
     button.type = 'button';
     button.addEventListener('click', () => vscode.postMessage({ type: 'action', action: 'inspectExternalWorktree', id: owner.id }));
     message.appendChild(button);
@@ -323,7 +333,7 @@ function renderSelectedChanges(owners) {
     return;
   }
   if (owner.available === false || owner.statusUnavailable) {
-    messages.appendChild(element('div', 'message error', 'Repository status is unavailable.'));
+    messages.appendChild(element('div', 'message error', t('view.tree.status_unavailable')));
     return;
   }
   changesOwner = { key: `owner:${owner.id}`, owner, expandable: true, isExpanded: true,
@@ -396,8 +406,8 @@ function render() {
       const stashExpanded = expandedStashes.has(stashKey);
       const row = element('div', 'row group-row');
       add(row, 'stash', stashExpanded ? '▾' : '▸');
-      add(row, 'stash', `Stashes [${stashes.length}]`);
-      const stashGroup = createItem(stashKey, `Stashes, ${stashes.length} ${stashes.length === 1 ? 'stash' : 'stashes'}`,
+      add(row, 'stash', t('view.stash.group', { count: stashes.length }));
+      const stashGroup = createItem(stashKey, tn('view.stash.summary', stashes.length),
         row, true, stashExpanded, key);
       children.appendChild(stashGroup.item);
       if (stashExpanded) {
@@ -413,10 +423,10 @@ function render() {
           const stashRow = element('div', 'row stash-row');
           add(stashRow, 'stash', `$ ${label}`);
           add(stashRow, 'stash-message', stash.message, stash.message);
-          if (stash.fileState === 'error') add(stashRow, 'stash-status error', '!', stash.fileError || 'Could not load saved files');
-          else if (count !== undefined) add(stashRow, 'stash-status', `[${count}]`, `${count} saved ${count === 1 ? 'file' : 'files'}`);
-          const details = count === undefined ? '' : `, ${count} saved ${count === 1 ? 'file' : 'files'}`;
-          const stashItem = createItem(itemKey, `${label}, ${stash.message}${details}`, stashRow, true, open, stashKey);
+          if (stash.fileState === 'error') add(stashRow, 'stash-status error', '!', stash.fileError || t('view.stash.load_error_short'));
+          else if (count !== undefined) add(stashRow, 'stash-status', `[${count}]`, tn('view.stash.saved_files', count));
+          const description = [label, stash.message, ...(count === undefined ? [] : [tn('view.stash.saved_files', count)])];
+          const stashItem = createItem(itemKey, description.join(t('view.list_separator')), stashRow, true, open, stashKey);
           stashItem.stashId = stash.id;
           stashIds.add(stash.id);
           stashChildren.appendChild(stashItem.item);
@@ -434,24 +444,25 @@ function render() {
       owners.add(worktree.id);
       reconcilePending(worktree);
       const worktreeKey = `worktree:${worktree.id}`;
-      const worktreeDetails = [worktree.name, 'worktree', worktree.branch, worktree.external ? 'outside workspace' : worktree.dirty ? 'has changes' : 'clean'];
-      if (worktree.statusUnavailable) worktreeDetails.push(worktree.statusError || 'status unavailable');
+      const worktreeDetails = [worktree.name, t('view.state.worktree'), worktree.branch,
+        worktree.external ? t('view.state.outside_workspace') : worktree.dirty ? t('view.state.has_changes') : t('view.state.clean')];
+      if (worktree.statusUnavailable) worktreeDetails.push(worktree.statusError || t('view.state.status_unavailable'));
       const worktreeInfo = snapshot.separateChanges ? summaryCountInfo(worktree) : countInfo(worktree, true);
       if (worktreeInfo.count || worktreeInfo.unknown) worktreeDetails.push(countText(worktreeInfo));
       else if (!worktree.external && !worktree.changesPage && worktree.fileCount > 0) {
-        worktreeDetails.push(`${worktree.fileCount} ${worktree.fileCount === 1 ? 'file' : 'files'}`);
+        worktreeDetails.push(tn('view.count.files', worktree.fileCount));
       }
-      if (worktree.ahead > 0) worktreeDetails.push(`${worktree.ahead} ahead`);
-      if (worktree.behind > 0) worktreeDetails.push(`${worktree.behind} behind`);
+      if (worktree.ahead > 0) worktreeDetails.push(t('view.state.ahead', { count: worktree.ahead }));
+      if (worktree.behind > 0) worktreeDetails.push(t('view.state.behind', { count: worktree.behind }));
       worktreeDetails.push(...window.GitpaneBranchLagLabels(worktree));
-      if (worktree.hasDirtySubmodules) worktreeDetails.push('dirty submodules');
-      if (worktree.hasUnpushedSubmodules) worktreeDetails.push('submodules need attention');
+      if (worktree.hasDirtySubmodules) worktreeDetails.push(t('view.state.dirty_submodules'));
+      if (worktree.hasUnpushedSubmodules) worktreeDetails.push(t('view.state.submodules_attention'));
       const wtLive = window.GitpaneLiveIndicator?.(worktree);
       if (wtLive) worktreeDetails.push(wtLive.aria);
-      else if (worktree.live) worktreeDetails.push('live session');
-      if (!worktree.available && !worktree.external) worktreeDetails.push('repository unavailable');
+      else if (worktree.live) worktreeDetails.push(t('view.state.live_session'));
+      if (!worktree.available && !worktree.external) worktreeDetails.push(t('view.state.repository_unavailable'));
       if (worktree.details) worktreeDetails.push(...window.GitpaneWorktreeDetails.describe(worktree.details).map(part => part.text));
-      const worktreeLabel = worktreeDetails.filter(Boolean).join(', ');
+      const worktreeLabel = worktreeDetails.filter(Boolean).join(t('view.list_separator'));
       const worktreeGroups = worktree.available && Array.isArray(worktree.groups) ? worktree.groups : [];
       const worktreeExpanded = !snapshot.separateChanges && expanded.has(worktreeKey);
       const worktreeHasPage = worktree.available && !!worktree.changesPage &&
@@ -580,7 +591,7 @@ function parentRepository(item) {
 function sendSearch(direction = 'first') {
   if (!searchOwner) return;
   if (encoder.encode(searchInput.value).length > 512) {
-    searchStatus.textContent = 'Search is too long.';
+    searchStatus.textContent = t('view.search.too_long');
     searchPrev.disabled = searchNext.disabled = true;
     return;
   }
@@ -605,7 +616,7 @@ function beginSearch() {
   searchOwner = item.owner.id;
   if (item.key.startsWith('repo:') ? !item.filesExpanded : !item.isExpanded) toggle(item);
   searchBox.hidden = false;
-  searchInput.placeholder = `Search ${item.owner.name || item.owner.branch}`;
+  searchInput.placeholder = t('view.search.placeholder_for', { name: item.owner.name || item.owner.branch });
   searchInput.focus();
 }
 
@@ -621,15 +632,16 @@ function syncSearch() {
   }
   const result = item.owner.changesPage?.search;
   if (encoder.encode(searchInput.value).length > 512) {
-    searchStatus.textContent = 'Search is too long.';
+    searchStatus.textContent = t('view.search.too_long');
     searchPrev.disabled = searchNext.disabled = true;
     return;
   }
   const current = result?.query === searchInput.value;
   const ready = current && result.phase === 'ready';
   searchPrev.disabled = searchNext.disabled = !ready || !result.count;
-  searchStatus.textContent = !searchInput.value ? '' : !current || result.phase === 'loading' ? 'Searching…' :
-    result.phase === 'error' ? result.error : result.count ? `${result.position + 1} of ${result.count}` : 'No matches';
+  searchStatus.textContent = !searchInput.value ? '' : !current || result.phase === 'loading' ? t('view.search.searching') :
+    result.phase === 'error' ? result.error : result.count ?
+    t('view.search.position', { position: result.position + 1, total: result.count }) : t('view.search.none');
   if (!ready || !result.count) return;
   const match = visible.find(value => value.searchOwner === searchOwner && value.searchPath === result.path && value.searchGroup === result.group);
   if (match) selected = match.key;
@@ -638,7 +650,7 @@ function syncSearch() {
 startSearchButton.addEventListener('click', beginSearch);
 searchInput.addEventListener('input', () => {
   if (searchTimer) clearTimeout(searchTimer);
-  searchStatus.textContent = searchInput.value ? 'Searching…' : '';
+  searchStatus.textContent = searchInput.value ? t('view.search.searching') : '';
   searchPrev.disabled = searchNext.disabled = true;
   if (!searchInput.value) sendSearch();
   else searchTimer = setTimeout(() => { searchTimer = undefined; sendSearch(); }, 100);

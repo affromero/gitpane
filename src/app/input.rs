@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::t;
 
 impl App {
     /// Index of the first user keybinding whose `key` is exactly the character
@@ -286,6 +287,15 @@ impl App {
             KeyCode::Char('t') => {
                 self.action_tx.send(Action::OpenThemePicker)?;
             }
+            KeyCode::Char('L')
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                    // Existing configs may already bind `L`; those keep working.
+                    && self.custom_keybinding_index('L').is_none() =>
+            {
+                self.action_tx.send(Action::OpenLanguagePicker)?;
+            }
             KeyCode::Char('R') => {
                 self.action_tx.send(Action::RescanRepos)?;
             }
@@ -332,7 +342,7 @@ impl App {
                     let action = if activity.can_focus {
                         Action::GotoSession(activity.handle.clone())
                     } else {
-                        Action::Error(format!("open {} to see this", activity.app))
+                        Action::Error(t!("t3.open_app", app = activity.app))
                     };
                     self.action_tx.send(action)?;
                 } else {

@@ -34,6 +34,7 @@ Run **Gitpane: Open Settings**, click the cog icon in the Gitpane view, or searc
 
 | Setting | Default | Purpose |
 |---------|---------|---------|
+| `gitpane.language` | `en` | Choose English (`en`), Traditional Chinese (`zh-TW`) or `auto` to follow VS Code’s display language. [Language settings](translations.md) |
 | `gitpane.sortOrder` | `remember` | Remember toolbar sort per workspace, or pin workspace, alphabetical, reverse, or dirty order |
 | `gitpane.worktrees.defaultVisibility` | `native` | Inherit `expand_worktrees`, or start expanded or collapsed (per-repo choices take precedence) |
 | `gitpane.worktrees.showCreationTime` | `false` | Show when each linked worktree was created |

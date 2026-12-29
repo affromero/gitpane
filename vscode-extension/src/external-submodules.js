@@ -3,6 +3,7 @@
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { relativeFile } = require('./change-pager');
+const { t } = require('./i18n');
 
 const token = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
@@ -66,7 +67,7 @@ function externalSubmodules(provider, vscode, options) {
       owner.status = child.status;
     }
     const status = child.status;
-    return { id, submoduleStateKey: submoduleStateKey(child.repo), name: path.basename(child.repo), branch: status.branch || 'unborn', submodule: true,
+    return { id, submoduleStateKey: submoduleStateKey(child.repo), name: path.basename(child.repo), branch: status.branch || t('worktree.unborn'), submodule: true,
       dirty: !!status.is_dirty, ahead: status.ahead || 0, behind: status.behind || 0,
       worktreeCount: 0, worktrees: [], stashes: [], stashCount: 0,
       hasDirtySubmodules: !!status.has_dirty_submodules, hasUnpushedSubmodules: !!status.has_unpushed_submodules,
@@ -80,7 +81,7 @@ function externalSubmodules(provider, vscode, options) {
     verify(summary.checkout_submodules, item.path, summary.repo_identity, [], { remaining: 128 });
     return buildChildren(summary.checkout_submodules);
   }
-  catch (error) { options.errors.push(`Could not inspect submodules in ${item.path}: ${error.message}`); return []; }
+  catch (error) { options.errors.push(t('submodule.inspect_failed', { path: item.path, message: error.message })); return []; }
 }
 
 module.exports = { compareSubmodulePaths, externalSubmodules, submoduleStateKey };

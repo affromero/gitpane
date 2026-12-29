@@ -10,6 +10,8 @@ use ratatui::{
 use std::sync::Arc;
 
 use crate::action::Action;
+use crate::components::fit_wide_text;
+use crate::i18n::t;
 use crate::theme::Theme;
 
 pub(crate) struct ConfirmDialog {
@@ -66,7 +68,7 @@ impl ConfirmDialog {
         }
 
         let t = &self.theme.overlay;
-        let width = 40u16.min(area.width.saturating_sub(4));
+        let width = fit_wide_text(40, &self.message, 2).min(area.width.saturating_sub(4));
         let height = 5u16;
 
         let [vert] = Layout::vertical([Constraint::Length(height)])
@@ -93,7 +95,7 @@ impl ConfirmDialog {
                 ),
                 Span::raw("/"),
                 Span::styled("Enter ", Style::default().fg(t.confirm_accept)),
-                Span::raw("confirm   "),
+                Span::raw(t!("dialog.confirm_hint")),
                 Span::styled(
                     "n",
                     Style::default()
@@ -102,14 +104,14 @@ impl ConfirmDialog {
                 ),
                 Span::raw("/"),
                 Span::styled("Esc ", Style::default().fg(t.confirm_cancel)),
-                Span::raw("cancel"),
+                Span::raw(t!("dialog.cancel_hint")),
             ]),
         ];
 
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(t.confirm_border))
-            .title(" Confirm ");
+            .title(t!("dialog.confirm_title"));
 
         let paragraph = Paragraph::new(lines).centered().block(block);
         frame.render_widget(paragraph, rect);

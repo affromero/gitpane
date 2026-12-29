@@ -6,6 +6,7 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { BridgeError } = require('./bridge-client');
+const { t } = require('./i18n');
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_METADATA_BYTES = 15 * 1024 * 1024;
@@ -29,7 +30,7 @@ function resolveGitExecutable(executable, env) {
       } catch { /* Continue searching PATH. */ }
     }
   }
-  throw new BridgeError('unsupported_git', `VS Code's Git executable could not be resolved: ${executable}`);
+  throw new BridgeError('unsupported_git', t('backend.git_unresolved', { executable }));
 }
 
 let lastGitEnvironment;
@@ -66,7 +67,7 @@ function captureGitEnvironment(api) {
   const git = api?.git;
   if (!git || typeof git.path !== 'string' || !git.path ||
       !git.env || typeof git.env !== 'object' || Array.isArray(git.env)) {
-    throw new BridgeError('unsupported_git', 'VS Code did not provide the Git executable and environment.');
+    throw new BridgeError('unsupported_git', t('backend.git_missing'));
   }
   const isAbsolute = path.isAbsolute(git.path);
   const cwd = isAbsolute ? undefined : process.cwd();
@@ -127,7 +128,7 @@ class GitContentWorkers {
     if (this.disposed) throw new BridgeError('disposed', 'Gitpane content service is unavailable.');
     if (signal?.aborted) throw new BridgeError('cancelled', 'Gitpane content request was cancelled.');
     const line = `${JSON.stringify(request)}\n`;
-    if (Buffer.byteLength(line) > MAX_REQUEST_BYTES) throw new BridgeError('request_too_large', 'Git content request is too large.');
+    if (Buffer.byteLength(line) > MAX_REQUEST_BYTES) throw new BridgeError('request_too_large', t('backend.content_too_large'));
     const limit = ['metadata', 'working_metadata', 'graph_stats'].includes(request.operation.kind) ? MAX_METADATA_BYTES : bufferConstants.MAX_LENGTH;
     return await new Promise((resolve, reject) => {
       let child;
@@ -136,7 +137,7 @@ class GitContentWorkers {
           env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true
         });
       } catch (error) {
-        reject(new BridgeError('service_error', `Gitpane content service could not start: ${error.message}`));
+        reject(new BridgeError('service_error', t('backend.content_start_failed', { error: error.message })));
         return;
       }
       let done = false, exited = false, failed, size = 0, errorSize = 0;
@@ -158,10 +159,10 @@ class GitContentWorkers {
       const onAbort = () => stop(new BridgeError('cancelled', 'Gitpane content request was cancelled.'));
       signal?.addEventListener('abort', onAbort, { once: true });
       if (signal?.aborted) onAbort();
-      const timer = setTimeout(() => stop(new BridgeError('timeout', 'Gitpane content service timed out.')), this.timeout);
+      const timer = setTimeout(() => stop(new BridgeError('timeout', t('backend.content_timeout'))), this.timeout);
       child.stdout.on('data', chunk => {
         size += chunk.length;
-        if (size > limit) { stop(new BridgeError('response_too_large', 'Git content exceeds the supported size.')); return; }
+        if (size > limit) { stop(new BridgeError('response_too_large', t('backend.content_oversized'))); return; }
         chunks.push(chunk);
       });
       child.stderr.on('data', chunk => {
@@ -170,9 +171,9 @@ class GitContentWorkers {
         errors.push(chunk);
       });
       for (const stream of [child.stdin, child.stdout, child.stderr]) {
-        stream.on('error', error => stop(new BridgeError('service_error', `Gitpane content service failed: ${error.message}`)));
+        stream.on('error', error => stop(new BridgeError('service_error', t('backend.content_failed', { error: error.message }))));
       }
-      child.on('error', error => stop(new BridgeError('service_error', `Gitpane content service failed: ${error.message}`)));
+      child.on('error', error => stop(new BridgeError('service_error', t('backend.content_failed', { error: error.message }))));
       child.on('exit', () => { exited = true; clearTimeout(killTimer); });
       child.on('close', (code, exitSignal) => {
         done = true;
@@ -189,15 +190,15 @@ class GitContentWorkers {
           } else {
             const stderrText = errorBuffer.toString('utf8');
             if (stderrText.trim()) this.onStderr(stderrText.endsWith('\n') ? stderrText : `${stderrText}\n`);
-            reject(new BridgeError('protocol_error', `Gitpane content service failed (code ${code}, signal ${exitSignal}).`));
+            reject(new BridgeError('protocol_error', t('backend.content_exited', { code, signal: exitSignal })));
           }
           return;
         }
         try { resolve(Buffer.concat(chunks, size)); }
-        catch { reject(new BridgeError('response_too_large', 'Git content exceeds the supported size.')); }
+        catch { reject(new BridgeError('response_too_large', t('backend.content_oversized'))); }
       });
       child.stdin.write(line, error => {
-        if (error) stop(new BridgeError('service_error', `Gitpane content request failed: ${error.message}`));
+        if (error) stop(new BridgeError('service_error', t('backend.content_request_failed', { error: error.message })));
       });
     });
   }

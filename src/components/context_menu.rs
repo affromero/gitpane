@@ -13,6 +13,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::action::Action;
 use crate::components::Component;
+use crate::i18n::t;
 use crate::repo_id::RepoId;
 use crate::theme::Theme;
 
@@ -186,11 +187,14 @@ impl ContextMenu {
 
         // Launch / inspect.
         let mut launch = vec![
-            item("Open".into(), MenuAction::Open),
-            item("Review changes".into(), MenuAction::Review),
+            item(t!("menu.open").into(), MenuAction::Open),
+            item(t!("menu.review_changes").into(), MenuAction::Review),
         ];
         if has_leaf {
-            launch.push(item("Review in Leaf".into(), MenuAction::ReviewInLeaf));
+            launch.push(item(
+                t!("menu.review_in_leaf").into(),
+                MenuAction::ReviewInLeaf,
+            ));
         }
         // The session item label says what is live and where it opens.
         let (live_kind, live_plural) = mux.session_nouns();
@@ -200,65 +204,84 @@ impl ContextMenu {
             1 => {
                 let pane = live_sessions.into_iter().next().unwrap();
                 let item_label = if pane.label.is_none() && pane.status.is_none() {
-                    format!("Open {} active {live_kind}{where_suffix}", pane.handle)
+                    t!(
+                        "menu.open_active_session",
+                        handle = pane.handle,
+                        kind = live_kind,
+                        suffix = where_suffix
+                    )
                 } else {
-                    format!("Open {}{where_suffix}", pane.format_picker_label())
+                    t!(
+                        "menu.open_session",
+                        label = pane.format_picker_label(),
+                        suffix = where_suffix
+                    )
                 };
                 launch.push(item(item_label, MenuAction::GotoSession(pane.handle)));
             }
             _ => launch.push(item(
-                format!("Open active {live_plural}…{where_suffix}"),
+                t!(
+                    "menu.open_active_sessions",
+                    kind = live_plural,
+                    suffix = where_suffix
+                ),
                 MenuAction::GotoSessionPicker,
             )),
         }
-        launch.push(item("Open git graph".into(), MenuAction::OpenGraph));
+        launch.push(item(
+            t!("menu.open_git_graph").into(),
+            MenuAction::OpenGraph,
+        ));
 
         // Repo housekeeping.
         let housekeeping = vec![
-            item("Refresh".into(), MenuAction::Refresh),
-            item("Copy path".into(), MenuAction::CopyPath),
+            item(t!("menu.refresh").into(), MenuAction::Refresh),
+            item(t!("menu.copy_path").into(), MenuAction::CopyPath),
         ];
 
         // Sync (push/pull, plus submodules when present).
         let push_label = if ahead > 0 {
-            format!("Push  ↑{ahead}")
+            t!("menu.push_ahead", count = ahead)
         } else {
-            "Push".into()
+            t!("menu.push").into()
         };
         let pull_label = if behind > 0 {
-            format!("Pull  ↓{behind}")
+            t!("menu.pull_behind", count = behind)
         } else {
-            "Pull".into()
+            t!("menu.pull").into()
         };
         let mut sync = vec![
             item(push_label, MenuAction::Push),
             item(pull_label, MenuAction::Pull),
-            item("Pull --rebase".into(), MenuAction::PullRebase),
+            item(t!("menu.pull_rebase").into(), MenuAction::PullRebase),
         ];
         if has_submodules {
             sync.push(item(
-                "Pull --recurse-subs".into(),
+                t!("menu.pull_recurse_subs").into(),
                 MenuAction::PullSubmodules,
             ));
             sync.push(item(
-                "Sub: update --init".into(),
+                t!("menu.sub_update_init").into(),
                 MenuAction::SubmoduleUpdate,
             ));
-            sync.push(item("Sub: sync".into(), MenuAction::SubmoduleSync));
+            sync.push(item(t!("menu.sub_sync").into(), MenuAction::SubmoduleSync));
             sync.push(item(
-                "Sub: pull latest".into(),
+                t!("menu.sub_pull_latest").into(),
                 MenuAction::SubmoduleUpdateLatest,
             ));
         }
 
         // Worktree management.
         let worktree = if is_worktree {
-            vec![item("Remove worktree".into(), MenuAction::RemoveWorktree)]
+            vec![item(
+                t!("menu.remove_worktree").into(),
+                MenuAction::RemoveWorktree,
+            )]
         } else {
             vec![
-                item("New worktree…".into(), MenuAction::NewWorktree),
+                item(t!("menu.new_worktree").into(), MenuAction::NewWorktree),
                 item(
-                    "New worktree & open…".into(),
+                    t!("menu.new_worktree_open").into(),
                     MenuAction::NewWorktreeAndOpen,
                 ),
             ]
@@ -271,21 +294,21 @@ impl ContextMenu {
         };
         let mut details = vec![
             item(
-                checkbox(show_created, "Show created date"),
+                checkbox(show_created, t!("menu.show_creation")),
                 MenuAction::ToggleWorktreeCreated,
             ),
             item(
-                checkbox(show_size, "Show disk size"),
+                checkbox(show_size, t!("menu.show_size")),
                 MenuAction::ToggleWorktreeSize,
             ),
         ];
         if is_worktree {
             details.push(item(
-                "Worktree details…".into(),
+                t!("menu.worktree_details").into(),
                 MenuAction::WorktreeDetails,
             ));
             details.push(item(
-                "Measure disk usage".into(),
+                t!("menu.measure_usage").into(),
                 MenuAction::MeasureWorktrees,
             ));
         }
@@ -334,26 +357,29 @@ impl ContextMenu {
         let mut mutate = Vec::new();
         if !is_submodule {
             if unstaged {
-                mutate.push(item("Stage".into(), MenuAction::StageFile));
+                mutate.push(item(t!("menu.stage").into(), MenuAction::StageFile));
             }
             if staged {
-                mutate.push(item("Unstage".into(), MenuAction::UnstageFile));
+                mutate.push(item(t!("menu.unstage").into(), MenuAction::UnstageFile));
             }
             if staged || unstaged {
                 let label = if is_untracked {
-                    "Delete file"
+                    t!("menu.delete_file")
                 } else {
-                    "Discard changes"
+                    t!("menu.discard_changes")
                 };
                 mutate.push(item(label.into(), MenuAction::DiscardFile(is_untracked)));
             }
         }
 
         // Always available: inspect the file or its enclosing folder.
-        let mut inspect = vec![item("Open".into(), MenuAction::OpenFile)];
+        let mut inspect = vec![item(t!("menu.open").into(), MenuAction::OpenFile)];
         if !is_submodule {
             if has_leaf {
-                inspect.push(item("Preview in Leaf".into(), MenuAction::PreviewInLeaf));
+                inspect.push(item(
+                    t!("menu.preview_in_leaf").into(),
+                    MenuAction::PreviewInLeaf,
+                ));
             }
             if has_rexstage
                 && !is_untracked
@@ -364,17 +390,17 @@ impl ContextMenu {
                 )
             {
                 inspect.push(item(
-                    "Diff image (RexStage)".into(),
+                    t!("menu.diff_image").into(),
                     MenuAction::DiffImageInRexStage,
                 ));
             }
         }
-        inspect.push(item("Open folder".into(), MenuAction::RevealFile));
-        inspect.push(item("Copy path".into(), MenuAction::CopyFilePath));
+        inspect.push(item(t!("menu.open_folder").into(), MenuAction::RevealFile));
+        inspect.push(item(t!("menu.copy_path").into(), MenuAction::CopyFilePath));
         if conflicted && !is_submodule {
             inspect.insert(
                 0,
-                item("Open in Merge Tool".into(), MenuAction::OpenMergeTool),
+                item(t!("menu.open_merge_tool").into(), MenuAction::OpenMergeTool),
             );
         }
         // A submodule is its own repo: offer to browse its graph in the
@@ -382,15 +408,18 @@ impl ContextMenu {
         let mut graph = Vec::new();
         let mut manage = Vec::new();
         if is_submodule {
-            graph.push(item("Open in graph".into(), MenuAction::OpenSubmoduleGraph));
+            graph.push(item(
+                t!("menu.open_in_graph").into(),
+                MenuAction::OpenSubmoduleGraph,
+            ));
             if self.submodule_repo.is_some() {
                 manage.push(item(
-                    "Remove from repositories".into(),
+                    t!("menu.remove_repo").into(),
                     MenuAction::RemoveSubmoduleRepo,
                 ));
             } else {
                 manage.push(item(
-                    "Add to repositories".into(),
+                    t!("menu.add_repo").into(),
                     MenuAction::AddSubmoduleAsRepo,
                 ));
             }
@@ -398,7 +427,7 @@ impl ContextMenu {
 
         let mut commit = Vec::new();
         if !is_submodule {
-            commit.push(item("Commit…".into(), MenuAction::Commit));
+            commit.push(item(t!("menu.commit").into(), MenuAction::Commit));
         }
 
         self.rows.clear();

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
+use crate::i18n::t;
 use crate::session::backends::types::{AgentStatus, clean_single_line};
 use crate::session::launcher;
 
@@ -608,18 +609,18 @@ pub(crate) fn build_placement_choices(
         Some(sid) => format!("new-window -t {sid}"),
         None => "new-window".into(),
     };
-    choices.push(("New window".into(), new_window));
-    choices.push(("New session".into(), "new-session".into()));
+    choices.push((t!("placement.new_window").into(), new_window));
+    choices.push((t!("placement.new_session").into(), "new-session".into()));
     for block in blocks {
         let label = block
             .display_label()
             .unwrap_or_else(|| block.block_id.clone());
         choices.push((
-            format!("Right of {label}"),
+            t!("placement.right_of", target = label),
             format!("split-window -h -t {}", block.block_id),
         ));
         choices.push((
-            format!("Below {label}"),
+            t!("placement.below", target = label),
             format!("split-window -v -t {}", block.block_id),
         ));
     }

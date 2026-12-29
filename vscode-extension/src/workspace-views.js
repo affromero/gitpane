@@ -1,6 +1,7 @@
 'use strict';
 
 const { receiveViewMessage } = require('./view-messages');
+const { t } = require('./i18n');
 
 class WorkspaceViews {
   constructor(vscode, context, provider, graph, openGraph) {
@@ -92,7 +93,7 @@ class WorkspaceViews {
       this.fallbackSelection = false;
       this.preferredPath = selectedPath;
       const saved = this.context.workspaceState?.update('gitpane.selectedRepository', this.preferredPath);
-      saved?.catch(error => this.vscode.window.showErrorMessage(`Gitpane could not remember the selected repository: ${error.message}`));
+      saved?.catch(error => this.vscode.window.showErrorMessage(t('workspace.remember_failed', { message: error.message })));
     }
     if (changed) this.onSelectionChange?.();
   }
@@ -190,7 +191,7 @@ class WorkspaceViews {
       const ownerPath = selected && (this.provider.currentOwner(this.selectedId)?.rootUri.fsPath ||
         this.provider.worktrees?.get(this.selectedId)?.path || selected.owner.path);
       const ownerLabel = selected && [ownerPath || selected.owner.name || selected.owner.branch,
-        selected.owner.branch === 'HEAD' ? 'detached HEAD' : selected.owner.branch].filter(Boolean).join(' · ');
+        selected.owner.branch === 'HEAD' ? t('workspace.detached_head') : selected.owner.branch].filter(Boolean).join(' · ');
       const stripGroups = repo => ({
         ...repo,
         groups: [],
@@ -228,7 +229,7 @@ class WorkspaceViews {
         });
       }
       if (this.changes?.ready && this.changes.view.visible !== false) {
-        this.changes.view.title = ownerLabel ? `Changes: ${ownerLabel}` : 'Changes';
+        this.changes.view.title = ownerLabel ? t('workspace.changes_title_owner', { owner: ownerLabel }) : t('workspace.changes_title');
         postIfChanged('changes', this.changes.view, {
           ...common,
           repositories: [],
@@ -238,9 +239,9 @@ class WorkspaceViews {
       }
       const blocked = !selected || selected.owner.available === false || selected.owner.statusUnavailable;
       const blockedMessage = blocked && selected
-        ? (selected.kind === 'worktree' && selected.owner.statusError) || 'Repository status is unavailable.'
-        : selected ? 'Waiting for commit graph.' : 'Select a repository to see its commit graph.';
-      const graphOwner = `${this.selectionEpoch}:${blocked}:${blockedMessage}`;
+        ? (selected.kind === 'worktree' && selected.owner.statusError) || t('workspace.status_unavailable')
+        : selected ? t('workspace.waiting_graph') : t('workspace.select_repository');
+      const graphOwner = `${this.selectionEpoch}:${blocked ? blockedMessage : ''}`;
       if (this.graphOwner !== graphOwner) {
         this.graphOwner = graphOwner;
         const epoch = this.selectionEpoch;
@@ -255,8 +256,10 @@ class WorkspaceViews {
         }
       }
       if (this.unifiedView) {
-        for (const [surface, title] of [['changes', 'Changes'], ['graph', 'Git Graph']]) {
-          const fullTitle = ownerLabel ? `${title}: ${ownerLabel}` : title;
+        const owner = { owner: ownerLabel };
+        for (const [surface, fullTitle] of [
+          ['changes', ownerLabel ? t('workspace.changes_title_owner', owner) : t('workspace.changes_title')],
+          ['graph', ownerLabel ? t('workspace.graph_title_owner', owner) : t('workspace.graph_title')]]) {
           if (this.lastTitle[surface] !== fullTitle) {
             this.lastTitle[surface] = fullTitle;
             this.unifiedView.webview.postMessage({ surface, message: { type: 'sectionTitle', title: fullTitle } });
@@ -341,6 +344,15 @@ class WorkspaceViews {
       this.resolveGraphView(section('graph'));
     } finally { this.resolvingUnified = false; }
     this.visibilityChanged();
+  }
+
+  // Reload the open views after the language setting changes.
+  relocalize() {
+    if (this.disposed) return;
+    if (this.unifiedView) return this.resolveUnifiedView(this.unifiedView);
+    if (this.provider.view) this.provider.resolveRepositoryView(this.provider.view);
+    if (this.changes) this.resolveChangesView(this.changes.view);
+    if (this.graphView) this.resolveGraphView(this.graphView);
   }
 
   resolveChangesView(view) {

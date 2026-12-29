@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { MAX_REQUEST_BYTES } = require('./bridge-client');
 const { DiffRestoration } = require('./diff-restoration');
+const { t } = require('./i18n');
 
 function statusRevision(getStatus, watchedPath, getHead) {
   let observed, watchError, watchToken, suspended = false;
@@ -76,20 +77,20 @@ class LinkDocuments {
   }
 
   async read(entry) {
-    if (!await this.current(entry)) throw new Error('The symlink change is no longer in the workspace.');
+    if (!await this.current(entry)) throw new Error(t('change.symlink_gone'));
     if (entry.content !== undefined) return entry.content;
     await this.acquire();
     try {
-      if (!await this.current(entry)) throw new Error('The symlink change is no longer in the workspace.');
+      if (!await this.current(entry)) throw new Error(t('change.symlink_gone'));
       if (entry.readContent) {
         const content = await entry.readContent();
-        if (typeof content !== 'string' || !await this.current(entry)) throw new Error('The Gitpane diff is no longer available.');
+        if (typeof content !== 'string' || !await this.current(entry)) throw new Error(t('change.diff_unavailable'));
         return content;
       }
       const result = await this.backend.readWorkingSymlink(entry.repo, entry.path);
-      if (!await this.current(entry)) throw new Error('The symlink change is no longer in the workspace.');
-      if (entry.verify && !await entry.verify()) throw new Error('The symlink change is no longer in the workspace.');
-      if (!await this.current(entry)) throw new Error('The symlink change is no longer in the workspace.');
+      if (!await this.current(entry)) throw new Error(t('change.symlink_gone'));
+      if (entry.verify && !await entry.verify()) throw new Error(t('change.symlink_gone'));
+      if (!await this.current(entry)) throw new Error(t('change.symlink_gone'));
       if (!result || typeof result.target !== 'string') throw new Error('Gitpane returned invalid symlink contents.');
       return result.target;
     } finally { this.release(); }
@@ -101,7 +102,7 @@ class LinkDocuments {
     if (this.disposed || entry.closed || !current) return false;
     const watchError = entry.revision?.error?.();
     if (watchError) {
-      const error = new Error(`Gitpane could not read symlink ${entry.path}: ${watchError.message}`);
+      const error = new Error(t('change.symlink_read_failed', { path: entry.path, message: watchError.message }));
       error.code = 'watched_path_error';
       throw error;
     }
@@ -109,7 +110,7 @@ class LinkDocuments {
   }
 
   acquire() {
-    if (this.disposed) return Promise.reject(new Error('The symlink diff is no longer available.'));
+    if (this.disposed) return Promise.reject(new Error(t('change.symlink_diff_unavailable')));
     if (this.activeReads < 2) { this.activeReads++; return Promise.resolve(); }
     return new Promise((resolve, reject) => this.waiters.push({ resolve, reject }));
   }
@@ -136,7 +137,7 @@ class LinkDocuments {
   async probe(repo, relative) {
     await this.acquire();
     try {
-      if (this.disposed) throw new Error('The symlink diff is no longer available.');
+      if (this.disposed) throw new Error(t('change.symlink_diff_unavailable'));
       const result = await this.backend.readWorkingSymlink(repo, relative);
       if (!result || typeof result.target !== 'string') throw new Error('Gitpane returned invalid symlink contents.');
       return result.target;
@@ -148,7 +149,7 @@ class LinkDocuments {
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
       this.refresh().catch(error => {
-        const message = `Gitpane could not refresh a symlink diff: ${error.message}`;
+        const message = t('change.symlink_refresh_failed', { message: error.message });
         if (this.output) this.output.appendLine(message);
         else this.vscode.window?.showErrorMessage(message);
       });
@@ -184,7 +185,7 @@ class LinkDocuments {
           if (bytes + size > MAX_REQUEST_BYTES) {
             if (batch.length) break;
             results.set(candidate[0], { valid: false, code: 'request_too_large',
-              message: 'This submodule pointer snapshot exceeds the supported request size.' });
+              message: t('change.pointer_too_large') });
             start++;
             continue;
           }
@@ -197,7 +198,7 @@ class LinkDocuments {
         for (const [group, entry] of batch) {
           try {
             if (await checkAncestors(entry, before)) eligible.push([group, entry]);
-            else results.set(group, { valid: false, code: 'stale_target', message: 'The parent submodule changed.' });
+            else results.set(group, { valid: false, code: 'stale_target', message: t('submodule.parent_changed') });
           } catch (error) { results.set(group, { valid: false, code: error?.code || 'error', message: error?.message || String(error) }); }
         }
         if (!eligible.length || this.disposed) continue;
@@ -214,7 +215,7 @@ class LinkDocuments {
             if (!response.results[index].valid) { results.set(group, response.results[index]); continue; }
             try {
               results.set(group, await checkAncestors(entry, after) ? response.results[index] :
-                { valid: false, code: 'stale_target', message: 'The parent submodule changed.' });
+                { valid: false, code: 'stale_target', message: t('submodule.parent_changed') });
             } catch (error) { results.set(group, { valid: false, code: error?.code || 'error', message: error?.message || String(error) }); }
           }
         } catch (error) {
@@ -256,7 +257,7 @@ class LinkDocuments {
           const size = Buffer.byteLength(JSON.stringify(candidate[1].item)) + (batch.length ? 1 : 0);
           if (bytes + size > MAX_REQUEST_BYTES) {
             if (batch.length) break;
-            results.set(candidate[0], { error: Object.assign(new Error('Git file metadata request is too large.'), { code: 'request_too_large' }) });
+            results.set(candidate[0], { error: Object.assign(new Error(t('change.metadata_too_large')), { code: 'request_too_large' }) });
             start++;
             continue;
           }
@@ -268,7 +269,7 @@ class LinkDocuments {
         for (const [group, entry] of batch) {
           try {
             if (await ancestors(entry, before)) eligible.push([group, entry]);
-            else results.set(group, { error: new Error('The parent submodule changed.') });
+            else results.set(group, { error: new Error(t('submodule.parent_changed')) });
           } catch (error) { results.set(group, { error }); }
         }
         if (!eligible.length) continue;
@@ -285,7 +286,7 @@ class LinkDocuments {
           for (let index = 0; index < eligible.length; index++) {
             const [group, entry] = eligible[index];
             try {
-              if (!await ancestors(entry, after)) throw new Error('The parent submodule changed.');
+              if (!await ancestors(entry, after)) throw new Error(t('submodule.parent_changed'));
               results.set(group, { fingerprint: entry.convert(response.results[index], response, revisions[index]) });
             } catch (error) { results.set(group, { error }); }
           }
@@ -319,7 +320,7 @@ class LinkDocuments {
             else {
               const result = liveResults.get(entry.group);
               if (result?.error) throw result.error;
-              if (!result) throw new Error('Gitpane could not validate the open diff.');
+              if (!result) throw new Error(t('change.validate_failed'));
               target = result.fingerprint;
               current = !entry.guardSync || entry.guardSync();
             }
@@ -351,14 +352,14 @@ class LinkDocuments {
             const key = JSON.stringify([entry.liveBatch.repo, failure.code, failure.message]);
             if (!shown.has(key)) {
               shown.add(key);
-              const message = `Gitpane could not refresh a diff: ${failure.message}`;
+              const message = t('change.refresh_diff_failed', { message: failure.message });
               if (this.output) this.output.appendLine(message);
               this.vscode.window?.showErrorMessage(message);
             }
           }
           if (entry.batch && failure) {
             const key = JSON.stringify([entry.batch.repo, failure.code, failure.message]);
-            if (!shown.has(key)) { shown.add(key); this.vscode.window?.showErrorMessage(`Gitpane could not validate a submodule diff: ${failure.message}`); }
+            if (!shown.has(key)) { shown.add(key); this.vscode.window?.showErrorMessage(t('change.validate_submodule_failed', { message: failure.message })); }
           }
           if (entry.readBinary && (entry.liveBatch || entry.liveWorking) && (entry.activeLiveReads || entry.pendingLiveDispatch)) entry.pendingLiveChange = true;
           else if (entry.readBinary) this.fileEmitter.fire([{ type: this.vscode.FileChangeType.Changed, uri: entry.uri }]);
@@ -372,12 +373,12 @@ class LinkDocuments {
   }
 
   async create(fileUri, repo, relative, guard, verify, revision) {
-    if (this.disposed || this.documents.size >= 256) throw new Error('Too many symlink diffs are open.');
+    if (this.disposed || this.documents.size >= 256) throw new Error(t('change.symlink_limit'));
     const entry = { repo, path: relative, guard, verify, revision, closed: false };
     revision?.suspend?.();
     const initialContent = await this.read(entry);
-    if (this.disposed) throw new Error('The symlink diff is no longer available.');
-    if (this.documents.size >= 256) throw new Error('Too many symlink diffs are open.');
+    if (this.disposed) throw new Error(t('change.symlink_diff_unavailable'));
+    if (this.documents.size >= 256) throw new Error(t('change.symlink_limit'));
     entry.uri = fileUri.with({ scheme: 'gitpane-link', path: `/${randomUUID()}`, query: '', fragment: '' });
     const key = entry.uri.toString();
     entry.timer = setTimeout(() => this.remove(key), 60000);
@@ -389,13 +390,13 @@ class LinkDocuments {
   }
 
   async createStatic(fileUri, content, guard, guardSync, group) {
-    if (this.disposed || this.documents.size >= 256) throw new Error('Too many Gitpane diffs are open.');
+    if (this.disposed || this.documents.size >= 256) throw new Error(t('change.diff_limit'));
     if (typeof content !== 'string' || !/^Subproject commit [a-f0-9]{40,64}\n$/.test(content)) {
       throw new Error('Invalid submodule pointer contents.');
     }
     const entry = { content, guard, guardSync, group, closed: false };
     await this.read(entry);
-    if (this.disposed || this.documents.size >= 256) throw new Error('The Gitpane diff is no longer available.');
+    if (this.disposed || this.documents.size >= 256) throw new Error(t('change.diff_unavailable'));
     entry.uri = fileUri.with({ scheme: 'gitpane-link', path: `/${randomUUID()}`, query: '', fragment: '' });
     const key = entry.uri.toString();
     entry.timer = setTimeout(() => this.remove(key), 60000);
@@ -405,10 +406,10 @@ class LinkDocuments {
   }
 
   async createVerified(fileUri, readContent, guard, guardSync, group, batch) {
-    if (this.disposed || this.documents.size >= 256) throw new Error('Too many Gitpane diffs are open.');
+    if (this.disposed || this.documents.size >= 256) throw new Error(t('change.diff_limit'));
     const entry = { readContent, guard, guardSync, group, batch, closed: false };
     await this.read(entry);
-    if (this.disposed || this.documents.size >= 256) throw new Error('The Gitpane diff is no longer available.');
+    if (this.disposed || this.documents.size >= 256) throw new Error(t('change.diff_unavailable'));
     entry.uri = fileUri.with({ scheme: 'gitpane-link', path: `/${randomUUID()}`, query: '', fragment: '' });
     const key = entry.uri.toString();
     entry.timer = setTimeout(() => this.remove(key), 60000);
@@ -418,20 +419,20 @@ class LinkDocuments {
   }
 
   async binaryMetadata(entry) {
-    if (!await this.current(entry)) throw new Error('The Gitpane diff is no longer available.');
+    if (!await this.current(entry)) throw new Error(t('change.diff_unavailable'));
     const metadata = await entry.readMetadata(entry.abort?.signal);
     if (!metadata || !Number.isSafeInteger(metadata.size) || metadata.size < 0) {
       throw new Error('Gitpane returned invalid historical file metadata.');
     }
-    if (!await this.current(entry)) throw new Error('The Gitpane diff is no longer available.');
+    if (!await this.current(entry)) throw new Error(t('change.diff_unavailable'));
     return metadata;
   }
 
   async createBinary(fileUri, readMetadata, readBinary, guard, guardSync, group, refreshGuard) {
-    if (this.disposed || this.documents.size >= 256) throw new Error('Too many Gitpane diffs are open.');
+    if (this.disposed || this.documents.size >= 256) throw new Error(t('change.diff_limit'));
     const entry = { readMetadata, readBinary, guard, guardSync, group, refreshGuard, closed: false, textOpen: false, tabOpen: false };
     await this.binaryMetadata(entry);
-    if (this.disposed || this.documents.size >= 256) throw new Error('The Gitpane diff is no longer available.');
+    if (this.disposed || this.documents.size >= 256) throw new Error(t('change.diff_unavailable'));
     entry.uri = fileUri.with({ scheme: 'gitpane-blob', query: randomUUID(), fragment: '' });
     const key = entry.uri.toString();
     entry.fingerprint = 'static';
@@ -441,11 +442,11 @@ class LinkDocuments {
   }
 
   async createLiveBinary(fileUri, readMetadata, readBinary, guard, group, batch, restoreUri) {
-    if (this.disposed || this.documents.size >= 256) throw new Error('Too many Gitpane diffs are open.');
+    if (this.disposed || this.documents.size >= 256) throw new Error(t('change.diff_limit'));
     const entry = { readMetadata, readBinary, guard, guardSync: guard, group, liveBatch: batch, abort: new AbortController(),
       closed: false, textOpen: false, tabOpen: false, mtime: Date.now(), restored: !!restoreUri };
     const metadata = await this.binaryMetadata(entry);
-    if (this.disposed || this.documents.size >= 256) throw new Error('The Gitpane diff is no longer available.');
+    if (this.disposed || this.documents.size >= 256) throw new Error(t('change.diff_unavailable'));
     entry.uri = restoreUri || fileUri.with({ scheme: 'gitpane-blob', query: randomUUID(), fragment: '' });
     entry.fingerprint = metadata.eventFingerprint;
     entry.liveVersion = metadata.eventFingerprint;
@@ -458,7 +459,7 @@ class LinkDocuments {
   async createLiveWorking(fileUri, readMetadata, readBinary, guard, group) {
     const uri = await this.createLiveBinary(fileUri, readMetadata, readBinary, guard, group);
     const entry = this.documents.get(uri.toString());
-    if (!entry) throw new Error('The Gitpane diff is no longer available.');
+    if (!entry) throw new Error(t('change.diff_unavailable'));
     entry.liveWorking = true;
     return uri;
   }
@@ -475,7 +476,7 @@ class LinkDocuments {
     const entry = this.documents.get(uri.toString());
     if (!entry?.readBinary || entry.closed) {
       this.offerRecovery(uri);
-      throw new Error('The Gitpane diff is no longer available. Reopen it from Gitpane Changes.');
+      throw new Error(t('change.diff_reopen'));
     }
     return entry;
   }
@@ -486,10 +487,11 @@ class LinkDocuments {
     if (this.recoveryShown.size >= 256) this.recoveryShown.delete(this.recoveryShown.values().next().value);
     this.recoveryShown.add(key);
     this.recoveryPending = true;
+    const show = t('change.show_gitpane');
     Promise.resolve(this.vscode.window.showWarningMessage(
-      'Some Gitpane diffs cannot be restored. Reopen them from Gitpane.', 'Show Gitpane'
+      t('change.recovery_warning'), show
     )).then(choice => {
-      if (choice === 'Show Gitpane' && !this.disposed) return this.vscode.commands.executeCommand('gitpane.repositories.focus');
+      if (choice === show && !this.disposed) return this.vscode.commands.executeCommand('gitpane.repositories.focus');
     }).catch(error => { this.recoveryShown.delete(key); this.output?.appendLine(`Could not open Gitpane: ${error.message}`); })
       .finally(() => { this.recoveryPending = false; });
   }
@@ -506,7 +508,7 @@ class LinkDocuments {
     let metadata;
     try { metadata = await this.binaryMetadata(entry); }
     catch (error) { if (entry.restored) this.offerRecovery(uri); throw error; }
-    if (this.binaryEntry(uri) !== entry) throw new Error('The Gitpane diff is no longer available.');
+    if (this.binaryEntry(uri) !== entry) throw new Error(t('change.diff_unavailable'));
     if (entry.liveBatch || entry.liveWorking) this.updateLiveVersion(entry, metadata.eventFingerprint);
     return { type: this.vscode.FileType.File, size: metadata.size, ctime: 0, mtime: entry.mtime || 0 };
   }
@@ -516,19 +518,19 @@ class LinkDocuments {
     const entry = this.binaryEntry(uri);
     try {
       if (entry.refreshGuard || entry.liveBatch || entry.liveWorking) {
-        if (!await this.current(entry)) throw new Error('The Gitpane diff is no longer available.');
+        if (!await this.current(entry)) throw new Error(t('change.diff_unavailable'));
       } else await this.binaryMetadata(entry);
     } catch (error) { if (entry.restored) this.offerRecovery(uri); throw error; }
     await this.acquireBinary();
     let counted = false;
     try {
-      if (this.binaryEntry(uri) !== entry) throw new Error('The Gitpane diff is no longer available.');
+      if (this.binaryEntry(uri) !== entry) throw new Error(t('change.diff_unavailable'));
       if (entry.liveBatch || entry.liveWorking) { entry.activeLiveReads = (entry.activeLiveReads || 0) + 1; counted = true; }
       const before = entry.liveBatch || entry.liveWorking ? undefined : await this.binaryMetadata(entry);
       const bytes = await entry.readBinary(before, entry.abort?.signal);
       if (!(bytes instanceof Uint8Array)) throw new Error('VS Code returned invalid historical file contents.');
       if (!entry.liveBatch && !entry.liveWorking) await this.binaryMetadata(entry);
-      if (this.binaryEntry(uri) !== entry) throw new Error('The Gitpane diff is no longer available.');
+      if (this.binaryEntry(uri) !== entry) throw new Error(t('change.diff_unavailable'));
       return bytes;
     } catch (error) {
       if (entry.restored) this.offerRecovery(uri);
@@ -553,7 +555,7 @@ class LinkDocuments {
   }
 
   acquireBinary() {
-    if (this.disposed) return Promise.reject(new Error('The Gitpane diff is no longer available.'));
+    if (this.disposed) return Promise.reject(new Error(t('change.diff_unavailable')));
     if (this.activeBinaryReads < 2) { this.activeBinaryReads++; return Promise.resolve(); }
     return new Promise((resolve, reject) => this.binaryWaiters.push({ resolve, reject }));
   }
@@ -630,10 +632,10 @@ class LinkDocuments {
     const entry = this.documents.get(uri.toString());
     if (!entry) {
       this.offerRecovery(uri);
-      throw new Error('The Gitpane diff is no longer available. Reopen it from Gitpane Changes.');
+      throw new Error(t('change.diff_reopen'));
     }
     const content = await this.read(entry);
-    if (this.documents.get(uri.toString()) !== entry) throw new Error('The symlink diff is no longer available.');
+    if (this.documents.get(uri.toString()) !== entry) throw new Error(t('change.symlink_diff_unavailable'));
     return content;
   }
 
@@ -668,8 +670,8 @@ class LinkDocuments {
     this.restoration?.dispose();
     this.finishInitialization();
     if (this.refreshTimer !== undefined) clearTimeout(this.refreshTimer);
-    for (const waiter of this.waiters.splice(0)) waiter.reject(new Error('The symlink diff is no longer available.'));
-    for (const waiter of this.binaryWaiters.splice(0)) waiter.reject(new Error('The Gitpane diff is no longer available.'));
+    for (const waiter of this.waiters.splice(0)) waiter.reject(new Error(t('change.symlink_diff_unavailable')));
+    for (const waiter of this.binaryWaiters.splice(0)) waiter.reject(new Error(t('change.diff_unavailable')));
     for (const subscription of this.subscriptions) subscription.dispose();
     for (const key of this.documents.keys()) this.remove(key);
     this.emitter.dispose();

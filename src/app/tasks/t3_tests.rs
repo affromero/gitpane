@@ -8,7 +8,6 @@ use crate::action::Action;
 use crate::app::FocusPanel;
 use crate::config::Config;
 use crate::repo_id::RepoId;
-use crate::session::backends::AgentState;
 use crate::session::t3::{Cache, Placement, T3Error, T3Thread, ThreadStatus};
 
 struct Setup {
@@ -48,16 +47,13 @@ fn setup() -> Setup {
     }
 }
 
-fn thread(id: &str, state: Option<AgentState>, placement: Placement) -> T3Thread {
+fn thread(id: &str, status: ThreadStatus, placement: Placement) -> T3Thread {
     T3Thread {
         id: id.into(),
         title: Some(format!("name of {id}")),
         project_id: "project-one".into(),
         app: "T3 Code \u{00b7} codex".into(),
-        status: ThreadStatus {
-            state,
-            label: "reported label",
-        },
+        status,
         placement,
     }
 }
@@ -87,15 +83,10 @@ fn listed(app: &mut App, repo: &Path, threads: Vec<T3Thread>) {
 /// The Activity & Tasks panel as drawn on screen.
 fn panel_text(app: &mut App) -> String {
     use crate::components::Component;
-    use ratatui::{Terminal, backend::TestBackend};
     app.refresh_live_activity(false);
-    let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
-    let panel = &mut app.tasks.panel;
-    terminal
-        .draw(|frame| panel.draw(frame, frame.area()).unwrap())
-        .unwrap();
-    let cells = &terminal.backend().buffer().content;
-    cells.iter().map(|cell| cell.symbol()).collect()
+    crate::components::test_screen(100, 12, |frame| {
+        app.tasks.panel.draw(frame, frame.area()).unwrap();
+    })
 }
 
 const EMPTY: &str = "No live sessions";
@@ -118,11 +109,11 @@ async fn threads_show_on_their_own_checkout_only() {
         &mut s.app,
         &s.repo,
         Ok(vec![
-            thread("w", Some(AgentState::Working), at(&s.worktree)),
-            thread("i", Some(AgentState::Idle), at(&s.repo)),
-            thread("u", None, at(&s.repo)),
-            thread("f", Some(AgentState::Working), at(&foreign)),
-            thread("other", Some(AgentState::Blocked), at(&other)),
+            thread("w", ThreadStatus::Running, at(&s.worktree)),
+            thread("i", ThreadStatus::Idle, at(&s.repo)),
+            thread("u", ThreadStatus::Unknown, at(&s.repo)),
+            thread("f", ThreadStatus::Running, at(&foreign)),
+            thread("other", ThreadStatus::WaitingForInput, at(&other)),
         ]),
     );
     let shown: Vec<_> = cards(&s.app)
@@ -153,9 +144,9 @@ async fn unplaced_threads_and_failures_are_reported_as_unknown() {
         &mut s.app,
         &s.repo,
         Ok(vec![
-            thread("a", Some(AgentState::Working), Placement::ProjectFolder),
-            thread("b", Some(AgentState::Idle), Placement::ProjectFolder),
-            thread("c", Some(AgentState::Idle), Placement::Unresolved),
+            thread("a", ThreadStatus::Running, Placement::ProjectFolder),
+            thread("b", ThreadStatus::Idle, Placement::ProjectFolder),
+            thread("c", ThreadStatus::Idle, Placement::Unresolved),
         ]),
     );
     let shown = cards(&s.app);
@@ -179,9 +170,41 @@ async fn unplaced_threads_and_failures_are_reported_as_unknown() {
 }
 
 #[tokio::test]
+async fn language_switch_relabels_cached_threads_without_changing_titles_or_paths() {
+    use crate::components::Component;
+    let mut s = setup();
+    s.app.config.write_target_override = Some(s.repo.join("config.toml"));
+    let answer = vec![thread(
+        "demo",
+        ThreadStatus::WaitingForInput,
+        at(&s.worktree),
+    )];
+    refresh(&mut s.app, &s.repo, Ok(answer));
+    assert!(panel_text(&mut s.app).contains("waiting for your input"));
+
+    s.app.commit_language("zh-TW").unwrap();
+    let translated = crate::components::test_screen(100, 12, |frame| {
+        s.app.tasks.panel.draw(frame, frame.area()).unwrap();
+    });
+    for phrase in [
+        "活動（1 項",
+        "[受阻]",
+        "feature",
+        "對話串：name of demo",
+        "等待你輸入",
+    ] {
+        assert!(translated.contains(phrase), "{translated}");
+    }
+    assert!(!translated.contains("waiting for your input"));
+
+    s.app.commit_language("en").unwrap();
+    assert_eq!(cards(&s.app)[0].2, "waiting for your input");
+}
+
+#[tokio::test]
 async fn a_late_answer_for_another_repository_is_dropped() {
     let mut s = setup();
-    let answer = vec![thread("w", Some(AgentState::Working), at(&s.repo))];
+    let answer = vec![thread("w", ThreadStatus::Running, at(&s.repo))];
     refresh(&mut s.app, &s.repo, Ok(answer.clone()));
     assert_eq!(cards(&s.app).len(), 1);
 
@@ -225,7 +248,7 @@ async fn returning_after_a_dropped_answer_asks_again() {
 #[tokio::test]
 async fn row_markers_survive_a_rebuilt_list_and_respect_the_settings() {
     let mut s = setup();
-    let answer = vec![thread("w", Some(AgentState::Working), at(&s.repo))];
+    let answer = vec![thread("w", ThreadStatus::Running, at(&s.repo))];
     refresh(&mut s.app, &s.repo, Ok(answer));
     s.app.repo_list.set_t3_panes(Vec::new());
     s.app.apply_t3_markers();
@@ -240,7 +263,7 @@ async fn row_markers_survive_a_rebuilt_list_and_respect_the_settings() {
 #[tokio::test]
 async fn g_on_a_t3_card_explains_instead_of_jumping() {
     let mut s = setup();
-    let answer = vec![thread("w", Some(AgentState::Working), at(&s.repo))];
+    let answer = vec![thread("w", ThreadStatus::Running, at(&s.repo))];
     refresh(&mut s.app, &s.repo, Ok(answer));
     s.app.focus = FocusPanel::Tasks;
     while s.app.action_rx.try_recv().is_ok() {}
@@ -342,14 +365,14 @@ async fn the_empty_message_waits_for_a_finished_empty_answer() {
 #[tokio::test]
 async fn listed_threads_show_before_their_location_without_marking_a_row() {
     let mut s = setup();
-    let pending = |id: &str, state| thread(id, Some(state), Placement::Pending);
+    let pending = |id: &str, status| thread(id, status, Placement::Pending);
     listed(
         &mut s.app,
         &s.repo,
         vec![
-            thread("known", Some(AgentState::Idle), at(&s.worktree)),
-            pending("a", AgentState::Working),
-            pending("b", AgentState::Idle),
+            thread("known", ThreadStatus::Idle, at(&s.worktree)),
+            pending("a", ThreadStatus::Running),
+            pending("b", ThreadStatus::Idle),
         ],
     );
     let shown = cards(&s.app);
@@ -364,7 +387,7 @@ async fn listed_threads_show_before_their_location_without_marking_a_row() {
 
     // Both turn out to run in another repository of the same project.
     let foreign = s.repo.join("vendor/nested");
-    let elsewhere = thread("a", Some(AgentState::Working), at(&foreign));
+    let elsewhere = thread("a", ThreadStatus::Running, at(&foreign));
     refresh(&mut s.app, &s.repo, Ok(vec![elsewhere]));
     assert!(cards(&s.app).is_empty());
     assert!(panel_text(&mut s.app).contains(EMPTY));
@@ -373,11 +396,11 @@ async fn listed_threads_show_before_their_location_without_marking_a_row() {
 #[tokio::test]
 async fn a_later_refresh_keeps_the_complete_answer_on_screen() {
     let mut s = setup();
-    let answer = vec![thread("w", Some(AgentState::Working), at(&s.repo))];
+    let answer = vec![thread("w", ThreadStatus::Running, at(&s.repo))];
     refresh(&mut s.app, &s.repo, Ok(answer));
     let before = cards(&s.app);
     s.app.poll_t3(true);
-    let pending = vec![thread("w", Some(AgentState::Idle), Placement::Pending)];
+    let pending = vec![thread("w", ThreadStatus::Idle, Placement::Pending)];
     listed(&mut s.app, &s.repo, pending);
     assert_eq!(cards(&s.app), before);
     assert!(s.app.tasks.t3.in_flight(), "the refresh is still running");
@@ -386,7 +409,7 @@ async fn a_later_refresh_keeps_the_complete_answer_on_screen() {
 #[tokio::test]
 async fn a_late_answer_for_another_repository_keeps_the_selected_one() {
     let mut s = setup();
-    let answer = vec![thread("w", Some(AgentState::Working), at(&s.repo))];
+    let answer = vec![thread("w", ThreadStatus::Running, at(&s.repo))];
     refresh(&mut s.app, &s.repo, Ok(answer));
     let before = cards(&s.app);
 
@@ -407,7 +430,7 @@ async fn a_late_answer_for_another_repository_keeps_the_selected_one() {
 async fn threads_wait_for_the_worktree_list_instead_of_disappearing() {
     let mut s = setup();
     let status = s.app.repo_list.repos[0].status.take().unwrap();
-    let answer = vec![thread("w", Some(AgentState::Working), at(&s.worktree))];
+    let answer = vec![thread("w", ThreadStatus::Running, at(&s.worktree))];
     refresh(&mut s.app, &s.repo, Ok(answer));
     assert_eq!(cards(&s.app)[0].0, "loading");
     assert_eq!(s.app.repo_list.t3_marker_count(), 0);
@@ -437,7 +460,7 @@ async fn threads_wait_for_the_worktree_list_instead_of_disappearing() {
 fn titled(id: &str, title: Option<&str>, placement: Placement) -> T3Thread {
     T3Thread {
         title: title.map(str::to_owned),
-        ..thread(id, Some(AgentState::Idle), placement)
+        ..thread(id, ThreadStatus::Idle, placement)
     }
 }
 
@@ -454,7 +477,7 @@ async fn threads_in_one_worktree_keep_their_own_name_and_state() {
         &mut s.app,
         &s.repo,
         Ok(vec![
-            thread("11111111-aaaa", Some(AgentState::Working), place.clone()),
+            thread("11111111-aaaa", ThreadStatus::Running, place.clone()),
             titled(
                 "thread:project:demo:22222222-bbbb",
                 Some("Same"),

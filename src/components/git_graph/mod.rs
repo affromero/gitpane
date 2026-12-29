@@ -10,6 +10,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::action::Action;
 use crate::components::scroll_pane::{self, ScrollLayout};
 use crate::git::graph::{BranchSegment, GraphBuilder, GraphFilters, GraphOptions, GraphRow};
+use crate::i18n::t;
 use crate::theme::Theme;
 
 mod cache;
@@ -392,7 +393,7 @@ impl GitGraph {
                 Err(e) => {
                     let _ = tx.send(Action::GraphError {
                         generation: load_gen,
-                        message: format!("Failed to load graph: {}", e),
+                        message: t!("graph.load_failed", error = e),
                     });
                     guard.complete();
                 }
@@ -621,7 +622,7 @@ impl GitGraph {
             // Drop the coalesced reload; replaying it would just panic again.
             // A fresh repo (re)selection resets the counter and lets it retry.
             self.needs_reload = false;
-            self.error = Some("Graph build failed repeatedly".to_string());
+            self.error = Some(t!("graph.build_failed").to_string());
             return;
         }
 

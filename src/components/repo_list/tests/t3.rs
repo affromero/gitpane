@@ -3,19 +3,16 @@
 use ratatui::{Terminal, backend::TestBackend};
 
 use super::*;
-use crate::session::backends::{AgentState, LivePane};
+use crate::session::backends::LivePane;
 use crate::session::t3::{Placement, T3Pane, T3Thread, ThreadStatus};
 
-fn thread_at(root: &str, state: AgentState) -> T3Pane {
+fn thread_at(root: &str) -> T3Pane {
     T3Thread {
         title: None,
         project_id: "p".into(),
         id: "thread-1".into(),
         app: "T3 Code".into(),
-        status: ThreadStatus {
-            state: Some(state),
-            label: "running",
-        },
+        status: ThreadStatus::Running,
         placement: Placement::Checkout {
             root: PathBuf::from(root),
             reported: PathBuf::from(root),
@@ -52,10 +49,7 @@ fn t3_thread_marks_only_its_own_checkout() {
     status.worktree_info.push(worktree);
     list.update_status(0, status);
 
-    list.set_t3_panes(vec![thread_at(
-        "/outer-repo/.worktrees/nested-wt",
-        AgentState::Working,
-    )]);
+    list.set_t3_panes(vec![thread_at("/outer-repo/.worktrees/nested-wt")]);
     let hint = hint_for(&mut list, "nested-wt", "\u{25d0}").expect("worktree is marked");
     assert!(hint.contains("working"), "{hint}");
     assert_eq!(hint_for(&mut list, "outer-repo", "\u{25d0}"), None);
@@ -82,7 +76,7 @@ fn t3_thread_marks_only_its_own_checkout() {
 #[test]
 fn attach_hint_needs_a_multiplexer_pane() {
     let mut list = make_list(&["/solo-repo"]);
-    list.set_t3_panes(vec![thread_at("/solo-repo", AgentState::Working)]);
+    list.set_t3_panes(vec![thread_at("/solo-repo")]);
     let hint = hint_for(&mut list, "solo-repo", "\u{25d0}").expect("repo is marked");
     assert!(!hint.contains("G to attach"), "{hint}");
 
@@ -95,6 +89,7 @@ fn attach_hint_needs_a_multiplexer_pane() {
     }]);
     let hint = hint_for(&mut list, "solo-repo", "\u{25d0}").expect("repo is marked");
     assert!(hint.contains("G attaches the terminal pane"), "{hint}");
+    assert!(hint.contains("Open T3 Code"), "{hint}");
 
     list.set_t3_panes(Vec::new());
     let hint = hint_for(&mut list, "solo-repo", "\u{25c9}").expect("repo is marked");

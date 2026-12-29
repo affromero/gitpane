@@ -1,6 +1,10 @@
 'use strict';
 
 const vscode = require('vscode');
+const { language, t, viewMessagesTag } = require('../i18n');
+
+// For translated messages used as HTML text or a quoted attribute value.
+const escapeHtml = value => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 function getHtml(webview, extensionUri, mode = 'repositories') {
   const resource = name => webview.asWebviewUri(
@@ -9,8 +13,9 @@ function getHtml(webview, extensionUri, mode = 'repositories') {
   const stylesheet = resource('styles.css');
   const script = resource('view.js');
   const theme = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'src', 'theme-webview.js'));
+  const i18n = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'src', 'i18n', 'runtime.js'));
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="${language()}">
 <head>
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src ${webview.cspSource};">
@@ -21,16 +26,18 @@ function getHtml(webview, extensionUri, mode = 'repositories') {
 <body data-view="${mode === 'changes' ? 'changes' : 'repositories'}">
   <div id="messages" aria-live="polite"></div>
   <div class="search-toolbar">
-    <button id="start-search" type="button" aria-label="Search changed files" title="Search changed files">⌕</button>
+    <button id="start-search" type="button" aria-label="${escapeHtml(t('view.search.changed_files'))}" title="${escapeHtml(t('view.search.changed_files'))}">⌕</button>
     <div id="search-box" hidden>
-      <label class="search-label" for="file-search">Search changed files</label>
-      <input id="file-search" type="search" placeholder="Search changed files" autocomplete="off" spellcheck="false">
-      <button id="search-prev" type="button" aria-label="Previous file match" title="Previous file match" disabled>↑</button>
-      <button id="search-next" type="button" aria-label="Next file match" title="Next file match" disabled>↓</button>
+      <label class="search-label" for="file-search">${escapeHtml(t('view.search.changed_files'))}</label>
+      <input id="file-search" type="search" placeholder="${escapeHtml(t('view.search.changed_files'))}" autocomplete="off" spellcheck="false">
+      <button id="search-prev" type="button" aria-label="${escapeHtml(t('view.search.previous_file'))}" title="${escapeHtml(t('view.search.previous_file'))}" disabled>↑</button>
+      <button id="search-next" type="button" aria-label="${escapeHtml(t('view.search.next_file'))}" title="${escapeHtml(t('view.search.next_file'))}" disabled>↓</button>
       <div id="search-status" role="status" aria-live="polite"></div>
     </div>
   </div>
-  <div id="repositories" role="tree" aria-label="Gitpane ${mode === 'changes' ? 'changes' : 'repositories'}"></div>
+  <div id="repositories" role="tree" aria-label="${mode === 'changes' ? escapeHtml(t('view.tree.changes_label')) : escapeHtml(t('view.tree.repositories_label'))}"></div>
+  ${viewMessagesTag()}
+  <script src="${i18n}"></script>
   <script src="${theme}"></script>
   <script src="${resource('file-menu.js')}"></script>
   <script src="${resource('stash-files.js')}"></script>
@@ -43,4 +50,4 @@ function getHtml(webview, extensionUri, mode = 'repositories') {
 </html>`;
 }
 
-module.exports = { getHtml };
+module.exports = { escapeHtml, getHtml };

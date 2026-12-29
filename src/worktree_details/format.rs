@@ -8,6 +8,7 @@ use super::board::{Finished, Pending};
 use super::created::Created;
 use super::usage::{ALLOCATED_BLOCKS, Issues, Measurement, Unavailable, Usage};
 use crate::git::graph_render::format_relative_time_at;
+use crate::i18n::t;
 
 /// `worktree.time_zone` value that follows the system.
 pub(crate) const LOCAL_ZONE: &str = "local";
@@ -39,14 +40,14 @@ impl TimeStyle {
     /// A broken setting is named instead of being silently replaced.
     fn write(&self, secs: i64, format: &str, key: &str) -> String {
         let Some(zone) = &self.zone else {
-            return "(bad worktree.time_zone)".to_owned();
+            return t!("worktree.bad_setting", setting = "worktree.time_zone");
         };
         jiff::Timestamp::from_second(secs)
             .ok()
             .and_then(|time| {
                 jiff::fmt::strtime::format(format, &time.to_zoned_datetime(zone.clone())).ok()
             })
-            .unwrap_or_else(|| format!("(bad {key})"))
+            .unwrap_or_else(|| t!("worktree.bad_setting", setting = key))
     }
 
     fn long(&self, secs: i64) -> String {
@@ -85,19 +86,23 @@ pub(crate) fn created_labels(created: Created, style: &TimeStyle) -> Vec<String>
     let (mark, time) = match created {
         Created::Recorded(time) => ("", time),
         Created::Estimated(time) => ("≈", time),
-        Created::Uncertain { .. } => return vec!["created uncertain".to_owned()],
-        Created::Unknown => return vec!["created unknown".to_owned()],
+        Created::Uncertain { .. } => return vec![t!("worktree.created_uncertain").to_owned()],
+        Created::Unknown => return vec![t!("worktree.created_unknown").to_owned()],
     };
     let long = style.long(time);
     vec![
-        format!("created {mark}{long}"),
+        t!("worktree.created_label", mark = mark, time = long),
         format!("{mark}{long}"),
         format!("{mark}{}", style.short(time)),
     ]
 }
 
 fn size_noun() -> &'static str {
-    if ALLOCATED_BLOCKS { "disk" } else { "files" }
+    if ALLOCATED_BLOCKS {
+        t!("worktree.disk")
+    } else {
+        t!("worktree.files")
+    }
 }
 
 fn total(usage: &Usage) -> u64 {
@@ -108,15 +113,15 @@ fn total(usage: &Usage) -> u64 {
 pub(crate) fn size_labels(pending: Option<Pending>, last: Option<&Finished>) -> Vec<String> {
     let noun = size_noun();
     let text = match (pending, last.map(|finished| &finished.result)) {
-        (Some(Pending::Queued), _) => "waiting…".to_owned(),
-        (Some(Pending::Running(_)), _) => "measuring…".to_owned(),
-        (Some(Pending::Stalled(_)), _) => "not responding".to_owned(),
+        (Some(Pending::Queued), _) => t!("worktree.waiting").to_owned(),
+        (Some(Pending::Running(_)), _) => t!("worktree.measuring").to_owned(),
+        (Some(Pending::Stalled(_)), _) => t!("worktree.stalled").to_owned(),
         (None, Some(Measurement::Measured(usage))) if usage.issues.any() => {
-            format!("{} partial", bytes(total(usage)))
+            t!("worktree.incomplete", size = bytes(total(usage)))
         }
         (None, Some(Measurement::Measured(usage))) => bytes(total(usage)),
-        (None, Some(Measurement::Unavailable(_))) => "unavailable".to_owned(),
-        (None, Some(Measurement::Cancelled) | None) => "not measured".to_owned(),
+        (None, Some(Measurement::Unavailable(_))) => t!("worktree.unavailable").to_owned(),
+        (None, Some(Measurement::Cancelled) | None) => t!("worktree.unmeasured").to_owned(),
     };
     vec![format!("{noun} {text}")]
 }
@@ -142,15 +147,15 @@ pub(crate) fn fit_lines(segments: &[Vec<String>], width: usize) -> Vec<String> {
 
 fn issue_text(issues: &Issues) -> String {
     let counted = [
-        (issues.unreadable, "unreadable"),
-        (issues.vanished, "vanished"),
-        (issues.changed, "changed during scan"),
-        (issues.path_too_long, "path too long"),
-        (issues.other, "other errors"),
+        (issues.unreadable, t!("worktree.unreadable")),
+        (issues.vanished, t!("worktree.vanished")),
+        (issues.changed, t!("worktree.changed")),
+        (issues.path_too_long, t!("worktree.long_path")),
+        (issues.other, t!("worktree.other_errors")),
     ];
     let limits = [
-        (issues.time_limit, "time limit reached"),
-        (issues.entry_limit, "entry limit reached"),
+        (issues.time_limit, t!("worktree.time_limit")),
+        (issues.entry_limit, t!("worktree.entry_limit")),
     ];
     counted
         .iter()
@@ -163,16 +168,16 @@ fn issue_text(issues: &Issues) -> String {
                 .map(|(_, what)| (*what).to_owned()),
         )
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(t!("graph.summary_separator"))
 }
 
 fn unavailable_text(reason: Unavailable) -> &'static str {
     match reason {
-        Unavailable::Missing => "the directory is missing",
-        Unavailable::Unreadable => "the directory cannot be read",
-        Unavailable::NotADirectory => "the path is not a directory",
-        Unavailable::Changed => "the directory was replaced during the scan",
-        Unavailable::Failed => "the scan failed",
+        Unavailable::Missing => t!("worktree.missing_dir"),
+        Unavailable::Unreadable => t!("worktree.unreadable_dir"),
+        Unavailable::NotADirectory => t!("worktree.not_dir"),
+        Unavailable::Changed => t!("worktree.replaced_dir"),
+        Unavailable::Failed => t!("worktree.failed"),
     }
 }
 
@@ -184,24 +189,24 @@ pub(crate) fn created_detail(
 ) -> Vec<String> {
     let mut lines = match created {
         Created::Recorded(time) => vec![
-            format!("Created: {}", style.exact(time)),
-            "  Git's record of adding the worktree".to_owned(),
+            t!("worktree.recorded_time", time = style.exact(time)),
+            t!("worktree.record_source").to_owned(),
         ],
         Created::Estimated(time) => vec![
-            format!("Created: ≈ {}", style.exact(time)),
-            "  Estimate from Git's worktree files;".to_owned(),
-            "  a copy or restore can make it later".to_owned(),
+            t!("worktree.estimated_time", time = style.exact(time)),
+            t!("worktree.estimate_source").to_owned(),
+            t!("worktree.estimate_caveat").to_owned(),
         ],
         Created::Uncertain { log, file } => vec![
-            "Created: uncertain".to_owned(),
-            format!("  Git log starts {}", style.exact(log)),
-            format!("  Worktree files {}", style.exact(file)),
+            t!("worktree.uncertain_time").to_owned(),
+            t!("worktree.log_time", time = style.exact(log)),
+            t!("worktree.file_time", time = style.exact(file)),
         ],
-        Created::Unknown => vec!["Created: unknown".to_owned()],
+        Created::Unknown => vec![t!("worktree.unknown_time").to_owned()],
     };
     lines.push(match folder {
-        Some(time) => format!("Folder created: {}", style.exact(time)),
-        None => "Folder created: unknown".to_owned(),
+        Some(time) => t!("worktree.folder_time", time = style.exact(time)),
+        None => t!("worktree.unknown_folder_time").to_owned(),
     });
     lines
 }
@@ -215,67 +220,72 @@ pub(crate) fn size_detail(
 ) -> Vec<String> {
     let mut lines = Vec::new();
     match pending {
-        Some(Pending::Queued) => lines.push("Disk: waiting to be measured".to_owned()),
-        Some(Pending::Running(_)) => lines.push("Disk: measuring…".to_owned()),
+        Some(Pending::Queued) => lines.push(t!("worktree.disk_queued").to_owned()),
+        Some(Pending::Running(_)) => lines.push(t!("worktree.disk_measuring").to_owned()),
         Some(Pending::Stalled(_)) => {
-            lines.push("Disk: the file system is not responding".to_owned());
+            lines.push(t!("worktree.disk_stalled").to_owned());
         }
-        None if last.is_none() => lines.push("Disk: not measured".to_owned()),
+        None if last.is_none() => lines.push(t!("worktree.disk_unmeasured").to_owned()),
         None => {}
     }
     let Some(finished) = last else {
         return lines;
     };
     let heading = if ALLOCATED_BLOCKS {
-        "Disk usage (estimate)"
+        t!("worktree.allocated")
     } else {
-        "File sizes (not disk usage)"
+        t!("worktree.file_sizes")
     };
     match &finished.result {
         Measurement::Measured(usage) => {
-            lines.push(format!("{heading}: {}", bytes(total(usage))));
-            lines.push("  Files in this worktree, ignored ones too".to_owned());
+            lines.push(t!(
+                "worktree.total",
+                heading = heading,
+                size = bytes(total(usage))
+            ));
+            lines.push(t!("worktree.included").to_owned());
             lines.push(match usage.admin_bytes {
-                Some(admin) => format!("  Plus {} private Git data", bytes(admin)),
-                None => "  Private Git data: unavailable".to_owned(),
+                Some(admin) => t!("worktree.admin", size = bytes(admin)),
+                None => t!("worktree.unknown_admin").to_owned(),
             });
             if usage.linked_elsewhere_bytes > 0 {
                 let what = if usage.issues.any() {
-                    "hard-linked, other names not found"
+                    t!("worktree.link_missing")
                 } else {
-                    "hard-linked from outside"
+                    t!("worktree.link_external")
                 };
-                lines.push(format!(
-                    "  Not in total: {} {what}",
-                    bytes(usage.linked_elsewhere_bytes)
+                lines.push(t!(
+                    "worktree.excluded",
+                    size = bytes(usage.linked_elsewhere_bytes),
+                    reason = what
                 ));
             }
             if usage.issues.any() {
-                lines.push(format!("Partial: {}", issue_text(&usage.issues)));
+                lines.push(t!("worktree.partial", reasons = issue_text(&usage.issues)));
             }
             if usage.other_volume > 0 {
-                lines.push(format!("Skipped: {} on other volumes", usage.other_volume));
+                lines.push(t!("worktree.skipped", count = usage.other_volume));
             }
             for nested in &usage.nested_worktrees {
-                lines.push(format!(
-                    "Warning: contains another checkout, {}",
-                    nested.display()
-                ));
+                lines.push(t!("worktree.nested", path = nested.display()));
             }
             if usage.root_is_link {
-                lines.push("This path is a link; its target was measured".to_owned());
+                lines.push(t!("worktree.root_link").to_owned());
             }
-            lines.push("Not counted: shared Git data, link targets".to_owned());
-            lines.push("Removing the worktree may free much less".to_owned());
+            lines.push(t!("worktree.shared").to_owned());
+            lines.push(t!("worktree.free_space").to_owned());
         }
         Measurement::Unavailable(reason) => {
-            lines.push(format!("Disk: unavailable, {}", unavailable_text(*reason)));
+            lines.push(t!(
+                "worktree.disk_unavailable",
+                reason = unavailable_text(*reason)
+            ));
         }
         Measurement::Cancelled => {}
     }
-    lines.push(format!(
-        "Measured {}",
-        format_relative_time_at(finished.at, now)
+    lines.push(t!(
+        "worktree.measured",
+        when = format_relative_time_at(finished.at, now)
     ));
     lines
 }

@@ -1,6 +1,7 @@
 use super::*;
 
 use crate::git::github;
+use crate::i18n::t;
 use std::sync::atomic::AtomicU64;
 
 /// How long a repo's fetched issue/PR data is considered fresh. Selection
@@ -205,10 +206,7 @@ impl App {
     /// Manual `=` toggle: show or hide the GitHub panel independently of Tasks.
     pub(super) fn toggle_github_panel(&mut self) {
         if !self.config.github.enabled {
-            self.error_message = Some((
-                "GitHub panel disabled ([github] enabled = false)".to_string(),
-                Instant::now(),
-            ));
+            self.error_message = Some((t!("app.github_disabled").to_string(), Instant::now()));
             return;
         }
         if self.wants_github_panel() {
@@ -327,7 +325,7 @@ impl App {
                     let _ = self.tx.send(Action::GitHubFetched {
                         repo_id: self.repo_id.clone(),
                         generation: self.generation,
-                        result: Err("GitHub fetch aborted".to_string()),
+                        result: Err(t!("app.github_aborted").to_string()),
                     });
                 }
             }
@@ -377,7 +375,7 @@ impl App {
             None => self.github_panel.set_loading(&name),
             Some(s) if s.gh_missing => self
                 .github_panel
-                .set_error(&name, "gh CLI not found on PATH".to_string()),
+                .set_error(&name, t!("app.gh_missing").to_string()),
             Some(s) if s.owner_repo.is_none() && s.remote_checked_at.is_some() => {
                 self.github_panel.set_not_github(&name)
             }

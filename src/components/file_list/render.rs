@@ -7,6 +7,8 @@ use ratatui::{
 };
 
 use crate::components::scroll_pane::BarColors;
+use crate::i18n::t;
+use crate::text_width::width;
 
 use super::*;
 
@@ -66,9 +68,11 @@ impl FileList {
         };
 
         let mut title = match self.source.as_ref() {
-            None => " Changes ".to_string(),
-            Some(FileSource::WorkingTree { name, .. }) => format!(" Changes — {name} "),
-            Some(FileSource::Stash(stash)) => format!(" Stash — {} ", stash.title()),
+            None => t!("files.changes_title").to_string(),
+            Some(FileSource::WorkingTree { name, .. }) => {
+                t!("files.changes_repo_title", name = name)
+            }
+            Some(FileSource::Stash(stash)) => t!("files.stash_title", stash = stash.title()),
         };
         if self.searching || self.filter.is_active() {
             title = format!("{title} /{}▏ ", self.filter.query());
@@ -92,8 +96,8 @@ impl FileList {
                 .find(|&n| old[..n] != new[..n])
                 .unwrap_or(common);
             let pair = format!("{} → {}", &old[..length], &new[..length]);
-            let detail = format!(" Recorded commit: {pair} ");
-            let label = if crate::text_width::width(&detail) + 2 <= usize::from(area.width) {
+            let detail = t!("files.recorded_commit", pair = pair);
+            let label = if width(&detail) + 2 <= usize::from(area.width) {
                 detail
             } else {
                 pair
@@ -106,15 +110,15 @@ impl FileList {
         if self.files.is_empty() {
             self.clear_h_scroll();
             let (msg, style) = match &self.content_state {
-                ContentState::Loading => ("Loading stash…".to_string(), t.empty_text),
+                ContentState::Loading => (t!("files.loading_stash").to_string(), t.empty_text),
                 ContentState::Error(error) => (error.clone(), t.status_deleted),
                 ContentState::Ready => match self.source.as_ref() {
-                    None => ("Select a repository".to_string(), t.empty_text),
+                    None => (t!("files.select_repository").to_string(), t.empty_text),
                     Some(FileSource::Stash(_)) => {
-                        ("No saved changes in this stash".to_string(), t.empty_text)
+                        (t!("files.stash_empty").to_string(), t.empty_text)
                     }
                     Some(FileSource::WorkingTree { .. }) => {
-                        ("No changes".to_string(), t.empty_text)
+                        (t!("files.no_changes").to_string(), t.empty_text)
                     }
                 },
             };
@@ -180,13 +184,13 @@ impl FileList {
                 {
                     if stash_file.source == crate::git::stash::StashSource::SavedUntracked {
                         spans.push(Span::styled(
-                            " [saved untracked] ",
+                            t!("files.tag_saved_untracked"),
                             Style::default().fg(t.status_untracked),
                         ));
                     }
                     if stash_file.is_binary {
                         spans.push(Span::styled(
-                            " [binary] ",
+                            t!("files.tag_binary"),
                             Style::default().fg(t.status_modified),
                         ));
                     }
@@ -214,7 +218,7 @@ impl FileList {
         // No-matches note when the filter hides everything (very large lists).
         if has_no_match_footer && visible_range.contains(&self.files.len()) {
             visible_lines.push(Line::from(Span::styled(
-                "  no matching files ",
+                t!("files.no_matching"),
                 Style::default().fg(t.empty_text),
             )));
         }
@@ -350,14 +354,15 @@ impl FileList {
 
         let t = &self.theme.file_list;
         let title = match self.source.as_ref() {
-            Some(FileSource::Stash(stash)) => format!(
-                " Diff — {} · {} (Esc/h to close) ",
-                stash.repo_name, stash.label
+            Some(FileSource::Stash(stash)) => t!(
+                "files.diff_stash_title",
+                repo = stash.repo_name,
+                label = stash.label
             ),
             Some(FileSource::WorkingTree { name, .. }) => {
-                format!(" Diff — {name} (Esc/h to close) ")
+                t!("files.diff_repo_title", name = name)
             }
-            None => " Diff (Esc/h to close) ".to_string(),
+            None => t!("files.diff_title").to_string(),
         };
         let block = Block::default()
             .title(title)
@@ -422,9 +427,9 @@ pub(super) fn submodule_tag_spans(
     let mut inner: Vec<Span<'static>> = Vec::new();
 
     let state_label = match state {
-        Some(SubmoduleState::Modified) => Some("+commit"),
-        Some(SubmoduleState::Uninitialized) => Some("-uninit"),
-        Some(SubmoduleState::Dirty) => Some("~dirty"),
+        Some(SubmoduleState::Modified) => Some(t!("files.sub_new_commit")),
+        Some(SubmoduleState::Uninitialized) => Some(t!("files.sub_uninit")),
+        Some(SubmoduleState::Dirty) => Some(t!("files.sub_dirty")),
         None => None,
     };
 
@@ -448,8 +453,8 @@ pub(super) fn submodule_tag_spans(
         if let Some(h) = head {
             let label = match h {
                 SubmoduleHead::Branch(name) => format!("@{name}"),
-                SubmoduleHead::Unborn => "@(no branch)".to_string(),
-                SubmoduleHead::Detached => "@detached".to_string(),
+                SubmoduleHead::Unborn => t!("files.sub_no_branch").to_string(),
+                SubmoduleHead::Detached => t!("files.sub_detached").to_string(),
             };
             sep(&mut inner, bracket_style);
             inner.push(Span::styled(label, branch_style));
@@ -460,7 +465,7 @@ pub(super) fn submodule_tag_spans(
         // compose additively.
         if warn.pointer_unreachable {
             sep(&mut inner, bracket_style);
-            inner.push(Span::styled("\u{26a0}unreach", unreach_style));
+            inner.push(Span::styled(t!("files.sub_unreachable"), unreach_style));
         } else {
             if warn.unpushed_commits > 0 {
                 sep(&mut inner, bracket_style);
@@ -471,7 +476,7 @@ pub(super) fn submodule_tag_spans(
             }
             if warn.needs_merge_to_default {
                 sep(&mut inner, bracket_style);
-                inner.push(Span::styled("\u{219b}merge", merge_style));
+                inner.push(Span::styled(t!("files.sub_needs_merge"), merge_style));
             }
         }
     }
@@ -479,12 +484,12 @@ pub(super) fn submodule_tag_spans(
     if inner.is_empty() {
         // No state and no warn — fall back to a plain "[submodule]" tag
         // (matches the prior behavior for submodules with no signal).
-        return vec![Span::styled("[submodule] ", bracket_style)];
+        return vec![Span::styled(t!("files.sub_plain_tag"), bracket_style)];
     }
 
     let mut out = Vec::with_capacity(inner.len() + 2);
-    out.push(Span::styled("[sub: ", bracket_style));
+    out.push(Span::styled(t!("files.sub_open"), bracket_style));
     out.extend(inner);
-    out.push(Span::styled("] ", bracket_style));
+    out.push(Span::styled(t!("files.sub_close"), bracket_style));
     out
 }

@@ -7,6 +7,7 @@ const { BridgeError } = require('./bridge-client');
 const { visibleRepository } = require('./model');
 const { isBackendId } = require('./session-backends');
 const { UTF8_DECODER, isAnyCaseOidHex, isSha256Hex } = require('./shared');
+const { t } = require('./i18n');
 
 const MAX_LINE_BYTES = 1024 * 1024;
 const OPERATIONS = new Set(['stage', 'unstage', 'discard', 'delete_untracked']);
@@ -107,7 +108,7 @@ class MutationWorker {
     this.child.on('error', error => this.failTransport(error));
     this.child.on('close', (code, signal) => {
       this.finished = true;
-      if (this.pending) this.failTransport(new Error(`Service exited (code ${code}, signal ${signal}).`));
+      if (this.pending) this.failTransport(new Error(t('mutation.service_exited', { code, signal })));
       this.resolveClosed();
     });
   }
@@ -118,8 +119,9 @@ class MutationWorker {
     this.pending = undefined;
     clearTimeout(pending.timer);
     const code = this.dispatched ? 'outcome_unknown' : 'service_error';
-    const prefix = this.dispatched ? 'Gitpane action outcome is unknown' : 'Gitpane action could not start';
-    pending.reject(new BridgeError(code, `${prefix}: ${error.message}`));
+    const details = { message: error.message };
+    pending.reject(new BridgeError(code, this.dispatched
+      ? t('mutation.transport_unknown', details) : t('mutation.transport_not_started', details)));
   }
 
   receive(chunk) {
@@ -131,7 +133,7 @@ class MutationWorker {
       const segment = data.subarray(start, end);
       this.bytes += segment.length;
       if (this.bytes > MAX_LINE_BYTES) {
-        this.failTransport(new Error('Service response exceeds the size limit.'));
+        this.failTransport(new Error(t('mutation.response_too_large')));
         return;
       }
       this.parts.push(segment);
@@ -176,12 +178,12 @@ class MutationWorker {
   }
 
   call(id, method, params, timeoutMs) {
-    if (this.finished) return Promise.reject(new BridgeError(this.dispatched ? 'outcome_unknown' : 'service_error', 'Gitpane action service is not running.'));
+    if (this.finished) return Promise.reject(new BridgeError(this.dispatched ? 'outcome_unknown' : 'service_error', t('mutation.not_running')));
     const line = `${JSON.stringify({ id, method, params })}\n`;
-    if (Buffer.byteLength(line) > MAX_LINE_BYTES) return Promise.reject(new BridgeError('request_too_large', 'Gitpane request exceeds the size limit.'));
+    if (Buffer.byteLength(line) > MAX_LINE_BYTES) return Promise.reject(new BridgeError('request_too_large', t('mutation.request_too_large')));
     return new Promise((resolve, reject) => {
       const timer = timeoutMs > 0 ? setTimeout(() => {
-        this.failTransport(new Error('Service initialization timed out.'));
+        this.failTransport(new Error(t('mutation.init_timeout')));
         this.cancelBeforeSend();
       }, timeoutMs) : undefined;
       this.pending = { id, method, resolve, reject, timer };
@@ -224,10 +226,10 @@ class MutationManager {
   }
 
   async execute(method, params, options = {}) {
-    if (this.disposed) throw new BridgeError('disposed', 'Gitpane actions are unavailable.');
+    if (this.disposed) throw new BridgeError('disposed', t('mutation.unavailable'));
     const action = normalizeAction(method, params);
     if (typeof options.lockKey !== 'string' || !path.isAbsolute(options.lockKey) || typeof options.validateTarget !== 'function') {
-      throw new BridgeError('invalid_request', 'A trusted Git common directory and current target are required.');
+      throw new BridgeError('invalid_request', t('mutation.target_required'));
     }
     const context = await this.getSnapshot();
     if (!context || !path.isAbsolute(context.executable) || !Array.isArray(context.roots) ||
@@ -236,7 +238,7 @@ class MutationManager {
       context.rootSources.some(source => typeof source !== 'string' || !path.isAbsolute(source)) ||
       !Array.isArray(context.rootIdentities) || context.rootIdentities.length !== context.roots.length ||
       context.rootIdentities.some(identity => !isSha256Hex(identity))) {
-      throw new BridgeError('invalid_workspace', 'Gitpane workspace scope is unavailable.');
+      throw new BridgeError('invalid_workspace', t('mutation.scope_unavailable'));
     }
     const snapshot = { executable: context.executable, roots: [...context.roots], rootSources: [...context.rootSources], rootIdentities: [...context.rootIdentities], generation: context.generation };
     const repo = await this.realpath(action.repo);
@@ -245,16 +247,16 @@ class MutationManager {
       lock = await this.realpath(options.lockKey);
       if (!(await fs.stat(lock)).isDirectory()) throw new Error('Not a directory');
     } catch {
-      throw new BridgeError('invalid_request', 'The Git common directory is unavailable or invalid.');
+      throw new BridgeError('invalid_request', t('mutation.common_dir_invalid'));
     }
     const roots = await Promise.all(snapshot.roots.map(root => this.realpath(root)));
     if (!visibleRepository(repo, roots, value => value)) {
-      throw new BridgeError('outside_workspace', 'Repository is outside the current workspace.');
+      throw new BridgeError('outside_workspace', t('mutation.outside_workspace'));
     }
     if (this.disposed || !await this.isCurrent(snapshot, repo)) {
-      throw new BridgeError('workspace_changed', 'Workspace changed before the Gitpane action could start.');
+      throw new BridgeError('workspace_changed', t('mutation.workspace_changed'));
     }
-    if (this.locks.has(lock)) throw new BridgeError('busy', 'A Gitpane action is already running for this repository.');
+    if (this.locks.has(lock)) throw new BridgeError('busy', t('mutation.busy'));
     const token = {};
     this.locks.set(lock, token);
     let worker;
@@ -269,7 +271,7 @@ class MutationManager {
           workspace_root_sources: snapshot.rootSources, workspace_root_identities: snapshot.rootIdentities }, this.handshakeTimeoutMs);
       } catch (error) {
         if (error?.code === 'invalid_request' && /unknown field.*workspace_root_(?:identities|sources)/i.test(error.message)) {
-          throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support workspace identity checks. Update the backend and try again.');
+          throw new BridgeError('unsupported_backend', t('mutation.identity_unsupported'));
         }
         throw error;
       }
@@ -277,7 +279,7 @@ class MutationManager {
       const currentRepo = await this.realpath(action.repo);
       if (this.disposed || currentRepo !== repo || !await this.isCurrent(snapshot, repo) ||
         !await options.validateTarget() || this.disposed || !await this.isCurrent(snapshot, repo)) {
-        throw new BridgeError('workspace_changed', 'Workspace or selected target changed before the Gitpane action could start.');
+        throw new BridgeError('workspace_changed', t('mutation.target_changed'));
       }
       return await worker.call(2, method, { ...action, repo }, 0);
     } finally {
@@ -299,28 +301,28 @@ class MutationManager {
   }
 
   async executeTheme(params, validateTarget) {
-    if (this.disposed) throw new BridgeError('disposed', 'Gitpane actions are unavailable.');
+    if (this.disposed) throw new BridgeError('disposed', t('mutation.unavailable'));
     if (!params || typeof params.name !== 'string' || !params.name || typeof params.expected_current !== 'string' ||
       !isSha256Hex(params.preview_token) || typeof validateTarget !== 'function') {
-      throw new BridgeError('invalid_request', 'A current theme preview is required.');
+      throw new BridgeError('invalid_request', t('mutation.theme_preview_required'));
     }
     const snapshot = await this.getSnapshot();
-    if (this.locks.has('theme')) throw new BridgeError('busy', 'A Gitpane theme save is already running.');
+    if (this.locks.has('theme')) throw new BridgeError('busy', t('mutation.theme_busy'));
     const token = {};
     this.locks.set('theme', token);
     let worker;
     try {
-      if (this.disposed || !validateTarget(snapshot)) throw new BridgeError('workspace_changed', 'Workspace changed before saving the theme.');
+      if (this.disposed || !validateTarget(snapshot)) throw new BridgeError('workspace_changed', t('mutation.theme_workspace_changed'));
       worker = new MutationWorker(snapshot.executable, { spawn: this.spawn, onStderr: this.onStderr });
       this.workers.add(worker);
       const initialized = await worker.call(1, 'initialize', { version: 1, workspace_roots: snapshot.roots,
         workspace_root_sources: snapshot.rootSources, workspace_root_identities: snapshot.rootIdentities }, this.handshakeTimeoutMs);
       if (!initialized || initialized.version !== 1) throw new BridgeError('unsupported_version', 'Gitpane service returned an unsupported protocol version.');
-      if (this.disposed || !validateTarget(snapshot)) throw new BridgeError('workspace_changed', 'Workspace changed before saving the theme.');
+      if (this.disposed || !validateTarget(snapshot)) throw new BridgeError('workspace_changed', t('mutation.theme_workspace_changed'));
       try { return await worker.call(2, 'theme_save', params, 0); }
       catch (error) {
         if (error.code === 'invalid_request' && ['unknown bridge method', 'expected a mutation request'].includes(error.message)) {
-          throw new BridgeError('unsupported_backend', 'The configured Gitpane backend does not support saving themes. Update the backend and try again.');
+          throw new BridgeError('unsupported_backend', t('mutation.theme_unsupported'));
         }
         if (error.code === 'outcome_unknown') error.workerClosed = worker.closed;
         throw error;
