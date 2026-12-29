@@ -35,15 +35,17 @@ T3 Code and enable the integration in `config.toml`.
 ```toml
 [t3]
 enabled = true
-# Add the main checkout for threads running in a project folder.
+# Set this only when the T3 project folder is your main Git checkout.
 project_roots = ["~/Code/demo-web"]
 ```
 
-Gitpane queries the selected repository when you select it, every 30 seconds
-by default and when you press `r`. Automatic refresh pauses while Gitpane is
-hidden or dozing. Keep `[ui] show_liveness` on for row markers and
-`[tasks] enabled` on for cards. Both default to true. Press `T` to open the
-panel if it is closed.
+Keep `show_liveness = true` under `[ui]` for T3 polling, row markers and
+Activity cards. The panel also needs `enabled = true` under `[tasks]`. Both
+settings default to true. Press `T` to open the panel if it is closed.
+
+Gitpane checks for threads when you select a repository, when you press
+`r` and every 30 seconds by default. Automatic refresh pauses while Gitpane
+is hidden or dozing.
 
 | T3 Code reports | Gitpane shows |
 |-----------------|---------------|
@@ -83,9 +85,11 @@ its threads stay off the current cards and rows.
 
 For a thread in the project folder, T3 omits the path. Gitpane groups these
 threads on a card and leaves rows unmarked until it can verify a folder.
-List the actual main checkout in `project_roots`. Gitpane requires T3 to
-match that folder to the project and its parent to a different project or
-none. T3 also matches tracked folders, so take care to list the project root.
+If you opened the main checkout as a T3 project, list its exact path in
+`project_roots`. Gitpane checks that T3 associates that folder with the
+project and its parent with a different project or none. If the project
+spans several repositories, a checkout inside it cannot pass this check.
+Those threads stay on the project card.
 
 Gitpane looks up at most eight new or changed thread locations per refresh
 by default. It prioritizes waiting approvals and rotates through outstanding

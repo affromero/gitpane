@@ -94,7 +94,7 @@ command = "t3"                # Command name or full path
 poll_secs = 30                # Refresh interval (minimum 10)
 timeout_secs = 20             # Limit per t3 call, 1 to 120 seconds
 max_lookups = 8               # New or changed threads to locate per refresh, 1 to 64
-project_roots = []            # T3 project folders, for threads that run outside a worktree
+project_roots = []            # Main checkouts opened directly as T3 projects
 
 [open]
 # Command run by `o` on the selected repo or worktree (`{path}` expands to its directory).
