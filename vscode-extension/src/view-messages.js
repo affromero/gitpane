@@ -8,6 +8,8 @@ async function receiveViewMessage(provider, vscode, message, surface = 'reposito
     provider.ready = true;
     provider.workspaceViews?.resetSurface('repositories');
     provider.publish();
+  } else if (message?.type === 'shownWorktrees') {
+    provider.worktreeDetails?.shown(message.ids);
   } else if (message?.type === 'toggleActivity') {
     return provider.workspaceViews?.activity?.toggle();
   } else if (message?.type === 'nextAttention') {

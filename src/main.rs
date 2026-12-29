@@ -10,10 +10,12 @@ mod hash;
 mod repo_id;
 mod session;
 mod tasks;
+mod text_width;
 mod theme;
 mod tui;
 mod update;
 mod watcher;
+mod worktree_details;
 
 use clap::{Parser, Subcommand};
 use color_eyre::Result;
@@ -77,6 +79,9 @@ enum Command {
         content_exec: bool,
         #[arg(long, hide = true, conflicts_with_all = ["mutation_once", "liveness_worker", "content_worker", "content_exec"])]
         content_guard: bool,
+        /// Measure the disk usage of one linked worktree and exit.
+        #[arg(long, conflicts_with_all = ["mutation_once", "liveness_worker", "content_worker", "content_exec", "content_guard"])]
+        usage_worker: bool,
     },
 }
 
@@ -119,6 +124,9 @@ fn main() -> Result<()> {
             content_exec,
             ..
         }) if content_worker || content_exec => bridge::run_content_worker(content_exec),
+        Some(Command::Serve {
+            usage_worker: true, ..
+        }) => return bridge::run_usage_worker(&config::Config::load_read_only()?),
         Some(Command::Serve {
             mutation_once,
             liveness_worker,

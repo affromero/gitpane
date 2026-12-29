@@ -3,7 +3,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use super::layout::{RowLayout, is_default_branch};
 use super::{DisplayRow, NESTED_CONNECTOR, RepoEntry, RepoList, RowId, middle_ellipsize};
-use crate::git::status::{SubmoduleHead, SubmoduleInfo};
+use crate::git::status::{SubmoduleHead, SubmoduleInfo, WorktreeEntry};
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
@@ -22,20 +22,7 @@ pub(super) fn checkout_indent_nested(nested: bool) -> &'static str {
     if nested { CHILD_INDENT } else { "" }
 }
 
-pub(crate) fn truncate_graphemes_to_width(text: &str, max_width: usize) -> String {
-    let mut out = String::new();
-    let mut used = 0usize;
-    for grapheme in Span::raw(text).styled_graphemes(Style::default()) {
-        let width = Span::raw(grapheme.symbol).width();
-        if used + width > max_width {
-            break;
-        }
-        out.push_str(grapheme.symbol);
-        used += width;
-    }
-    out
-}
-
+/// Keep the first and last path components when they fit, then prefer the basename.
 pub(super) fn ellipsize_to_width(text: &str, max_width: usize) -> String {
     if max_width == 0 {
         return String::new();
@@ -56,8 +43,7 @@ pub(super) fn ellipsize_to_width(text: &str, max_width: usize) -> String {
             return tail_only;
         }
     }
-    let prefix = truncate_graphemes_to_width(text, max_width.saturating_sub(1));
-    format!("{prefix}…")
+    crate::text_width::truncate(text, max_width)
 }
 
 impl RepoList {
@@ -127,6 +113,54 @@ impl RepoList {
         self.collapsed_submodules.retain(|_, owner| owner != repo);
     }
 
+    /// The padded branch preceding the status glyphs. Rendering and mouse
+    /// handling must reserve the same space, including the task badge.
+    pub(super) fn worktree_branch(
+        &self,
+        wt: &WorktreeEntry,
+        width: u16,
+        prefix: usize,
+        control: usize,
+        lags: usize,
+    ) -> String {
+        let task = self.worktree_tasks.get(&wt.path);
+        let budget = if control == 0 && lags == 0 && task.is_none() {
+            usize::MAX
+        } else {
+            let mut reserved = prefix + control + lags + 1;
+            if lags > 0 || task.is_some() {
+                for count in [wt.ahead, wt.behind] {
+                    if count > 0 {
+                        reserved += usize::from(super::layout::decimal_digits(count)) + 2;
+                    }
+                }
+            }
+            if let Some(badge) = task {
+                if wt.file_count > 0 {
+                    reserved += usize::from(super::layout::decimal_digits(wt.file_count)) + 3;
+                }
+                if self.is_live_at(&wt.path) {
+                    reserved += 2;
+                }
+                if wt.has_dirty_submodules && control == 0 {
+                    reserved += 2;
+                }
+                if wt.has_unpushed_submodules {
+                    reserved += 2;
+                }
+                reserved += crate::text_width::width(&badge.id) + 3;
+            }
+            usize::from(width).saturating_sub(reserved)
+        };
+        let mut branch = middle_ellipsize(&wt.branch, budget);
+        let padding = 12_usize
+            .min(budget)
+            .saturating_sub(crate::text_width::width(&branch))
+            + 1;
+        branch.extend(std::iter::repeat_n(' ', padding));
+        branch
+    }
+
     pub(super) fn render_worktree_item(
         &self,
         repo_idx: usize,
@@ -184,50 +218,15 @@ impl RepoList {
             )
         })
         .collect::<Vec<_>>();
-        let task_badge = self.worktree_tasks.get(&wt.path);
-        let branch_budget = if control.is_some() || !base_lags.is_empty() || task_badge.is_some() {
-            let prefix_width: usize = spans.iter().map(Span::width).sum();
-            let control_width = control.as_ref().map_or(0, |control| control.width() + 1);
-            let mut status_width = if base_lags.is_empty() && task_badge.is_none() {
-                0
-            } else {
-                base_lags.iter().map(Span::width).sum::<usize>()
-                    + if wt.ahead > 0 {
-                        format!("↑{} ", wt.ahead).chars().count()
-                    } else {
-                        0
-                    }
-                    + if wt.behind > 0 {
-                        format!("↓{} ", wt.behind).chars().count()
-                    } else {
-                        0
-                    }
-            };
-            if let Some(badge) = task_badge {
-                if wt.file_count > 0 {
-                    status_width += format!("[{}] ", wt.file_count).chars().count();
-                }
-                if self.live_summary_at(&wt.path).is_some() {
-                    status_width += 2;
-                }
-                status_width += badge.id.chars().count() + 3;
-            }
-            usize::from(width).saturating_sub(prefix_width + control_width + status_width + 1)
-        } else {
-            usize::MAX
-        };
-        let mut branch = middle_ellipsize(&wt.branch, branch_budget);
-        let mut chars = branch.chars().count();
-        while Span::raw(branch.as_str()).width() > branch_budget {
-            chars -= 1;
-            branch = middle_ellipsize(&wt.branch, chars);
-        }
-        let padding = 12_usize
-            .min(branch_budget)
-            .saturating_sub(Span::raw(branch.as_str()).width())
-            + 1;
+        let branch = self.worktree_branch(
+            wt,
+            width,
+            spans.iter().map(Span::width).sum(),
+            control.as_ref().map_or(0, |text| text.width() + 1),
+            base_lags.iter().map(Span::width).sum(),
+        );
         spans.push(Span::styled(
-            format!("{branch}{:padding$}", ""),
+            branch,
             Style::default().fg(t.worktree_subtree_branch),
         ));
         let disclosure_columns = control.map(|control| {
@@ -290,7 +289,17 @@ impl RepoList {
                 Style::default().fg(badge_color),
             ));
         }
-        let item = ListItem::new(Line::from(spans));
+        let mut lines = vec![Line::from(spans)];
+        let details = self.detail_lines(DisplayRow::Worktree(repo_idx, wt_idx), width);
+        lines.extend(details.into_iter().map(|line| {
+            Line::from(Span::styled(
+                line,
+                Style::default()
+                    .fg(t.worktree_subtree_branch)
+                    .add_modifier(Modifier::DIM),
+            ))
+        }));
+        let item = ListItem::new(lines);
         let item = if matched.is_some() {
             item.style(
                 Style::default()

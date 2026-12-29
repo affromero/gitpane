@@ -1,16 +1,19 @@
 'use strict';
 
 const DEFAULT_REFRESH_INTERVAL = 5000;
-const KEYS = ['fontSize', 'statusAlignment', 'sortOrder', 'worktrees.defaultVisibility', 'worktrees.showOutsideWorkspace', 'refreshInterval', 'showSessionLiveness',
+const KEYS = ['fontSize', 'statusAlignment', 'sortOrder', 'worktrees.defaultVisibility', 'worktrees.showOutsideWorkspace', 'worktrees.showCreationTime',
+  'worktrees.showDiskUsage', 'refreshInterval', 'showSessionLiveness',
   'githubInbox', 'submodules.autoDiscover', 'graph.firstParent', 'graph.labelMaxLength', 'fetchInterval'];
 
-function configureViewProvider(provider, { refreshInterval, worktreeExpansion, showOutsideWorktrees, fontSize, statusAlignment }) {
+function configureViewProvider(provider, { refreshInterval, worktreeExpansion, showOutsideWorktrees, fontSize, statusAlignment,
+  showCreationTime = false, showDiskUsage = false }) {
   const intervalChanged = provider.refreshInterval !== refreshInterval;
   provider.refreshInterval = refreshInterval;
   provider.worktreeExpansion = worktreeExpansion;
   provider.showOutsideWorktrees = showOutsideWorktrees;
   provider.fontSize = fontSize;
   provider.statusAlignment = statusAlignment;
+  provider.worktreeDetails?.configure({ showCreationTime, showDiskUsage });
   if (intervalChanged && provider.refreshChangesTimer !== undefined) {
     clearTimeout(provider.refreshChangesTimer);
     provider.refreshChangesTimer = undefined;
@@ -38,6 +41,8 @@ function readPreferences(configuration, rememberedOrder) {
     fetchInterval: read('fetchInterval', 30, value => Number.isSafeInteger(value) && value >= 0 && value <= 3600) * 1000,
     worktreeExpansion: visibility === 'native' ? undefined : visibility === 'expanded',
     showOutsideWorktrees: read('worktrees.showOutsideWorkspace', true, value => typeof value === 'boolean'),
+    showCreationTime: read('worktrees.showCreationTime', false, value => typeof value === 'boolean'),
+    showDiskUsage: read('worktrees.showDiskUsage', false, value => typeof value === 'boolean'),
     autoDiscoverSubmodules: read('submodules.autoDiscover', true, value => typeof value === 'boolean'),
     showSessionLiveness: read('showSessionLiveness', true, value => typeof value === 'boolean'),
     githubInbox: read('githubInbox', 'native', value => ['native', 'selected', 'local', 'global', 'off'].includes(value)),

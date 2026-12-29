@@ -98,6 +98,9 @@ class BackendManager {
     this.reconfigure();
   }
 
+  /** Undefined until the backend has answered. */
+  get usageWorker() { return this.client?.usageWorker; }
+
   setState(status, error) {
     if (this.disposed) return;
     this.state = error ? { status, error } : { status };
@@ -216,6 +219,7 @@ class BackendManager {
         this.clientError = undefined;
         const handshake = await client.initialize(roots, known.every(token => token !== undefined) ? known : undefined, sources);
         client.deferredGraphStats = handshake?.capabilities?.deferred_graph_stats === true;
+        client.usageWorker = handshake?.capabilities?.worktree_usage_worker === true;
         const result = await client.workspaceRootIdentities();
         if (!result || !Array.isArray(result.roots) || result.roots.length !== roots.length || result.roots.some((item, index) =>
           !item || typeof item.path !== 'string' || normalizeWorkspacePath(item.path) !== roots[index] || item.source !== sources[index] ||

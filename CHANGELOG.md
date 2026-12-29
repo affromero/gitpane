@@ -6,6 +6,10 @@ All notable changes to gitpane are documented here.
 
 ### Added
 - Show [T3 Code threads](docs/activity-and-tasks.md#t3-code-threads) in terminal Activity and mark confirmed checkouts. Set `[t3] enabled = true` to turn it on.
+- Show [worktree age and disk usage](docs/worktree-details.md) in the terminal and VS Code. Both are off by default. Press `i` in the terminal to review a worktree's local changes, linked task and active sessions.
+
+### Fixed
+- Keep wide search text and the cursor visible in Changes. Align menu labels, branch filters, repository columns and mouse targets with the cells they occupy. Preserve whole graphemes when shortening names.
 
 ## [0.24.0] - 2026-12-21
 

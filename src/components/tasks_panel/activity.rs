@@ -6,7 +6,6 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use crate::components::repo_list::truncate_graphemes_to_width;
 use crate::session::activity::{
     LiveActivity, ThreadLabel, format_ascii_progress, format_vertical_ascii_diagram,
 };
@@ -44,13 +43,9 @@ fn state_glyph_and_color(state: Option<AgentState>, theme: &Theme) -> (&'static 
 /// tells same-named threads apart is kept.
 fn thread_name(thread: &ThreadLabel, max_width: usize) -> String {
     let id = thread.id_tag();
-    let room = max_width.saturating_sub(Span::raw(id.as_str()).width());
-    let name = thread.name();
-    if Span::raw(name).width() <= room {
-        return format!("{name}{id}");
-    }
-    let kept = truncate_graphemes_to_width(name, room.saturating_sub(1));
-    format!("{kept}\u{2026}{id}")
+    let room = max_width.saturating_sub(crate::text_width::width(&id));
+    let name = crate::text_width::truncate(thread.name(), room);
+    format!("{name}{id}")
 }
 
 /// Render one live process/agent card (header, Goal, 1-2 Now lines, and
@@ -98,7 +93,10 @@ pub(super) fn render_activity_rows(
 
     if let Some(thread) = &activity.thread {
         const PREFIX: &str = "  Thread: ";
-        let name = thread_name(thread, max_width.saturating_sub(PREFIX.len()));
+        let name = thread_name(
+            thread,
+            max_width.saturating_sub(crate::text_width::width(PREFIX)),
+        );
         rows.push(RenderedRow {
             line: Line::from(vec![
                 Span::styled(PREFIX, Style::default().fg(r.branch)),

@@ -63,6 +63,27 @@ test('invalid worktree settings are visible and can be retried', async () => {
   } finally { display.dispose(); }
 });
 
+test('disk usage settings load, clear with the workspace and are validated', async () => {
+  const { backend, display, requests } = fixture();
+  try {
+    const disk = { auto_measure: true, max_concurrent: 2, invalid_key: null };
+    backend.emit('ready');
+    requests[0].resolve({ expand_worktrees: true, disk_usage: disk });
+    await tick();
+    assert.deepEqual(display.diskUsage, disk);
+    backend.emit('initializing');
+    assert.equal(display.diskUsage, undefined);
+    for (const invalid of [null, { ...disk, max_concurrent: -1 }, { ...disk, auto_measure: 1 }, { ...disk, invalid_key: 7 }]) {
+      backend.generation++;
+      backend.emit('ready');
+      requests.at(-1).resolve({ expand_worktrees: true, disk_usage: invalid });
+      await tick();
+      assert.match(display.error, /invalid disk usage settings/i);
+      assert.equal(display.diskUsage, undefined);
+    }
+  } finally { display.dispose(); }
+});
+
 test('disposing ignores a late worktree settings response', async () => {
   const { backend, display, requests } = fixture();
   backend.emit('ready');

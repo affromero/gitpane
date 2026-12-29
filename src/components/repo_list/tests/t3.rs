@@ -60,7 +60,22 @@ fn t3_thread_marks_only_its_own_checkout() {
     assert!(hint.contains("working"), "{hint}");
     assert_eq!(hint_for(&mut list, "outer-repo", "\u{25d0}"), None);
 
+    list.show_details(Some(std::path::Path::new(
+        "/outer-repo/.worktrees/nested-wt",
+    )));
+    let details = list.popup_content().unwrap().1.join("\n");
+    assert!(details.contains("T3 Code threads: 1"), "{details}");
+    assert!(!details.contains("Active sessions:"), "{details}");
+
     list.set_t3_panes(Vec::new());
+    assert!(
+        !list
+            .popup_content()
+            .unwrap()
+            .1
+            .join("\n")
+            .contains("T3 Code threads")
+    );
     assert_eq!(hint_for(&mut list, "nested-wt", "\u{25d0}"), None);
 }
 

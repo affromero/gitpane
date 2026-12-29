@@ -243,7 +243,7 @@ fn replaced_submodules_keep_parent_status_and_change_navigation_available() {
                     &path,
                     &scope,
                     &SubmoduleConfig::default(),
-                    false,
+                    None,
                     true,
                     &[PathBuf::from("mixed.txt")],
                 )

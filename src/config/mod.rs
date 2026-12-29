@@ -63,6 +63,8 @@ pub(crate) struct Config {
     #[serde(default)]
     pub worktree: WorktreeConfig,
     #[serde(default)]
+    pub disk_usage: DiskUsageConfig,
+    #[serde(default)]
     pub herdr: HerdrConfig,
     #[serde(default)]
     pub session: SessionConfig,
@@ -190,6 +192,12 @@ pub(crate) struct UiConfig {
     /// Repo list order on startup; `s` still cycles it.
     #[serde(default)]
     pub sort: RepoSort,
+    /// Show when each linked worktree was created; `D` toggles and saves it.
+    #[serde(default)]
+    pub show_worktree_created: bool,
+    /// Show each linked worktree's estimated disk usage; `z` toggles and saves it.
+    #[serde(default)]
+    pub show_worktree_size: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -402,7 +410,7 @@ pub(crate) struct HerdrConfig {
     pub forward_right_click: bool,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct WorktreeConfig {
     /// Directory new worktrees are created under, each as `<repo>-<branch>`.
     /// When unset, a worktree is created as a sibling of its repo.
@@ -411,6 +419,55 @@ pub(crate) struct WorktreeConfig {
     /// Automatically invoke `[open]` after creating a worktree.
     #[serde(default)]
     pub open_on_create: bool,
+    /// `strftime` format of worktree creation times.
+    #[serde(default = "default_date_format")]
+    pub date_format: String,
+    /// Used when the list is too narrow for `date_format`.
+    #[serde(default = "default_date_format_short")]
+    pub date_format_short: String,
+    /// `local` follows the system; otherwise an IANA name such as `UTC`.
+    #[serde(default = "default_time_zone")]
+    pub time_zone: String,
+    /// How far apart, in seconds, Git's creation record and the worktree files
+    /// may be while still counting as the same event.
+    #[serde(default = "default_created_tolerance_secs")]
+    pub created_tolerance_secs: u64,
+}
+
+/// Limits of worktree disk usage measurement.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(crate) struct DiskUsageConfig {
+    /// Measure each shown worktree once while sizes are on. When false, only
+    /// on request.
+    #[serde(default = "default_auto_measure")]
+    pub auto_measure: bool,
+    /// A scan stops with a partial result after this long.
+    #[serde(default = "default_time_budget_ms")]
+    pub time_budget_ms: u64,
+    /// A scan stops with a partial result after this many files and folders.
+    #[serde(default = "default_max_entries")]
+    pub max_entries: u64,
+    /// Scans running at once in one process.
+    #[serde(default = "default_max_concurrent_scans")]
+    pub max_concurrent: usize,
+    /// How long past its time budget a scan may take before it is reported as
+    /// not responding.
+    #[serde(default = "default_response_grace_ms")]
+    pub response_grace_ms: u64,
+}
+
+impl DiskUsageConfig {
+    /// The key of the first setting that makes measuring impossible.
+    pub(crate) fn invalid_key(&self) -> Option<&'static str> {
+        [
+            (self.time_budget_ms == 0, "disk_usage.time_budget_ms"),
+            (self.max_entries == 0, "disk_usage.max_entries"),
+            (self.max_concurrent == 0, "disk_usage.max_concurrent"),
+            (self.response_grace_ms == 0, "disk_usage.response_grace_ms"),
+        ]
+        .into_iter()
+        .find_map(|(invalid, key)| invalid.then_some(key))
+    }
 }
 
 /// One user-defined keybinding: press `key` to run `command` against the

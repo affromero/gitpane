@@ -173,6 +173,69 @@ pub(super) fn default_expand_worktrees() -> bool {
     true
 }
 
+pub(super) fn default_date_format() -> String {
+    "%Y-%m-%d %H:%M".to_owned()
+}
+
+pub(super) fn default_date_format_short() -> String {
+    "%y-%m-%d %H:%M".to_owned()
+}
+
+pub(super) fn default_time_zone() -> String {
+    crate::worktree_details::format::LOCAL_ZONE.to_owned()
+}
+
+pub(super) fn default_created_tolerance_secs() -> u64 {
+    60
+}
+
+pub(super) fn default_auto_measure() -> bool {
+    true
+}
+
+// A scan of a checkout with large build output can take minutes on a busy disk.
+pub(super) fn default_time_budget_ms() -> u64 {
+    300_000
+}
+
+pub(super) fn default_max_entries() -> u64 {
+    5_000_000
+}
+
+// Parallel metadata walks contend in the macOS kernel, so one at a time.
+pub(super) fn default_max_concurrent_scans() -> usize {
+    1
+}
+
+pub(super) fn default_response_grace_ms() -> u64 {
+    5_000
+}
+
+impl Default for WorktreeConfig {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            open_on_create: false,
+            date_format: default_date_format(),
+            date_format_short: default_date_format_short(),
+            time_zone: default_time_zone(),
+            created_tolerance_secs: default_created_tolerance_secs(),
+        }
+    }
+}
+
+impl Default for DiskUsageConfig {
+    fn default() -> Self {
+        Self {
+            auto_measure: default_auto_measure(),
+            time_budget_ms: default_time_budget_ms(),
+            max_entries: default_max_entries(),
+            max_concurrent: default_max_concurrent_scans(),
+            response_grace_ms: default_response_grace_ms(),
+        }
+    }
+}
+
 pub(super) fn default_check_for_updates() -> bool {
     true
 }
@@ -213,6 +276,8 @@ impl Default for UiConfig {
             collapsed_submodules: Default::default(),
             sync_repos: default_sync_repos(),
             sort: RepoSort::default(),
+            show_worktree_created: false,
+            show_worktree_size: false,
         }
     }
 }
@@ -233,6 +298,7 @@ impl Default for Config {
             open: OpenConfig::default(),
             review: ReviewConfig::default(),
             worktree: WorktreeConfig::default(),
+            disk_usage: DiskUsageConfig::default(),
             herdr: HerdrConfig::default(),
             session: SessionConfig::default(),
             t3: T3Config::default(),

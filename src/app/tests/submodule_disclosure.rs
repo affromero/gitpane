@@ -45,6 +45,8 @@ async fn removing_and_adding_a_repo_resets_its_submodule_disclosures() {
     status.checkout_submodules.push(sub("main-child"));
     status.worktree_info.push(WorktreeEntry {
         name: "linked".into(),
+        admin_dir: Default::default(),
+        creation: Default::default(),
         path: dir.path().join("linked"),
         branch: "linked".into(),
         ahead: 0,

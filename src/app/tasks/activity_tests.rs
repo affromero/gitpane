@@ -26,6 +26,8 @@ pub(super) fn make_pane(handle: &str, cwd: PathBuf, focused: bool, app: Option<&
 pub(super) fn make_worktree(name: &str, path: PathBuf, branch: &str) -> WorktreeEntry {
     WorktreeEntry {
         name: name.into(),
+        admin_dir: Default::default(),
+        creation: Default::default(),
         path,
         branch: branch.into(),
         ahead: 0,

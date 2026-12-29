@@ -86,6 +86,8 @@ impl App {
                     self.repo_status_changed_for_t3(id);
                     if self.has_active_git_op(id) {
                         self.repo_list.repos[idx].git_op = true;
+                    } else if !is_dirty {
+                        self.repo_list.details.usage.release(&id.0);
                     }
                     if matches!(
                         selection,
@@ -298,6 +300,8 @@ impl App {
                             goto_command: self.config.goto.command.clone(),
                             mux: self.mux,
                             has_leaf: viewers.leaf,
+                            show_created: self.repo_list.details.show_created,
+                            show_size: self.repo_list.details.show_size,
                         },
                     );
                 }
@@ -790,6 +794,12 @@ impl App {
             | Action::CycleSortOrder
             | Action::RescanRepos
             | Action::DiscoverNewRepos => self.handle_repo_admin(action)?,
+            Action::ToggleWorktreeCreated
+            | Action::ToggleWorktreeSize
+            | Action::ShowWorktreeDetails(_)
+            | Action::MeasureWorktrees(_)
+            | Action::WorktreeMeasured { .. }
+            | Action::WorktreeMeasurementStalled(_) => self.handle_worktree_details(action),
             Action::OpenCommitBox | Action::Commit { .. } | Action::CommitFinished { .. } => {
                 self.handle_commit(action)?
             }

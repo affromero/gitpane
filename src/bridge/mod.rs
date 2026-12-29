@@ -27,7 +27,10 @@ mod tasks;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod usage;
 mod worktree_plan;
+
+pub(crate) use usage::run_usage_worker;
 
 use scope::Scope;
 
@@ -246,7 +249,7 @@ fn process(
         snapshots.clear();
         *scope = Some(updated);
         return Ok(
-            json!({ "version": PROTOCOL_VERSION, "capabilities": { "unique_changes_snapshots": true, "deferred_graph_stats": true, "activity_tasks": true } }),
+            json!({ "version": PROTOCOL_VERSION, "capabilities": { "unique_changes_snapshots": true, "deferred_graph_stats": true, "activity_tasks": true, "worktree_usage_worker": true } }),
         );
     }
     let scope = scope.as_ref().ok_or_else(|| {
@@ -374,6 +377,11 @@ fn process(
                 json!({"expand_worktrees": options.theme.ui.expand_worktrees,
                 "launcher_keys": launcher_keys,
                 "review_configured": options.theme.review.command.as_deref().is_some_and(|command| !command.trim().is_empty()),
+                "disk_usage": {
+                    "auto_measure": options.theme.disk_usage.auto_measure,
+                    "max_concurrent": options.theme.disk_usage.max_concurrent,
+                    "invalid_key": options.theme.disk_usage.invalid_key(),
+                },
                 "github_enabled": options.theme.github.enabled,
                 "github_inbox": options.theme.github.inbox}),
             )
@@ -407,7 +415,9 @@ fn process(
                 &repository,
                 scope,
                 sub_cfg,
-                input.include_worktrees,
+                input
+                    .include_worktrees
+                    .then_some(worktree_cfg.created_tolerance_secs),
                 input.summary_only,
                 &input.watched_paths,
             )?;
@@ -420,7 +430,11 @@ fn process(
                         "Repository changed while collecting worktrees",
                     ));
                 }
-                let mut paths = worktree_plan::external::list(scope, repository.gix())?;
+                let mut paths = worktree_plan::external::list(
+                    scope,
+                    repository.gix(),
+                    worktree_cfg.created_tolerance_secs,
+                )?;
                 // Keep a large worktree list from monopolizing the bridge on every poll.
                 // Entries beyond this limit can still be inspected explicitly.
                 const MAX_EXTERNAL_SUMMARIES: usize = 8;
@@ -458,7 +472,7 @@ fn process(
                             &wt_repo,
                             &temporary,
                             sub_cfg,
-                            false,
+                            None,
                             true,
                             &[],
                         )?;

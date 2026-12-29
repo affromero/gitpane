@@ -112,7 +112,7 @@ pub(super) fn packed_width(cells: &[(String, AttentionCell)]) -> u16 {
     glyphs + cells.len().saturating_sub(1) as u16
 }
 
-fn decimal_digits(n: usize) -> u16 {
+pub(super) fn decimal_digits(n: usize) -> u16 {
     if n == 0 { 1 } else { (n.ilog10() + 1) as u16 }
 }
 
@@ -229,7 +229,7 @@ pub(super) fn row_layout_with_nested(
     submodule_counts: &std::collections::HashMap<PathBuf, usize>,
 ) -> RowLayout {
     let mut l = RowLayout::default();
-    let nested_dressing = super::NESTED_CONNECTOR.chars().count() as u16;
+    let nested_dressing = crate::text_width::cells(super::NESTED_CONNECTOR);
     let widest_name = repos
         .iter()
         .enumerate()
@@ -237,7 +237,7 @@ pub(super) fn row_layout_with_nested(
             let nested = is_nested.get(index).copied().unwrap_or(false);
             let (_, label) = super::row_label_with_nested(nested, r);
             let dressing = if nested { nested_dressing } else { 0 };
-            dressing + label.chars().count() as u16
+            dressing.saturating_add(crate::text_width::cells(label))
         })
         .max()
         .unwrap_or(0);
@@ -249,7 +249,7 @@ pub(super) fn row_layout_with_nested(
         let mut tail = u16::from(live);
         let sub_count = submodule_counts.get(&entry.path).copied().unwrap_or(0);
         if let Some(status) = entry.status.as_ref() {
-            l.branch_col = l.branch_col.max(status.branch.chars().count() as u16);
+            l.branch_col = l.branch_col.max(crate::text_width::cells(&status.branch));
             let attention = attention_packed_width(status, sub_count > 0);
             if attention > 0 {
                 tail += attention + u16::from(tail > 0);
@@ -272,9 +272,15 @@ pub(super) fn row_layout_with_nested(
     } else {
         0
     } + tail_max;
+    // A nested row always draws its connector, even if no name fits.
+    let min_name = if is_nested.contains(&true) {
+        nested_dressing
+    } else {
+        1
+    };
     l.name_col = widest_name
         .min(inner_width.saturating_sub(2 + 1 + reserved))
-        .max(1);
+        .max(min_name);
     l
 }
 
@@ -332,6 +338,8 @@ mod layout_width_tests {
         });
         status.worktree_info.push(WorktreeEntry {
             name: "wt".into(),
+            admin_dir: Default::default(),
+            creation: Default::default(),
             path: PathBuf::from("/tmp/wt"),
             branch: "feat".into(),
             is_dirty: false,

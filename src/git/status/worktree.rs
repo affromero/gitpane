@@ -4,6 +4,7 @@ use crate::config::SubmoduleConfig;
 use crate::git::head::{GixHead, read_head_gix};
 use crate::git::process::{kill_process_group, spawn_killable, unregister_killable_pid};
 use crate::git::{ObjectId, open_gix, open_gix_cached};
+use crate::worktree_details::created::CreationFacts;
 
 use super::change_summary::{ChangeSummary, collect_change_summary};
 use super::{DefaultBranchLag, WorktreeEntry, default_branch_names_gix};
@@ -204,9 +205,13 @@ pub(super) fn collect_worktree_info(
         };
         let bound_task_id = read_branch_task_id_gix(&wt_repo, &branch);
 
+        let admin_dir = proxy.git_dir().to_path_buf();
+        let creation = CreationFacts::read(&admin_dir, &wt_path);
         entries.push(WorktreeEntry {
             name,
             path: wt_path,
+            admin_dir,
+            creation,
             branch,
             ahead,
             behind,

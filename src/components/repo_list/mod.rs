@@ -13,8 +13,9 @@ use crate::tasks::binding::WorktreeTaskBadge;
 use crate::theme::Theme;
 
 mod attention;
+mod details;
+mod geometry;
 mod hierarchy;
-pub(crate) use hierarchy::truncate_graphemes_to_width;
 mod hover;
 mod item;
 mod layout;
@@ -22,6 +23,8 @@ mod render;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use details::Details;
+use hierarchy::ellipsize_to_width as middle_ellipsize;
 pub(crate) use hover::HoverHint;
 use layout::*;
 
@@ -181,6 +184,8 @@ pub(crate) struct RepoList {
     /// Focus mode: dim every row except the selected one. Toggled with `f`.
     pub focus_mode: bool,
     theme: Arc<Theme>,
+    /// Creation time and disk usage shown under worktree rows.
+    pub details: Details,
 }
 
 /// The label shown for a repo in the list: its path relative to the first
@@ -246,35 +251,6 @@ fn display_path(path: &Path, roots: &[PathBuf]) -> String {
         .unwrap_or_else(|| path.to_string_lossy().to_string())
 }
 
-/// Collapse an over-long path to "head/…/tail", keeping the top-level group
-/// and the repo basename visible while hiding the middle of deep paths.
-/// Falls back to "…/tail" / "head/…" and finally a hard tail-truncation.
-fn middle_ellipsize(s: &str, max: usize) -> String {
-    if max == 0 {
-        return String::new();
-    }
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    // Split on both separators: a native Windows path uses backslashes and
-    // would otherwise land here as a single part, hard-truncating and
-    // cutting off the tail (the repo basename) instead of middle-ellipsizing.
-    let parts: Vec<&str> = s.split(['/', '\\']).collect();
-    let head = parts.first().copied().unwrap_or(s);
-    let tail = parts.last().copied().unwrap_or(s);
-    let head_tail = format!("{head}/…/{tail}");
-    if head_tail.chars().count() <= max {
-        return head_tail;
-    }
-    let tail_only = format!("…/{tail}");
-    if tail_only.chars().count() <= max {
-        return tail_only;
-    }
-    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-    out.push('…');
-    out
-}
-
 impl RepoList {
     pub fn new(
         repo_paths: Vec<PathBuf>,
@@ -334,6 +310,7 @@ impl RepoList {
             reverse_submodules: false,
             focus_mode: true,
             theme,
+            details: Details::default(),
         };
         list.rebuild_display_rows();
         list
@@ -447,7 +424,7 @@ impl RepoList {
             .render_area
             .y
             .saturating_add(1)
-            .saturating_add(idx.saturating_sub(self.state.offset()) as u16);
+            .saturating_add(u16::try_from(self.line_of_row(idx)).unwrap_or(u16::MAX));
         let col = self
             .render_area
             .x

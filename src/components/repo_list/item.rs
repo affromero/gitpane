@@ -55,20 +55,16 @@ impl RepoList {
         let (nested, label) = row_label_with_nested(self.is_repo_nested(repo_idx), entry);
         let mut x = 2u16;
         if nested {
-            let connector_w = NESTED_CONNECTOR.chars().count() as u16;
+            let connector_w = crate::text_width::cells(NESTED_CONNECTOR);
             spans.push(Span::styled(
                 NESTED_CONNECTOR,
                 Style::default().fg(t.worktree_subtree_icon),
             ));
             x += connector_w;
         }
-        let budget = (layout.name_col as usize).saturating_sub(if nested {
-            NESTED_CONNECTOR.chars().count()
-        } else {
-            0
-        });
+        let budget = usize::from(layout.name_col.saturating_sub(x - 2));
         let name = middle_ellipsize(label, budget);
-        x += name.chars().count() as u16;
+        x += crate::text_width::cells(&name);
         let name_color = if nested {
             self.theme.file_list.submodule_path
         } else {
@@ -99,7 +95,7 @@ impl RepoList {
                 } else {
                     t.branch
                 };
-                x += fill + branch.chars().count() as u16;
+                x += fill + crate::text_width::cells(&branch);
                 spans.push(Span::styled(branch, Style::default().fg(color)));
             }
 

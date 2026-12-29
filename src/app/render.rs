@@ -262,6 +262,7 @@ impl App {
         } else if self.show_help {
             self.draw_help(frame, main_area);
         }
+        self.repo_list.draw_popup(frame, main_area);
 
         Ok(())
     }
@@ -442,6 +443,13 @@ impl App {
                 lines.push(Line::from(vec![key("w"), desc("Toggle worktrees")]));
                 lines.push(Line::from(vec![key("m"), desc("Toggle submodules")]));
                 lines.push(Line::from(vec![key("S"), desc("Toggle stashes")]));
+                lines.push(Line::from(vec![
+                    key("D"),
+                    desc("Show worktree created date (\u{2248} estimate)"),
+                ]));
+                lines.push(Line::from(vec![key("z"), desc("Show worktree disk size")]));
+                lines.push(Line::from(vec![key("i"), desc("Worktree details")]));
+                lines.push(Line::from(vec![key("Z"), desc("Measure disk usage again")]));
                 lines.push(Line::from(vec![
                     key("f"),
                     desc("Focus mode (dim unselected)"),
