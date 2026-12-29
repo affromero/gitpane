@@ -679,12 +679,11 @@ fn render_rows_into_viewport(
         {
             line = line.patch_style(dim_style);
         }
+        scroll_row(&mut line, usize::from(view.h_scroll));
         visible_lines.push(line);
     }
 
-    let paragraph = Paragraph::new(visible_lines)
-        .block(block)
-        .scroll((0, view.h_scroll));
+    let paragraph = Paragraph::new(visible_lines).block(block);
     frame.render_widget(paragraph, area);
 
     // Keep the selected row highlight spanning the inner width even when a
@@ -696,4 +695,35 @@ fn render_rows_into_viewport(
             buf[(x, y)].set_bg(style.selection_bg);
         }
     }
+}
+
+/// Paragraph's horizontal scroll keeps a wide grapheme when the viewport
+/// starts inside it. Leave its remaining cells blank so the end of a thread
+/// label stays reachable at the maximum scroll offset.
+fn scroll_row(line: &mut Line<'_>, mut columns: usize) {
+    if columns == 0 {
+        return;
+    }
+    line.spans.retain_mut(|span| {
+        if columns == 0 {
+            return true;
+        }
+        let width = span.width();
+        if columns >= width {
+            columns -= width;
+            return false;
+        }
+        let mut visible = String::new();
+        for grapheme in span.styled_graphemes(Style::default()) {
+            if columns == 0 {
+                visible.push_str(grapheme.symbol);
+                continue;
+            }
+            let cells = crate::text_width::width(grapheme.symbol);
+            visible.extend(std::iter::repeat_n(' ', cells.saturating_sub(columns)));
+            columns = columns.saturating_sub(cells);
+        }
+        span.content = visible.into();
+        true
+    });
 }

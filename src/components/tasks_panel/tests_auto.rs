@@ -405,6 +405,21 @@ fn a_thread_name_joins_the_source_and_shortens_to_the_row() {
         assert!(row.contains(" #1a2b3c4d"), "{width}: {row}");
         assert_eq!(row.contains('\u{2026}'), !fits, "{width}: {row}");
         assert_eq!(row.contains("project #5e6f7a8b (name unknown)"), fits);
+        if !fits {
+            // A long title keeps its thread ID visible. The project ID must
+            // still be reachable by scrolling, even at a wide character.
+            assert!(list.contains('\u{203a}'), "{list}");
+            for _ in 0..12 {
+                panel
+                    .handle_key_event(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
+                    .unwrap();
+            }
+            let scrolled = draw(&mut panel);
+            assert!(
+                scrolled.contains("project #5e6f7a8b (name unknown)"),
+                "{width}: {scrolled}"
+            );
+        }
 
         panel
             .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))

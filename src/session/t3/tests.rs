@@ -185,6 +185,16 @@ fn threads_map_to_the_innermost_checkout_of_the_reported_path() {
     // The nested worktree's thread must not mark the outer repository.
     let marker = threads[0].marker().unwrap();
     assert!(marker.is_at(&paths.worktree));
+    #[cfg(windows)]
+    {
+        let ordinary = paths
+            .worktree
+            .to_str()
+            .unwrap()
+            .strip_prefix(r"\\?\")
+            .unwrap();
+        assert!(marker.is_at(Path::new(ordinary)));
+    }
     assert!(!marker.is_at(&paths.repo));
 }
 
@@ -231,7 +241,7 @@ fn project_folder_run(
         if args[1] == "show" {
             return ok(detail(args[2], Value::Null));
         }
-        if owners.iter().any(|owner| Path::new(args[3]) == owner) {
+        if owners.contains(&Path::new(args[3]).canonicalize().unwrap()) {
             return ok(json!([row("a", "completed")]));
         }
         match parent_project {
@@ -643,6 +653,21 @@ fn probe_runs_the_configured_command_and_enforces_the_timeout() {
 
 #[cfg(windows)]
 #[test]
+fn windows_project_lookup_sends_ordinary_drive_and_network_paths_to_t3() {
+    for (root, expected) in [
+        (r"\\?\C:\demo web", r"C:\demo web"),
+        (r"\\?\UNC\host\share\demo", r"\\host\share\demo"),
+    ] {
+        let run = |args: &[&str]| {
+            assert_eq!(args, ["thread", "list", "--project", expected, "--json"]);
+            ok(json!([]))
+        };
+        assert!(list(&run, Path::new(root)).unwrap().is_empty());
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn windows_probe_captures_both_streams_and_stops_on_timeout() {
     let cmd = |body: &str, timeout| {
         liveness::cancellable_probe(
@@ -655,6 +680,11 @@ fn windows_probe_captures_both_streams_and_stops_on_timeout() {
     assert!(output.status.success());
     assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "hello");
     assert_eq!(String::from_utf8(output.stderr).unwrap().trim(), "warning");
+    let flood = format!("for /l %i in (1,1,2048) do @echo {}", "x".repeat(1024));
+    assert_eq!(
+        cmd(&flood, Duration::from_secs(15)).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
     assert_eq!(
         cmd(
             "for /l %i in (1,1,2147483647) do @rem wait",
