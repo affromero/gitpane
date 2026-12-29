@@ -25,6 +25,28 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::action::Action;
 
+/// Rendered rows. The cell covered by a wide character is dropped, and every
+/// row is checked to still occupy exactly `width` cells.
+#[cfg(test)]
+pub(crate) fn test_screen(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> String {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(draw).unwrap();
+    let buffer = terminal.backend().buffer();
+    let mut text = String::new();
+    for y in 0..height {
+        let mut x = 0;
+        while x < width {
+            let symbol = buffer[(x, y)].symbol();
+            text.push_str(symbol);
+            x += crate::text_width::width(symbol).max(1) as u16;
+        }
+        assert_eq!(x, width, "a wide character crosses the edge in row {y}");
+        text.push('\n');
+    }
+    text
+}
+
 pub(crate) trait Component {
     fn register_action_handler(&mut self, _tx: UnboundedSender<Action>) -> Result<()> {
         Ok(())

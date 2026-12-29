@@ -36,13 +36,15 @@ impl TasksPanel {
         let title = if let Some(d) = &self.detail {
             t!("tasks.detail_title", id = d.id)
         } else if let Some(handle) = &self.activity_detail_handle {
-            let label = self
-                .activities
-                .iter()
-                .find(|a| a.handle == *handle)
+            let activity = self.activities.iter().find(|a| a.handle == *handle);
+            let label = activity
                 .map(|a| format!("{} [{}]", a.app, a.state_tag))
                 .unwrap_or_else(|| t!("tasks.activity_fallback").to_owned());
-            t!("tasks.activity_detail_title", label = label)
+            if activity.is_some_and(|a| !a.can_focus) {
+                t!("tasks.thread_detail_title", label = label)
+            } else {
+                t!("tasks.activity_detail_title", label = label)
+            }
         } else {
             t!("tasks.detail_title_empty").to_string()
         };

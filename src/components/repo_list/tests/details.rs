@@ -42,7 +42,7 @@ fn list() -> RepoList {
 }
 
 fn screen(list: &mut RepoList, width: u16, height: u16) -> Vec<String> {
-    crate::components::i18n_tests::screen(width, height, |frame| {
+    crate::components::test_screen(width, height, |frame| {
         list.draw(frame, frame.area()).unwrap()
     })
     .lines()

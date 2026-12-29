@@ -4,8 +4,13 @@ mod activity_tests;
 use crate::tasks::freshness;
 #[cfg(test)]
 mod freshness_tests;
+mod t3;
+#[cfg(test)]
+mod t3_tests;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use t3::T3Refresh;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -53,6 +58,7 @@ pub(in crate::app) struct TasksController {
     select_gen: u64,
     selection_settled: bool,
     filter: TaskFilter,
+    t3: t3::T3Controller,
 }
 
 impl TasksController {
@@ -75,6 +81,7 @@ impl TasksController {
             select_gen: 0,
             selection_settled: true,
             filter: TaskFilter::Active,
+            t3: t3::T3Controller::default(),
         }
     }
 }
@@ -125,6 +132,7 @@ impl App {
     /// Selection changed: reset manual overrides, hydrate immediately from
     /// cache and cheap provider detection, then schedule a debounced fetch.
     pub(in crate::app) fn tasks_touch_selection(&mut self) {
+        self.t3_selection_changed();
         if !self.config.tasks.enabled {
             return;
         }
@@ -365,8 +373,10 @@ impl App {
                     }
                     self.refresh_tasks_panel();
                     self.refresh_live_activity(true);
+                    self.poll_t3(false);
                 }
             }
+            TasksAction::T3Refreshed(refresh) => self.apply_t3_refresh(*refresh),
             TasksAction::Fetched {
                 repo_id,
                 generation,

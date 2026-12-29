@@ -1,6 +1,5 @@
 use super::*;
 use crossterm::event::KeyEvent;
-use ratatui::{Terminal, backend::TestBackend};
 
 fn app(dir: &std::path::Path) -> App {
     App::new(Config {
@@ -11,23 +10,8 @@ fn app(dir: &std::path::Path) -> App {
     .unwrap()
 }
 
-/// Rendered rows; the second cell of a wide character is dropped so text
-/// reads contiguously.
 fn screen(app: &mut App, width: u16, height: u16) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-    terminal.draw(|frame| app.draw(frame).unwrap()).unwrap();
-    let buffer = terminal.backend().buffer();
-    let mut text = String::new();
-    for y in 0..height {
-        let mut x = 0;
-        while x < width {
-            let symbol = buffer[(x, y)].symbol();
-            text.push_str(symbol);
-            x += crate::text_width::width(symbol).max(1) as u16;
-        }
-        text.push('\n');
-    }
-    text
+    crate::components::test_screen(width, height, |frame| app.draw(frame).unwrap())
 }
 
 fn press(app: &mut App, key: KeyCode) -> Option<Action> {

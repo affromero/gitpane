@@ -55,7 +55,7 @@ impl AgentState {
     }
 
     /// Display caption; [`Self::as_str`] stays the wire value.
-    fn caption(self) -> &'static str {
+    pub(crate) fn caption(self) -> &'static str {
         match self {
             Self::Blocked => t!("session.state_blocked"),
             Self::Error => t!("session.state_error"),

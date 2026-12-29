@@ -8,7 +8,8 @@ use crate::action::Action;
 use crate::git::status::RepoStatus;
 use crate::i18n::t;
 use crate::repo_id::RepoId;
-use crate::session::backends::LivePane;
+use crate::session::backends::{LivePane, LiveSummary};
+use crate::session::t3::T3Pane;
 use crate::tasks::binding::WorktreeTaskBadge;
 use crate::theme::Theme;
 
@@ -167,6 +168,9 @@ pub(crate) struct RepoList {
     /// Live panes from the liveness probe; a repo/worktree whose path contains
     /// a pane cwd is "live" in that session.
     live_panes: Vec<LivePane>,
+    /// T3 Code threads in verified checkouts. Kept apart from `live_panes`
+    /// because they have no pane to focus, attach, or capture.
+    t3_panes: Vec<T3Pane>,
     /// Resolved task badges keyed by worktree path (bound via `gitpaneTask` or
     /// branch-name fallback). Rendered compactly on worktree rows and consulted
     /// by `A` attention triage.
@@ -299,6 +303,7 @@ impl RepoList {
             expand_worktrees,
             expanded_stashes: HashSet::new(),
             live_panes: Vec::new(),
+            t3_panes: Vec::new(),
             worktree_tasks: HashMap::new(),
             display_rows: Vec::new(),
             is_nested: Vec::new(),
@@ -552,6 +557,36 @@ impl RepoList {
     /// Replace the live panes used to mark live repos/worktrees.
     pub fn set_live_panes(&mut self, panes: Vec<LivePane>) {
         self.live_panes = panes;
+    }
+
+    pub(crate) fn set_t3_panes(&mut self, panes: Vec<T3Pane>) {
+        self.t3_panes = panes;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn t3_marker_count(&self) -> usize {
+        self.t3_panes.len()
+    }
+
+    /// Marker summary for one row: multiplexer panes at or below `path`, plus
+    /// T3 Code threads working in exactly that checkout.
+    fn live_summary_at(&self, path: &Path) -> Option<LiveSummary> {
+        LiveSummary::from_panes(
+            self.live_panes
+                .iter()
+                .filter(|pane| pane.cwd.starts_with(path))
+                .chain(
+                    self.t3_panes
+                        .iter()
+                        .filter(|thread| thread.is_at(path))
+                        .map(|thread| &thread.pane),
+                ),
+        )
+    }
+
+    fn is_live_at(&self, path: &Path) -> bool {
+        crate::session::liveness::is_live(path, &self.live_panes)
+            || self.t3_panes.iter().any(|thread| thread.is_at(path))
     }
 
     /// Select the display row corresponding to a repo index.

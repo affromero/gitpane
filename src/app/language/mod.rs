@@ -44,6 +44,7 @@ impl App {
         self.hover_hint = None;
         self.tasks.panel.relocalize();
         self.github_panel.relocalize();
+        self.apply_t3_markers();
         self.refresh_live_activity(false);
         let name = i18n::LOCALES
             .iter()

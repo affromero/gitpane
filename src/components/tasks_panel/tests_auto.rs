@@ -7,7 +7,7 @@ use ratatui::{Terminal, backend::TestBackend};
 use crate::action::{Action, TasksAction};
 use crate::components::Component;
 use crate::repo_id::RepoId;
-use crate::session::activity::LiveActivity;
+use crate::session::activity::{LiveActivity, ThreadLabel};
 use crate::session::backends::AgentState;
 use crate::tasks::{TaskDetail, TaskItem, TaskReadiness};
 use crate::theme::Theme;
@@ -32,6 +32,7 @@ fn sample_activity(handle: &str, goal: &str) -> LiveActivity {
         handle: handle.into(),
         location: "main".into(),
         app: "codex".into(),
+        thread: None,
         state: Some(AgentState::Working),
         state_tag: "working".into(),
         goal: Some(goal.into()),
@@ -39,6 +40,7 @@ fn sample_activity(handle: &str, goal: &str) -> LiveActivity {
         steps: vec![],
         recent_tail: vec![],
         cwd: PathBuf::from("/repo"),
+        can_focus: true,
     }
 }
 
@@ -319,4 +321,104 @@ fn content_fit_expands_tasks_preserves_stale_data_and_defers_collapse_for_detail
         .draw(|frame| panel.draw(frame, frame.area()).unwrap())
         .unwrap();
     assert_eq!(panel.tasks_view.area.height, 3);
+}
+
+#[test]
+fn activity_without_a_pane_offers_no_jump_and_unknown_is_not_counted_live() {
+    let mut panel = TasksPanel::new(Arc::new(Theme::default()));
+    panel.focused = true;
+    let thread = LiveActivity {
+        can_focus: false,
+        now_lines: vec!["running".into()],
+        goal: None,
+        ..sample_activity("t3:one", "")
+    };
+    let unknown = LiveActivity {
+        state: None,
+        state_tag: "unknown".into(),
+        ..LiveActivity {
+            handle: "t3:unknown".into(),
+            ..thread.clone()
+        }
+    };
+    let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
+    let mut draw = |panel: &mut TasksPanel| {
+        terminal
+            .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+            .unwrap();
+        buffer_text(&terminal)
+    };
+
+    panel.set_live_activities(vec![unknown.clone()], None);
+    let text = draw(&mut panel);
+    assert!(
+        text.contains("0 live") && text.contains("unknown"),
+        "{text}"
+    );
+
+    panel.set_live_activities(vec![thread, unknown], None);
+    assert!(draw(&mut panel).contains("1 live"));
+    panel
+        .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .unwrap();
+    let detail = draw(&mut panel);
+    assert!(detail.contains("Reported status"), "{detail}");
+    assert!(!detail.contains("G jump"), "{detail}");
+    assert!(!detail.contains("Press G"), "{detail}");
+}
+
+#[test]
+fn a_thread_name_joins_the_source_and_shortens_to_the_row() {
+    let title = "工作樹時間與空間顯示的完整驗證與後續整理".repeat(3);
+    let thread = LiveActivity {
+        can_focus: false,
+        location: "feat/names".into(),
+        goal: None,
+        now_lines: vec!["running".into()],
+        thread: Some(ThreadLabel {
+            title: Some(title.clone()),
+            id: "1a2b3c4d-da93".into(),
+            project_id: "5e6f7a8b-654b".into(),
+            ambiguous: true,
+        }),
+        ..sample_activity("t3:one", "")
+    };
+    for width in [50, 51, 100, 180] {
+        let mut panel = TasksPanel::new(Arc::new(Theme::default()));
+        panel.focused = true;
+        panel.set_live_activities(vec![thread.clone()], None);
+        let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
+        let mut draw = |panel: &mut TasksPanel| {
+            terminal
+                .draw(|frame| panel.draw(frame, frame.area()).unwrap())
+                .unwrap();
+            buffer_text(&terminal)
+        };
+        let list = draw(&mut panel);
+        assert!(
+            list.contains("codex [working] \u{00b7} feat/names"),
+            "{list}"
+        );
+        let row = list.lines().find(|line| line.contains("Thread:")).unwrap();
+        // The id that tells same-named threads apart stays on the row.
+        let fits = width == 180;
+        assert!(row.contains(" #1a2b3c4d"), "{width}: {row}");
+        assert_eq!(row.contains('\u{2026}'), !fits, "{width}: {row}");
+        assert_eq!(row.contains("project #5e6f7a8b (name unknown)"), fits);
+
+        panel
+            .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        let screen = draw(&mut panel);
+        assert!(screen.contains("codex [working] (Esc close)"), "{screen}");
+        assert!(screen.contains("thread: 1a2b3c4d-da93"), "{screen}");
+        assert!(
+            screen.contains("project: 5e6f7a8b-654b (name unknown)"),
+            "{screen}"
+        );
+        // The detail wraps the whole name instead of shortening it.
+        let wide = screen.chars().filter(|c| *c == '整').count();
+        assert!(wide >= 3, "{screen}");
+        assert_eq!(panel.selected_copy_text().as_ref(), Some(&title));
+    }
 }

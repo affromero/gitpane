@@ -39,7 +39,13 @@ fn submodule_toggle_hint(count: usize, dirty: bool, expanded: bool) -> String {
     }
 }
 
-pub(crate) fn live_hover_hint(summary: &LiveSummary, t: &RepoListTheme) -> HoverHint {
+enum LiveSources {
+    Panes,
+    Mixed,
+    Threads,
+}
+
+fn live_hover_hint(summary: &LiveSummary, t: &RepoListTheme, sources: LiveSources) -> HoverHint {
     let (glyph, color) = live_indicator(summary, t);
     let state = match summary.state {
         Some(AgentState::Blocked) => t!("repos.live_blocked"),
@@ -59,9 +65,23 @@ pub(crate) fn live_hover_hint(summary: &LiveSummary, t: &RepoListTheme) -> Hover
             message = message
         );
     } else if summary.count > 1 {
-        subject = t_count!("repos.live_with_panes", summary.count, subject = subject);
+        subject = match sources {
+            LiveSources::Panes => {
+                t_count!("repos.live_with_panes", summary.count, subject = subject)
+            }
+            LiveSources::Mixed => {
+                t_count!("repos.live_with_agents", summary.count, subject = subject)
+            }
+            LiveSources::Threads => {
+                t_count!("repos.live_with_threads", summary.count, subject = subject)
+            }
+        };
     }
-    let desc = t!("repos.live_attach", subject = subject);
+    let desc = match sources {
+        LiveSources::Panes => t!("repos.live_attach", subject = subject),
+        LiveSources::Mixed => t!("repos.live_attach_mixed", subject = subject),
+        LiveSources::Threads => subject,
+    };
     HoverHint {
         glyph: glyph.to_string(),
         color,
@@ -70,6 +90,18 @@ pub(crate) fn live_hover_hint(summary: &LiveSummary, t: &RepoListTheme) -> Hover
 }
 
 impl RepoList {
+    /// What a marker at `path` counts, and what `G` does there. T3 Code threads
+    /// have no pane to attach to.
+    fn live_sources(&self, path: &std::path::Path) -> LiveSources {
+        let has_pane = crate::session::liveness::is_live(path, &self.live_panes);
+        let has_thread = self.t3_panes.iter().any(|thread| thread.is_at(path));
+        match (has_pane, has_thread) {
+            (true, false) => LiveSources::Panes,
+            (true, true) => LiveSources::Mixed,
+            (false, _) => LiveSources::Threads,
+        }
+    }
+
     /// Resolve a symbol explanation for the terminal cell at `(col, row)`, or
     /// `None` if the pointer is outside the list content or not over a symbol.
     pub(crate) fn hover_hint_at(&mut self, col: u16, row: u16) -> Option<HoverHint> {
@@ -92,7 +124,7 @@ impl RepoList {
         let layout = row_layout_with_nested(
             &self.repos,
             &self.is_nested,
-            &self.live_panes,
+            |path| self.is_live_at(path),
             inner_width,
             &self.submodule_counts,
         );
@@ -271,9 +303,8 @@ impl RepoList {
             ));
         }
 
-        if let Some(summary) = crate::session::liveness::live_summary(&entry.path, &self.live_panes)
-        {
-            let hint = live_hover_hint(&summary, t);
+        if let Some(summary) = self.live_summary_at(&entry.path) {
+            let hint = live_hover_hint(&summary, t, self.live_sources(&entry.path));
             segments.push((hint.glyph.clone(), hint));
         }
 
@@ -475,8 +506,8 @@ impl RepoList {
             x = x.saturating_add(w + 1);
         }
 
-        if let Some(summary) = crate::session::liveness::live_summary(&wt.path, &self.live_panes) {
-            let hint = live_hover_hint(&summary, t);
+        if let Some(summary) = self.live_summary_at(&wt.path) {
+            let hint = live_hover_hint(&summary, t, self.live_sources(&wt.path));
             let w = Span::raw(hint.glyph.as_str()).width() as u16;
             if rel_col >= x && rel_col < x + w {
                 return Some(hint);
@@ -556,9 +587,8 @@ impl RepoList {
             ));
         }
         let child_path = parent_path.join(&submodule.path);
-        if let Some(summary) = crate::session::liveness::live_summary(&child_path, &self.live_panes)
-        {
-            let hint = live_hover_hint(&summary, theme);
+        if let Some(summary) = self.live_summary_at(&child_path) {
+            let hint = live_hover_hint(&summary, theme, self.live_sources(&child_path));
             all_tail.push((hint.glyph.clone(), hint));
         }
 

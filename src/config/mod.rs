@@ -69,6 +69,8 @@ pub(crate) struct Config {
     #[serde(default)]
     pub session: SessionConfig,
     #[serde(default)]
+    pub t3: T3Config,
+    #[serde(default)]
     pub goto: GotoConfig,
     /// User-defined keybindings. Each binds a single key to a templated shell
     /// command run against the selected repo/worktree. See [`Keybinding`].
@@ -376,6 +378,33 @@ pub(crate) struct SessionConfig {
     /// unfocused error occurs. Enabled by default (opt out with `false`).
     #[serde(default = "default_emit_osc7501")]
     pub emit_osc7501: bool,
+}
+
+/// Read-only T3 Code thread activity for the selected repository.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct T3Config {
+    /// Opt-in: each refresh starts the `t3` CLI, which signs in to the running
+    /// T3 Code server for the length of the command.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Executable to run, by name or path. Run directly, without a shell.
+    #[serde(default = "default_t3_command")]
+    pub command: String,
+    /// Minimum seconds between refreshes of the selected repository.
+    #[serde(default = "default_t3_poll_secs")]
+    pub poll_secs: u64,
+    /// Seconds before one `t3` command is stopped and reported as unknown.
+    #[serde(default = "default_t3_timeout_secs")]
+    pub timeout_secs: u64,
+    /// Max threads whose folder is looked up per refresh. The rest show as
+    /// "location unknown" until a later refresh.
+    #[serde(default = "default_t3_max_lookups")]
+    pub max_lookups: usize,
+    /// Folders added to T3 Code as projects. T3 does not report the folder of
+    /// a thread that runs outside a worktree, so gitpane places those threads
+    /// only on folders listed here.
+    #[serde(default)]
+    pub project_roots: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -725,6 +754,9 @@ impl Config {
             *dir = expand_home(dir);
         }
         for dir in &mut self.pinned_repos {
+            *dir = expand_home(dir);
+        }
+        for dir in &mut self.t3.project_roots {
             *dir = expand_home(dir);
         }
         if let Some(dir) = &mut self.worktree.dir {

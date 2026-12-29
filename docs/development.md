@@ -90,6 +90,7 @@ src/
 ├── session/               # Multi-backend multiplexer integration
 │   ├── backends/          # tmux, Rex (+ live events), Orca, Herdr, cmux, Zellij, WezTerm, Kitty, OSC 7501
 │   ├── launcher/          # Backend-neutral placement planning and shell-safe launch
+│   ├── t3/                # Opt-in T3 Code thread status via the `t3` CLI
 │   ├── liveness.rs        # Live pane and agent status aggregation per repo
 │   ├── visibility.rs      # tmux, Rex, and Herdr desktop visibility probes
 │   └── env.rs             # Multiplexer auto-detection and nesting disambiguation

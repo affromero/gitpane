@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ratatui::{Frame, Terminal, backend::TestBackend};
+use ratatui::Frame;
 
 use super::Component;
 use super::commit_box::CommitBox;
@@ -15,30 +15,11 @@ use super::graph_menu::filter_picker::GraphFilterPicker;
 use super::path_input::PathInput;
 use super::picker::Picker;
 use super::tasks_panel::TasksPanel;
+use super::test_screen as screen;
 use super::theme_picker::ThemePicker;
 use crate::action::Action;
 use crate::repo_id::RepoId;
 use crate::theme::Theme;
-
-/// Rendered rows. The cell covered by a wide character is dropped, and every
-/// row is checked to still occupy exactly `width` cells.
-pub(super) fn screen(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-    terminal.draw(draw).unwrap();
-    let buffer = terminal.backend().buffer();
-    let mut text = String::new();
-    for y in 0..height {
-        let mut x = 0;
-        while x < width {
-            let symbol = buffer[(x, y)].symbol();
-            text.push_str(symbol);
-            x += crate::text_width::width(symbol).max(1) as u16;
-        }
-        assert_eq!(x, width, "a wide character crosses the edge in row {y}");
-        text.push('\n');
-    }
-    text
-}
 
 /// The right border of the box sits in one column on every row of the box.
 fn assert_box_aligned(text: &str) {

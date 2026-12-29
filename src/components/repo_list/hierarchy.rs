@@ -140,7 +140,7 @@ impl RepoList {
                 if wt.file_count > 0 {
                     reserved += usize::from(super::layout::decimal_digits(wt.file_count)) + 3;
                 }
-                if crate::session::liveness::live_summary(&wt.path, &self.live_panes).is_some() {
+                if self.is_live_at(&wt.path) {
                     reserved += 2;
                 }
                 if wt.has_dirty_submodules && control == 0 {
@@ -268,7 +268,7 @@ impl RepoList {
                 Style::default().fg(t.file_count),
             ));
         }
-        if let Some(summary) = crate::session::liveness::live_summary(&wt.path, &self.live_panes) {
+        if let Some(summary) = self.live_summary_at(&wt.path) {
             let (glyph, color) = super::item::live_indicator(&summary, t);
             spans.push(Span::styled(
                 format!("{glyph} "),
@@ -474,8 +474,7 @@ impl RepoList {
             all_tail.push((format!("\u{2193}{}", submodule.behind), theme.behind));
         }
         let child_path = parent_path.join(&submodule.path);
-        if let Some(summary) = crate::session::liveness::live_summary(&child_path, &self.live_panes)
-        {
+        if let Some(summary) = self.live_summary_at(&child_path) {
             let (glyph, color) = super::item::live_indicator(&summary, theme);
             all_tail.push((glyph.to_string(), color));
         }

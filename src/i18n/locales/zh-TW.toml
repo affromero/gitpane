@@ -422,6 +422,7 @@ right_of_current = "目前窗格右側"
 below_current = "目前窗格下方"
 
 [repos]
+live_attach_mixed = "{subject}（按 G 僅連接終端機窗格）"
 submodule_uninitialized = "子模組 {path} 尚未初始化"
 root_missing = "根目錄不存在：{names}"
 title = "儲存庫"
@@ -618,6 +619,11 @@ opened_existing = "已開啟 {id} 的現有工作樹"
 aborted = "任務抓取已中止"
 
 [tasks]
+thread_prefix = "  對話串："
+section_reported = "── 回報狀態 ──"
+thread_id = "對話串：{id}"
+thread_detail_hint = "按 Esc 關閉"
+thread_detail_title = " {label}（Esc 關閉） "
 blocked_count = "（受阻 {count}）"
 filter_active = "進行中"
 filter_ready = "就緒"
@@ -696,6 +702,7 @@ months = "{n} 個月前"
 years = "{n} 年前"
 
 [worktree]
+threads = "T3 Code 對話串：{count}"
 bad_setting = "（{setting} 設定錯誤）"
 created_uncertain = "建立時間不確定"
 created_unknown = "建立時間不明"
@@ -776,3 +783,48 @@ close = " 按任意鍵關閉 "
 
 [worktree.changed_files]
 other = "{count} 個變更的檔案"
+
+[repos.live_with_agents]
+other = "{subject}（{count} 個代理）"
+
+[repos.live_with_threads]
+other = "{subject}（{count} 個對話串）"
+
+[t3]
+open_app = "請開啟 {app} 查看詳情"
+missing = "找不到 t3 指令。請設定 [t3] command"
+offline = "T3 Code 尚未啟動"
+timeout = "t3 回應逾時"
+command_failed = "t3 thread 指令失敗"
+limit = "t3 回傳的對話串資料超過 Gitpane 的讀取上限（1 MiB）"
+unexpected = "Gitpane 無法解析 t3 的輸出"
+asking = "正在查詢 T3"
+loading = "載入中"
+loading_threads = "正在載入對話串…"
+unknown = "未知"
+unknown_location = "位置不明"
+unknown_branch = "分支不明"
+locating = "{summary}：正在尋找資料夾…"
+loading_location = "正在載入位置"
+project_folder = "T3 未提供專案資料夾。請將路徑加入 [t3] project_roots"
+unresolved = "尚未查詢資料夾或資料夾已無法使用"
+group = "{summary}：{reason}"
+count_state = "{count} 個{state}"
+unknown_name = "（名稱不明）"
+short_project = "專案 #{id}（名稱不明）"
+full_project = "專案：{id}（名稱不明）"
+input = "等待你輸入"
+running = "執行中"
+preparing = "準備中"
+starting = "啟動中"
+queued = "排隊中"
+waiting = "等待背景工作完成"
+completed = "閒置，上次執行已完成"
+interrupted = "閒置，上次執行中斷"
+cancelled = "閒置，上次執行已取消"
+rolled_back = "閒置，上次執行已回復"
+failed = "上次執行失敗"
+unrecognized = "無法辨識狀態"
+
+[t3.summary]
+other = "{count} 個對話串（{states}）"
