@@ -129,6 +129,7 @@ impl App {
             }
             Action::RefreshAll => {
                 self.refresh_selected_tasks();
+                self.poll_t3(true);
                 // User-initiated refresh: fetch from remote + show spinner
                 let mut to_spawn = Vec::new();
                 for entry in self.repo_list.repos.iter_mut() {
@@ -151,6 +152,7 @@ impl App {
             Action::PollLocal => {
                 self.poll_local();
                 self.poll_tasks();
+                self.poll_t3(false);
             }
             Action::PollFetch => {
                 // Remote fetch poll (updates ahead/behind, no spinner)

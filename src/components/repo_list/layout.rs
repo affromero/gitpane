@@ -211,14 +211,20 @@ pub(super) fn row_layout(
         .into_iter()
         .map(|p| p.is_some())
         .collect();
-    row_layout_with_nested(repos, &is_nested, live_panes, inner_width, submodule_counts)
+    row_layout_with_nested(
+        repos,
+        &is_nested,
+        |path| crate::session::liveness::is_live(path, live_panes),
+        inner_width,
+        submodule_counts,
+    )
 }
 
 /// Compute the shared column widths using precomputed nesting flags.
 pub(super) fn row_layout_with_nested(
     repos: &[RepoEntry],
     is_nested: &[bool],
-    live_panes: &[crate::session::backends::LivePane],
+    is_live_at: impl Fn(&std::path::Path) -> bool,
     inner_width: u16,
     submodule_counts: &std::collections::HashMap<PathBuf, usize>,
 ) -> RowLayout {
@@ -239,7 +245,7 @@ pub(super) fn row_layout_with_nested(
     // only used to budget the name column below.
     let mut tail_max: u16 = 0;
     for entry in repos {
-        let live = crate::session::liveness::is_live(&entry.path, live_panes);
+        let live = is_live_at(&entry.path);
         let mut tail = u16::from(live);
         let sub_count = submodule_counts.get(&entry.path).copied().unwrap_or(0);
         if let Some(status) = entry.status.as_ref() {

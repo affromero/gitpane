@@ -414,6 +414,8 @@ pub(crate) enum TasksAction {
     },
     /// Real-time request to re-probe Rex live panes (e.g. OSC 7501 status changed).
     RexRefreshRequested,
+    /// T3 Code thread snapshot for the repository selected when it started.
+    T3Refreshed(Box<crate::app::T3Refresh>),
 }
 
 impl Action {

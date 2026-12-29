@@ -22,7 +22,7 @@ pub(super) fn checkout_indent_nested(nested: bool) -> &'static str {
     if nested { CHILD_INDENT } else { "" }
 }
 
-fn truncate_graphemes_to_width(text: &str, max_width: usize) -> String {
+pub(crate) fn truncate_graphemes_to_width(text: &str, max_width: usize) -> String {
     let mut out = String::new();
     let mut used = 0usize;
     for grapheme in Span::raw(text).styled_graphemes(Style::default()) {
@@ -207,7 +207,7 @@ impl RepoList {
                 if wt.file_count > 0 {
                     status_width += format!("[{}] ", wt.file_count).chars().count();
                 }
-                if crate::session::liveness::live_summary(&wt.path, &self.live_panes).is_some() {
+                if self.live_summary_at(&wt.path).is_some() {
                     status_width += 2;
                 }
                 status_width += badge.id.chars().count() + 3;
@@ -268,7 +268,7 @@ impl RepoList {
                 Style::default().fg(t.file_count),
             ));
         }
-        if let Some(summary) = crate::session::liveness::live_summary(&wt.path, &self.live_panes) {
+        if let Some(summary) = self.live_summary_at(&wt.path) {
             let (glyph, color) = super::item::live_indicator(&summary, t);
             spans.push(Span::styled(
                 format!("{glyph} "),
@@ -464,8 +464,7 @@ impl RepoList {
             all_tail.push((format!("\u{2193}{}", submodule.behind), theme.behind));
         }
         let child_path = parent_path.join(&submodule.path);
-        if let Some(summary) = crate::session::liveness::live_summary(&child_path, &self.live_panes)
-        {
+        if let Some(summary) = self.live_summary_at(&child_path) {
             let (glyph, color) = super::item::live_indicator(&summary, theme);
             all_tail.push((glyph.to_string(), color));
         }

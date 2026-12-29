@@ -10,8 +10,6 @@ use super::{BridgeError, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, changes, scope::
 
 mod metadata;
 mod runner;
-#[cfg(windows)]
-mod windows;
 
 use runner::git;
 
@@ -311,7 +309,7 @@ fn supervise() -> Result<(), BridgeError> {
     }
 
     #[cfg(windows)]
-    let job = windows::Job::new().map_err(failure)?;
+    let job = crate::session::windows_job::Job::new().map_err(failure)?;
     #[cfg(unix)]
     let mut guardian = {
         use std::os::unix::process::CommandExt;

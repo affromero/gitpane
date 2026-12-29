@@ -44,6 +44,45 @@ pub(crate) struct ProgressStep {
     pub(crate) label: String,
 }
 
+fn short_id(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
+/// Name and identity of the T3 Code thread behind a card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ThreadLabel {
+    /// `None` when the source reported no usable name.
+    pub(crate) title: Option<String>,
+    pub(crate) id: String,
+    /// Known only by id: T3 does not report project names.
+    pub(crate) project_id: String,
+    /// Another listed thread has the same title.
+    pub(crate) ambiguous: bool,
+}
+
+impl ThreadLabel {
+    pub(crate) fn name(&self) -> &str {
+        self.title.as_deref().unwrap_or("(name unknown)")
+    }
+
+    /// ` #1a2b3c4d` when the name alone does not identify the thread.
+    pub(crate) fn id_tag(&self) -> String {
+        if self.ambiguous || self.title.is_none() {
+            format!(" #{}", short_id(&self.id))
+        } else {
+            String::new()
+        }
+    }
+
+    pub(crate) fn short_project(&self) -> String {
+        format!("project #{} (name unknown)", short_id(&self.project_id))
+    }
+
+    pub(crate) fn full_project(&self) -> String {
+        format!("project: {} (name unknown)", self.project_id)
+    }
+}
+
 /// Human-readable summary of one live agent or foreground process running in
 /// the selected repository (or one of its linked worktrees).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +92,8 @@ pub(crate) struct LiveActivity {
     pub(crate) location: String,
     /// Agent or foreground process name (`antigravity`, `claude`, `cargo`, ...).
     pub(crate) app: String,
+    /// The one T3 Code thread this card is about; `None` for everything else.
+    pub(crate) thread: Option<ThreadLabel>,
     pub(crate) state: Option<AgentState>,
     /// Short state tag (`working`, `blocked: permission`, `running`, `done`, ...).
     pub(crate) state_tag: String,
@@ -65,6 +106,15 @@ pub(crate) struct LiveActivity {
     /// Up to 12 clean recent output lines for the expanded detail view.
     pub(crate) recent_tail: Vec<String>,
     pub(crate) cwd: PathBuf,
+    /// Whether `G` can jump to it. False for sources without a pane (T3 Code).
+    pub(crate) can_focus: bool,
+}
+
+impl LiveActivity {
+    /// False for notices that only report why something is unknown.
+    pub(crate) fn is_live(&self) -> bool {
+        self.can_focus || self.state.is_some()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -413,6 +463,7 @@ pub(crate) fn build_live_activity(
         handle: pane.handle.clone(),
         location,
         app,
+        thread: None,
         state,
         state_tag,
         goal,
@@ -420,6 +471,7 @@ pub(crate) fn build_live_activity(
         steps,
         recent_tail: parsed.recent_tail,
         cwd: pane.cwd.clone(),
+        can_focus: true,
     }
 }
 

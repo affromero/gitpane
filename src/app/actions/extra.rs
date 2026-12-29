@@ -83,6 +83,7 @@ impl App {
                     let status_clone = status.clone();
                     self.repo_list.update_status(idx, status_clone);
                     self.sync_worktree_task_badges();
+                    self.repo_status_changed_for_t3(id);
                     if self.has_active_git_op(id) {
                         self.repo_list.repos[idx].git_op = true;
                     }

@@ -2,6 +2,11 @@
 
 All notable changes to gitpane are documented here.
 
+## [Unreleased]
+
+### Added
+- Show [T3 Code threads](docs/activity-and-tasks.md#t3-code-threads) in terminal Activity and mark confirmed checkouts. Set `[t3] enabled = true` to turn it on.
+
 ## [0.24.0] - 2026-12-21
 
 ### Added

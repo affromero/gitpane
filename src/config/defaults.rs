@@ -235,6 +235,7 @@ impl Default for Config {
             worktree: WorktreeConfig::default(),
             herdr: HerdrConfig::default(),
             session: SessionConfig::default(),
+            t3: T3Config::default(),
             goto: GotoConfig::default(),
             keybindings: Vec::new(),
             theme_name: default_theme_name(),
@@ -274,6 +275,35 @@ impl Default for SessionConfig {
             emit_osc7501: default_emit_osc7501(),
         }
     }
+}
+
+impl Default for T3Config {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            command: default_t3_command(),
+            poll_secs: default_t3_poll_secs(),
+            timeout_secs: default_t3_timeout_secs(),
+            max_lookups: default_t3_max_lookups(),
+            project_roots: Vec::new(),
+        }
+    }
+}
+
+pub(super) fn default_t3_command() -> String {
+    "t3".to_string()
+}
+
+pub(super) fn default_t3_poll_secs() -> u64 {
+    30
+}
+
+pub(super) fn default_t3_timeout_secs() -> u64 {
+    20
+}
+
+pub(super) fn default_t3_max_lookups() -> usize {
+    8
 }
 
 impl Default for HerdrConfig {

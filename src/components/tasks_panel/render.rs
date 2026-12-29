@@ -136,9 +136,14 @@ impl TasksPanel {
         }
     }
 
+    /// Entries with a known pane or state; notices about unknowns do not count.
+    fn live_count(&self) -> usize {
+        self.activities.iter().filter(|a| a.is_live()).count()
+    }
+
     fn build_activity_title(&self) -> String {
         let switch_hint = self.switch_hint();
-        let live_count = self.activities.len();
+        let live_count = self.live_count();
         if self.repo_name.is_empty() {
             format!(" Activity ({live_count} live){switch_hint} ")
         } else {
@@ -184,16 +189,17 @@ impl TasksPanel {
     }
 
     fn build_combined_title(&self) -> String {
+        let has_activities = !self.activities.is_empty();
         let switch_hint = self.switch_hint();
-        let live_count = self.activities.len();
+        let live_count = self.live_count();
         if self.repo_name.is_empty() {
-            return if live_count > 0 {
+            return if has_activities {
                 format!(" Activity ({live_count} live){switch_hint} ")
             } else {
                 format!(" Tasks [T]{switch_hint} ")
             };
         }
-        if live_count > 0 && self.has_tasks_section() {
+        if has_activities && self.has_tasks_section() {
             let provider = self.provider_prefix();
             if !self.has_data {
                 let state_tag = match &self.fetch_state {
@@ -214,7 +220,7 @@ impl TasksPanel {
                 " Activity & Tasks ({live_count} live \u{00b7} {provider}{} \u{00b7} {ready}R/{active}W{stale}){switch_hint} ",
                 self.filter_label
             )
-        } else if live_count > 0 {
+        } else if has_activities {
             self.build_activity_title()
         } else {
             self.build_tasks_title(true)

@@ -137,6 +137,18 @@ provider = "auto"
 # unfocused. Enabled by default (set false to opt out).
 # emit_osc7501 = true
 
+[t3]
+# Show T3 Code threads for the selected repository in Activity and on its rows.
+# Off by default because every refresh runs the `t3` command several times.
+# enabled = true
+# command = "t3"          # command name or full path
+# poll_secs = 30          # refresh interval, minimum 10
+# timeout_secs = 20       # limit per t3 call, 1 to 120 seconds
+# max_lookups = 8         # new or changed threads to locate per refresh, 1 to 64
+# T3 does not report where a project folder is. List yours here so threads that
+# run directly in it, not in a worktree, can be matched to the repository.
+# project_roots = ["~/Code/demo-web"]
+
 [open]
 # Command run by `o` to open the selected repo/worktree. `{path}` is its dir.
 # command = "cursor {path}"          # GUI editor (launched directly)

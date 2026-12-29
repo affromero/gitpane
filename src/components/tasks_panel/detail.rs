@@ -32,13 +32,15 @@ impl TasksPanel {
         let title = if let Some(d) = &self.detail {
             format!(" {} (Esc to close) ", d.id)
         } else if let Some(handle) = &self.activity_detail_handle {
-            let label = self
-                .activities
-                .iter()
-                .find(|a| a.handle == *handle)
+            let activity = self.activities.iter().find(|a| a.handle == *handle);
+            let label = activity
                 .map(|a| format!("{} [{}]", a.app, a.state_tag))
                 .unwrap_or_else(|| "Activity".to_owned());
-            format!(" {label} (G jump \u{00b7} Esc close) ")
+            if activity.is_some_and(|a| !a.can_focus) {
+                format!(" {label} (Esc close) ")
+            } else {
+                format!(" {label} (G jump \u{00b7} Esc close) ")
+            }
         } else {
             " Task detail (Esc to close) ".to_string()
         };

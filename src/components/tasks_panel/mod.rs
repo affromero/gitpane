@@ -450,15 +450,17 @@ impl TasksPanel {
         self.selected_item().map(|item| item.id.as_str())
     }
 
-    /// Text copied by `y`: task ID on a task row, or goal/live line on an
-    /// activity row.
+    /// Text copied by `y`: task ID on a task row, or thread name, goal, or live
+    /// line on an activity row.
     pub(crate) fn selected_copy_text(&self) -> Option<String> {
         if let Some(id) = self.selected_id() {
             return Some(id.to_owned());
         }
         self.selected_activity().map(|act| {
-            act.goal
-                .clone()
+            act.thread
+                .as_ref()
+                .and_then(|thread| thread.title.clone())
+                .or_else(|| act.goal.clone())
                 .or_else(|| act.now_lines.first().cloned())
                 .unwrap_or_else(|| act.app.clone())
         })

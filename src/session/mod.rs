@@ -7,4 +7,7 @@ pub(crate) mod launcher;
 pub(crate) mod liveness;
 #[cfg(windows)]
 pub(crate) mod opener;
+pub(crate) mod t3;
 pub(crate) mod visibility;
+#[cfg(windows)]
+pub(crate) mod windows_job;

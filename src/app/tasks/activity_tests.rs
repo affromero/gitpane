@@ -6,7 +6,7 @@ use crate::session::backends::{AgentState, AgentStatus, LivePane};
 
 use super::App;
 
-fn make_pane(handle: &str, cwd: PathBuf, focused: bool, app: Option<&str>) -> LivePane {
+pub(super) fn make_pane(handle: &str, cwd: PathBuf, focused: bool, app: Option<&str>) -> LivePane {
     LivePane {
         handle: handle.into(),
         cwd,
@@ -23,7 +23,7 @@ fn make_pane(handle: &str, cwd: PathBuf, focused: bool, app: Option<&str>) -> Li
     }
 }
 
-fn make_worktree(name: &str, path: PathBuf, branch: &str) -> WorktreeEntry {
+pub(super) fn make_worktree(name: &str, path: PathBuf, branch: &str) -> WorktreeEntry {
     WorktreeEntry {
         name: name.into(),
         path,
@@ -41,7 +41,7 @@ fn make_worktree(name: &str, path: PathBuf, branch: &str) -> WorktreeEntry {
     }
 }
 
-fn empty_status(branch: &str, worktree_info: Vec<WorktreeEntry>) -> RepoStatus {
+pub(super) fn empty_status(branch: &str, worktree_info: Vec<WorktreeEntry>) -> RepoStatus {
     RepoStatus {
         branch: branch.into(),
         head_oid: None,

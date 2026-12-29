@@ -209,6 +209,7 @@ impl App {
                 self.action_tx.send(Action::PollLocal)?;
                 self.sort_repos();
                 self.repo_list.resync_rows(keep);
+                self.apply_t3_markers();
                 self.sync_selection();
             }
             Action::DiscoverNewRepos => {
